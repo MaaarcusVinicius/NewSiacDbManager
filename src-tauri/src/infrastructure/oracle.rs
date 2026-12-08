@@ -1,0 +1,1837 @@
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use oracle::pool::{GetMode, Pool, PoolBuilder};
+use tokio::sync::{Mutex, RwLock};
+use zeroize::Zeroizing;
+
+use super::oracle_script::split_sql_statements;
+use crate::application::dba::{
+    CreateOracleUserRequest, CreateOracleUserResult, DbaRepository, DbaRepositoryError, DbaSession,
+    DbaUser, DropOracleUserRequest, KillOracleSessionRequest, OracleUserCreationProgress,
+    normalize_username,
+};
+use crate::application::oracle::{
+    ActiveProduct, CompanySummary, OracleConnectionInfo, OracleCredentials, OracleDiagnostic,
+    OracleRepository, OracleRepositoryError, OracleSessionSnapshot, OracleSessionSnapshotError,
+    validate_session_snapshot,
+};
+use crate::application::oracle_info::{
+    OracleDatafile, OracleInfoRepository, OracleInfoRepositoryError, OracleInstanceInfo,
+    OracleParameter, TablespaceSummary,
+};
+
+const ACTIVE_PRODUCTS_PREVIEW_LIMIT: i32 = 50;
+const DBA_USERS_LIMIT: i32 = 1000;
+const DBA_SESSIONS_LIMIT: i32 = 1000;
+const ORACLE_PORT: u16 = 1521;
+const ORACLE_SERVICE: &str = "ORCL";
+const ORACLE_POOL_MAX_CONNECTIONS: u32 = 1;
+const ORACLE_OPERATION_TIMEOUT: Duration = Duration::from_secs(30);
+const ORACLE_POOL_GET_MODE: GetMode = GetMode::TimedWait(ORACLE_OPERATION_TIMEOUT);
+static ORACLE_SESSION_GENERATION: AtomicU64 = AtomicU64::new(0);
+const CREATE_USER_TEMPLATE: &str = include_str!("../../../src/Utils/auxUserOracle.txt");
+const CREATE_USER_PLACEHOLDER: &str = ":vUsuario";
+const CREATE_USER_EXISTS_SQL: &str = "SELECT COUNT(*) FROM ALL_USERS WHERE USERNAME = :1";
+
+fn oracle_error_diagnostic(error: &oracle::Error) -> OracleDiagnostic {
+    let code = error
+        .oci_code()
+        .map(|code| format!("ORA-{:05}", code.unsigned_abs()))
+        .or_else(|| {
+            error
+                .dpi_code()
+                .map(|code| format!("DPI-{:04}", code.unsigned_abs()))
+        });
+    let message = error
+        .db_error()
+        .map(|db_error| db_error.message())
+        .unwrap_or("Oracle client operation failed.");
+
+    OracleDiagnostic::new(code, message)
+}
+
+fn oracle_connect_string(server_ip: &str) -> String {
+    format!(
+        "//{server_ip}:{ORACLE_PORT}/{ORACLE_SERVICE}?connect_timeout=30sec&transport_connect_timeout=10sec&retry_count=0"
+    )
+}
+
+fn next_oracle_generation() -> Result<u64, OracleRepositoryError> {
+    ORACLE_SESSION_GENERATION
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |generation| {
+            generation.checked_add(1)
+        })
+        .map(|previous| previous + 1)
+        .map_err(|_| OracleRepositoryError::Unavailable)
+}
+
+fn make_connection_snapshot(
+    username: String,
+    server_ip: String,
+    server_version: String,
+    generation: u64,
+) -> OracleSessionSnapshot {
+    OracleSessionSnapshot {
+        username,
+        server_ip,
+        port: ORACLE_PORT,
+        service: ORACLE_SERVICE.to_owned(),
+        generation,
+        server_version,
+    }
+}
+
+fn replace_active_session<T>(
+    active_session: &mut Option<OracleSessionSnapshot>,
+    candidate: Result<(T, OracleSessionSnapshot), OracleRepositoryError>,
+) -> Result<(T, OracleSessionSnapshot), OracleRepositoryError> {
+    let (resource, snapshot) = candidate?;
+    *active_session = Some(snapshot.clone());
+    Ok((resource, snapshot))
+}
+
+fn clear_active_session(active_session: &mut Option<OracleSessionSnapshot>) {
+    *active_session = None;
+}
+
+fn drop_user_sql(username: &str) -> String {
+    format!("DROP USER {} CASCADE", username.to_ascii_uppercase())
+}
+
+fn create_user_statements(username: &str) -> Result<Zeroizing<String>, DbaRepositoryError> {
+    let username = normalize_username(username).ok_or(DbaRepositoryError::InvalidUsername)?;
+    if !CREATE_USER_TEMPLATE.contains(CREATE_USER_PLACEHOLDER) {
+        return Err(DbaRepositoryError::CreateUserTemplateInvalid);
+    }
+
+    let rendered = Zeroizing::new(CREATE_USER_TEMPLATE.replace(CREATE_USER_PLACEHOLDER, &username));
+    let statements = split_sql_statements(&rendered)
+        .map_err(|_| DbaRepositoryError::CreateUserTemplateInvalid)?;
+    if rendered.contains(CREATE_USER_PLACEHOLDER) || statements.is_empty() {
+        return Err(DbaRepositoryError::CreateUserTemplateInvalid);
+    }
+
+    Ok(rendered)
+}
+
+fn create_user_progress(
+    completed_steps: u32,
+    total_steps: u32,
+    current_step: Option<u32>,
+    outcome_unknown: bool,
+    audit_failed: bool,
+) -> OracleUserCreationProgress {
+    OracleUserCreationProgress {
+        completed_steps,
+        total_steps,
+        current_step,
+        outcome_unknown,
+        audit_failed,
+    }
+}
+
+fn create_user_failure(
+    diagnostic: Option<OracleDiagnostic>,
+    progress: OracleUserCreationProgress,
+) -> DbaRepositoryError {
+    DbaRepositoryError::CreateUserFailed {
+        diagnostic,
+        progress,
+    }
+}
+
+fn update_create_user_progress(
+    progress: &std::sync::Mutex<OracleUserCreationProgress>,
+    next: OracleUserCreationProgress,
+) {
+    if let Ok(mut current) = progress.lock() {
+        *current = next;
+    }
+}
+
+fn read_create_user_progress(
+    progress: &std::sync::Mutex<OracleUserCreationProgress>,
+    total_steps: u32,
+) -> OracleUserCreationProgress {
+    progress.lock().map_or_else(
+        |_| create_user_progress(0, total_steps, Some(1), true, false),
+        |current| current.clone(),
+    )
+}
+
+fn disconnect_session_sql(sid: u32, serial: u32) -> String {
+    format!("ALTER SYSTEM DISCONNECT SESSION '{sid},{serial}' IMMEDIATE")
+}
+
+fn kill_session_sql(sid: u32, serial: u32) -> String {
+    format!("ALTER SYSTEM KILL SESSION '{sid},{serial}' IMMEDIATE")
+}
+
+fn validate_live_session(
+    requested_sid: u32,
+    requested_serial: u32,
+    requested_username: &str,
+    active_session: Option<(u32, u32, &str)>,
+) -> Result<(), DbaRepositoryError> {
+    let Some((active_sid, active_serial, active_username)) = active_session else {
+        return Err(DbaRepositoryError::SessionNotFound);
+    };
+
+    if active_sid != requested_sid
+        || active_serial != requested_serial
+        || !active_username.eq_ignore_ascii_case(requested_username)
+    {
+        return Err(DbaRepositoryError::SessionNotFound);
+    }
+
+    Ok(())
+}
+
+fn ensure_not_current_session(target_sid: u32, current_sid: u32) -> Result<(), DbaRepositoryError> {
+    if target_sid == current_sid {
+        return Err(DbaRepositoryError::CannotKillCurrentSession);
+    }
+
+    Ok(())
+}
+
+const ACTIVE_PRODUCTS_SQL: &str = r#"
+SELECT PRODUTO_ID, NOME_PRODUTO, CUSTO_COMPRA, PRECO
+  FROM (
+        SELECT P.PRODUTO_ID,
+               P.NOME_PRODUTO,
+               P.CUSTO_COMPRA,
+               P.CUSTO_vENDA AS PRECO
+          FROM PRODUTOS P
+         WHERE P.ATIVO = 'S'
+         ORDER BY PRODUTO_ID DESC
+       )
+ WHERE ROWNUM <= :1
+"#;
+
+const COMPANIES_SQL: &str = r#"
+SELECT EMPRESA_ID, RAZAO_SOCIAL, FANTASIA, E.ATIVO,
+      (SELECT COUNT(*) FROM CADASTROS C WHERE C.EMPRESA_ID = E.EMPRESA_ID) QTD_CADASTROS,
+      (SELECT COUNT(*) FROM FUNCIONARIOS C WHERE C.EMPRESA_ID = E.EMPRESA_ID) QTD_FUNCIONARIOS,
+      (SELECT COUNT(*) FROM FINANCEIRO F WHERE 1=1 AND F.EMPRESA_ID = E.EMPRESA_ID) QTD_FINANCEIRO_EMPRESA,
+      (SELECT COUNT(*) FROM PRODUTOS PR, PRODUTOS_EMPRESAS PE WHERE PR.PRODUTO_ID = PE.PRODUTO_ID AND PE.EMPRESA_ID = E.EMPRESA_ID) QTD_PRODUTOS_EMPRESA,
+      (SELECT NVL(TRUNC(SUM(ESTOQUE_ATUAL),4),0) FROM ESTOQUES ET WHERE 1=1 AND ET.EMPRESA_ID = E.EMPRESA_ID AND ET.ESTOQUE_ATUAL >0) QTD_ESTOQUE_EMPRESA
+FROM EMPRESAS E
+ORDER BY RAZAO_SOCIAL
+"#;
+
+const DBA_USERS_SQL: &str = r#"
+SELECT USERNAME, DT_CRIACAO, ULTIMO_LOGIN, DIAS_SEM_LOGIN, TAMANHO_GB
+  FROM (
+    SELECT C.USERNAME,
+           TO_CHAR(TRUNC(C.CREATED), 'DD/MM/YYYY') AS DT_CRIACAO,
+           TO_CHAR(TRUNC(C.LAST_LOGIN), 'DD/MM/YYYY') AS ULTIMO_LOGIN,
+           TO_CHAR(TRUNC(SYSDATE) - TRUNC(C.LAST_LOGIN)) AS DIAS_SEM_LOGIN,
+           NVL(S.TAMANHO_GB, 0) AS TAMANHO_GB
+      FROM DBA_USERS C
+      LEFT JOIN (
+        SELECT OWNER, ROUND(SUM(BYTES) / 1024 / 1024 / 1024, 2) AS TAMANHO_GB
+          FROM DBA_SEGMENTS
+         GROUP BY OWNER
+      ) S ON S.OWNER = C.USERNAME
+     WHERE C.DEFAULT_TABLESPACE = 'DADOS'
+     ORDER BY C.USERNAME
+  )
+ WHERE ROWNUM <= :1
+"#;
+
+const DBA_SESSIONS_SQL: &str = r#"
+SELECT SID, SERIAL, USERNAME, STATUS, OSUSER, MACHINE, TERMINAL, PROGRAM, MODULE, LOGON_TIME
+  FROM (
+    SELECT SID,
+           SERIAL# AS SERIAL,
+           USERNAME,
+           STATUS,
+           OSUSER,
+           MACHINE,
+           TERMINAL,
+           PROGRAM,
+           MODULE,
+           TO_CHAR(LOGON_TIME, 'DD/MM/YYYY HH24:MI:SS') AS LOGON_TIME
+      FROM V$SESSION
+     WHERE USERNAME IS NOT NULL
+     ORDER BY SID
+  )
+ WHERE ROWNUM <= :1
+"#;
+
+const DBA_TARGET_SESSIONS_SQL: &str = r#"
+SELECT SID, SERIAL, USERNAME, STATUS, OSUSER, MACHINE, TERMINAL, PROGRAM, MODULE, LOGON_TIME
+  FROM (
+    SELECT SID,
+           SERIAL# AS SERIAL,
+           USERNAME,
+           STATUS,
+           OSUSER,
+           MACHINE,
+           TERMINAL,
+           PROGRAM,
+           MODULE,
+           TO_CHAR(LOGON_TIME, 'DD/MM/YYYY HH24:MI:SS') AS LOGON_TIME
+      FROM V$SESSION
+     WHERE USERNAME = :1
+     ORDER BY SID
+  )
+  WHERE ROWNUM <= :2
+"#;
+
+const DBA_SESSION_TO_KILL_SQL: &str = r#"
+SELECT SID, SERIAL#, USERNAME
+  FROM V$SESSION
+ WHERE SID = :1
+   AND SERIAL# = :2
+   AND USERNAME = :3
+"#;
+
+const DBA_CURRENT_SID_SQL: &str = "SELECT SID FROM V$MYSTAT WHERE ROWNUM = 1";
+
+const ORACLE_INSTANCE_INFO_SQL: &str = r#"
+SELECT (SELECT NVL(BANNER_FULL, BANNER)
+          FROM V$VERSION
+         WHERE ROWNUM = 1) AS VERSION_BANNER,
+       (SELECT GLOBAL_NAME
+          FROM GLOBAL_NAME) AS GLOBAL_NAME,
+       TO_CHAR(I.STARTUP_TIME, 'DD/MM/YYYY HH24:MI:SS') AS STARTUP_TIME,
+       TO_CHAR(TRUNC(SYSDATE) - TRUNC(I.STARTUP_TIME), 'FM9999999990') AS DAYS_ONLINE
+  FROM V$INSTANCE I
+"#;
+
+const ORACLE_TABLESPACE_SUMMARY_SQL: &str = r#"
+WITH TOTAL_SPACE AS (
+    SELECT TABLESPACE_NAME, SUM(BYTES) AS TOTAL_BYTES
+      FROM DBA_DATA_FILES
+     GROUP BY TABLESPACE_NAME
+),
+FREE_SPACE AS (
+    SELECT TABLESPACE_NAME, SUM(BYTES) AS FREE_BYTES
+      FROM DBA_FREE_SPACE
+     GROUP BY TABLESPACE_NAME
+)
+SELECT T.TABLESPACE_NAME,
+       TO_CHAR(ROUND(T.TOTAL_BYTES / (1024 * 1024), 2),
+               'FM9999999999999990D00',
+               'NLS_NUMERIC_CHARACTERS=''.,''') AS TOTAL_MB,
+       TO_CHAR(ROUND((T.TOTAL_BYTES - NVL(F.FREE_BYTES, 0)) / (1024 * 1024), 2),
+               'FM9999999999999990D00',
+               'NLS_NUMERIC_CHARACTERS=''.,''') AS USED_MB,
+       TO_CHAR(ROUND(NVL(F.FREE_BYTES, 0) / (1024 * 1024), 2),
+               'FM9999999999999990D00',
+               'NLS_NUMERIC_CHARACTERS=''.,''') AS FREE_MB,
+       TO_CHAR(ROUND(
+           CASE
+               WHEN T.TOTAL_BYTES = 0 THEN 0
+               ELSE ((T.TOTAL_BYTES - NVL(F.FREE_BYTES, 0)) / T.TOTAL_BYTES) * 100
+           END, 2),
+           'FM9999999999999990D00',
+           'NLS_NUMERIC_CHARACTERS=''.,''') AS USED_PERCENT,
+       TO_CHAR(ROUND(
+           CASE
+               WHEN T.TOTAL_BYTES = 0 THEN 0
+               ELSE (NVL(F.FREE_BYTES, 0) / T.TOTAL_BYTES) * 100
+           END, 2),
+           'FM9999999999999990D00',
+           'NLS_NUMERIC_CHARACTERS=''.,''') AS FREE_PERCENT
+  FROM TOTAL_SPACE T
+  LEFT JOIN FREE_SPACE F ON F.TABLESPACE_NAME = T.TABLESPACE_NAME
+ ORDER BY T.TABLESPACE_NAME
+"#;
+
+const ORACLE_DATAFILES_SQL: &str = r#"
+SELECT TABLESPACE_NAME,
+       FILE_NAME,
+       TO_CHAR(ROUND(BYTES / (1024 * 1024 * 1024), 2),
+               'FM9999999999999990D00',
+               'NLS_NUMERIC_CHARACTERS=''.,''') AS SIZE_GB,
+       ONLINE_STATUS,
+       AUTOEXTENSIBLE
+  FROM DBA_DATA_FILES
+ ORDER BY TABLESPACE_NAME, FILE_NAME
+"#;
+
+const ORACLE_PARAMETERS_SQL: &str = r#"
+SELECT UPPER(PARAMETER) AS PARAMETER, VALUE
+  FROM (
+        SELECT 'open_cursors' AS PARAMETER, VALUE
+          FROM V$PARAMETER
+         WHERE NAME = 'open_cursors'
+        UNION ALL
+        SELECT 'processes', VALUE
+          FROM V$PARAMETER
+         WHERE NAME = 'processes'
+        UNION ALL
+        SELECT NAME, VALUE
+          FROM V$PARAMETER
+         WHERE NAME = 'filesystemio_options'
+        UNION ALL
+        SELECT NAME, VALUE
+          FROM V$PARAMETER
+         WHERE NAME = 'disk_asynch_io'
+        UNION ALL
+        SELECT 'sessions', VALUE
+          FROM V$PARAMETER
+         WHERE NAME = 'sessions'
+        UNION ALL
+        SELECT 'db_block_size', VALUE
+          FROM V$PARAMETER
+         WHERE NAME = 'db_block_size'
+        UNION ALL
+        SELECT 'shared_pool_size', VALUE
+          FROM V$PARAMETER
+         WHERE NAME = 'shared_pool_size'
+        UNION ALL
+        SELECT 'cursor_sharing', VALUE
+          FROM V$PARAMETER
+         WHERE NAME = 'cursor_sharing'
+        UNION ALL
+        SELECT 'optimizer_mode', VALUE
+          FROM V$PARAMETER
+         WHERE NAME = 'optimizer_mode'
+        UNION ALL
+        SELECT 'workarea_size_policy', VALUE
+          FROM V$PARAMETER
+         WHERE NAME = 'workarea_size_policy'
+        UNION ALL
+        SELECT 'db_cache_size', VALUE
+          FROM V$PARAMETER
+         WHERE NAME = 'db_cache_size'
+        UNION ALL
+        SELECT 'undo_tablespace', VALUE
+          FROM V$PARAMETER
+         WHERE NAME = 'undo_tablespace'
+        UNION ALL
+        SELECT 'undo_management', VALUE
+          FROM V$PARAMETER
+         WHERE NAME = 'undo_management'
+        UNION ALL
+        SELECT 'nls_date_format', VALUE
+          FROM V$PARAMETER
+         WHERE NAME = 'nls_date_format'
+        UNION ALL
+        SELECT 'compatible', VALUE
+          FROM V$PARAMETER
+         WHERE NAME = 'compatible'
+        UNION ALL
+        SELECT 'control_files', VALUE
+          FROM V$PARAMETER
+         WHERE NAME = 'control_files'
+        UNION ALL
+        SELECT 'db_files', VALUE
+          FROM V$PARAMETER
+         WHERE NAME = 'db_files'
+        UNION ALL
+        SELECT 'db_name', VALUE
+          FROM V$PARAMETER
+         WHERE NAME = 'db_name'
+        UNION ALL
+        SELECT 'instance_name', VALUE
+          FROM V$PARAMETER
+         WHERE NAME = 'instance_name'
+        UNION ALL
+        SELECT 'service_names', VALUE
+          FROM V$PARAMETER
+         WHERE NAME = 'service_names'
+        UNION ALL
+        SELECT 'log_buffer', VALUE
+          FROM V$PARAMETER
+         WHERE NAME = 'log_buffer'
+        UNION ALL
+        SELECT 'archive_lag_target', VALUE
+          FROM V$PARAMETER
+         WHERE NAME = 'archive_lag_target'
+        UNION ALL
+        SELECT 'audit_trail', VALUE
+          FROM V$PARAMETER
+         WHERE NAME = 'audit_trail'
+        UNION ALL
+        SELECT 'remote_login_passwordfile', VALUE
+          FROM V$PARAMETER
+         WHERE NAME = 'remote_login_passwordfile'
+        UNION ALL
+        SELECT 'log_mode', LOG_MODE
+          FROM GV$DATABASE
+        UNION ALL
+        SELECT 'pasta DpDump', DIRECTORY_PATH AS VALUE
+          FROM DBA_DIRECTORIES
+         WHERE DIRECTORY_NAME = 'DATA_PUMP_DIR'
+            OR DIRECTORY_NAME LIKE '%PUMP%'
+        UNION ALL
+        SELECT T.PARAMETER, T.VALUE
+          FROM NLS_DATABASE_PARAMETERS T
+        UNION ALL
+        SELECT DIRECTORY_NAME AS PARAMETER, DIRECTORY_PATH
+          FROM ALL_DIRECTORIES
+        UNION ALL
+        SELECT '0_INSTALL_ORACLE' AS PARAMETER,
+               TO_CHAR(CREATED, 'DD/MM/YYYY HH24:MI:SS')
+          FROM V$DATABASE
+        UNION ALL
+        SELECT '0_PLATAFORM' AS PARAMETER, PLATFORM_NAME
+          FROM V$DATABASE
+        UNION ALL
+        SELECT NAME AS PARAMETER,
+               VALUE / 1024 / 1024 / 1024 || ' GB' AS VALUE
+          FROM V$PARAMETER
+         WHERE NAME IN (
+               'memory_max_target',
+               'memory_target',
+               'sga_max_size',
+               'sga_target',
+               'pga_aggregate_limit',
+               'pga_aggregate_target'
+         )
+        ORDER BY 1
+       )
+ ORDER BY PARAMETER
+"#;
+
+type DbaUserRow = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+type CompanySummaryRow = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+type DbaSessionRow = (
+    u32,
+    u32,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+type OracleInstanceInfoRow = (String, String, String, String);
+type TablespaceSummaryRow = (String, String, String, String, String, String);
+type OracleDatafileRow = (String, String, String, String, String);
+type OracleParameterRow = (String, Option<String>);
+
+fn map_session(row: DbaSessionRow) -> DbaSession {
+    let (sid, serial, username, status, os_user, machine, terminal, program, module, logon_time) =
+        row;
+
+    DbaSession {
+        sid,
+        serial,
+        username,
+        status,
+        os_user,
+        machine,
+        terminal,
+        program,
+        module,
+        logon_time,
+    }
+}
+
+/// Stateful, process-local Oracle connection pool.
+///
+/// The UI sends only connection settings; this adapter never accepts SQL from
+/// the WebView. Credentials live in the driver pool's process memory only.
+#[derive(Clone)]
+pub struct OracleProductRepository {
+    pool: Arc<RwLock<Option<Pool>>>,
+    active_session: Arc<RwLock<Option<OracleSessionSnapshot>>>,
+    connection_gate: Arc<Mutex<()>>,
+    user_creation_gate: Arc<Mutex<()>>,
+    audit_dir: Option<PathBuf>,
+}
+
+impl OracleProductRepository {
+    pub fn new() -> Self {
+        Self {
+            pool: Arc::new(RwLock::new(None)),
+            active_session: Arc::new(RwLock::new(None)),
+            connection_gate: Arc::new(Mutex::new(())),
+            user_creation_gate: Arc::new(Mutex::new(())),
+            audit_dir: None,
+        }
+    }
+
+    pub fn with_audit_dir(mut self, audit_dir: PathBuf) -> Self {
+        self.audit_dir = Some(audit_dir);
+        self
+    }
+
+    fn append_audit(&self, action: &str, target: &str, sids: &[u32], outcome: &str) {
+        let Some(audit_dir) = &self.audit_dir else {
+            return;
+        };
+
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let entry = serde_json::json!({
+            "timestampUnix": timestamp,
+            "action": action,
+            "target": target,
+            "sids": sids,
+            "outcome": outcome,
+        });
+
+        let write = (|| -> std::io::Result<()> {
+            std::fs::create_dir_all(audit_dir)?;
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(audit_dir.join("dba-audit.jsonl"))?;
+            use std::io::Write;
+            writeln!(file, "{entry}")
+        })();
+
+        if let Err(error) = write {
+            tracing::warn!(%error, "Could not append the DBA audit entry");
+        }
+    }
+
+    fn append_user_creation_audit(
+        &self,
+        username: &str,
+        step: Option<u32>,
+        total_steps: u32,
+        outcome: &str,
+    ) -> std::io::Result<()> {
+        let audit_dir = self.audit_dir.as_ref().ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "DBA audit directory is unavailable",
+            )
+        })?;
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let entry = serde_json::json!({
+            "timestampUnix": timestamp,
+            "action": "create_user",
+            "target": username,
+            "step": step,
+            "totalSteps": total_steps,
+            "outcome": outcome,
+        });
+
+        std::fs::create_dir_all(audit_dir)?;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(audit_dir.join("dba-audit.jsonl"))?;
+        use std::io::Write;
+        writeln!(file, "{entry}")
+    }
+}
+
+impl Default for OracleProductRepository {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl OracleRepository for OracleProductRepository {
+    async fn connect(
+        &self,
+        credentials: OracleCredentials,
+    ) -> Result<OracleConnectionInfo, OracleRepositoryError> {
+        let _connection_operation = self.connection_gate.lock().await;
+        let (username, password, server_ip) = credentials.into_parts();
+        let username_for_snapshot = username.clone();
+        let server_ip_for_snapshot = server_ip.clone();
+        let connect_result = tokio::task::spawn_blocking(move || {
+            let connect_string = oracle_connect_string(&server_ip);
+            let mut builder = PoolBuilder::new(username, password.to_string(), connect_string);
+            builder.max_connections(ORACLE_POOL_MAX_CONNECTIONS);
+            builder.get_mode(ORACLE_POOL_GET_MODE);
+
+            let pool = builder.build().map_err(|error| {
+                OracleRepositoryError::UnavailableWithDiagnostic(oracle_error_diagnostic(&error))
+            })?;
+            let connection = pool.get().map_err(|error| {
+                OracleRepositoryError::UnavailableWithDiagnostic(oracle_error_diagnostic(&error))
+            })?;
+            connection
+                .set_call_timeout(Some(ORACLE_OPERATION_TIMEOUT))
+                .map_err(|error| {
+                    OracleRepositoryError::UnavailableWithDiagnostic(oracle_error_diagnostic(
+                        &error,
+                    ))
+                })?;
+            let (version, _) = connection.server_version().map_err(|error| {
+                OracleRepositoryError::UnavailableWithDiagnostic(oracle_error_diagnostic(&error))
+            })?;
+
+            drop(connection);
+            Ok::<_, OracleRepositoryError>((pool, version.to_string()))
+        })
+        .await
+        .map_err(|_| OracleRepositoryError::Unavailable)?;
+        let mut pool_state = self.pool.write().await;
+        let mut active_session = self.active_session.write().await;
+        let candidate = match connect_result {
+            Ok((pool, server_version)) => next_oracle_generation().map(|generation| {
+                (
+                    pool,
+                    make_connection_snapshot(
+                        username_for_snapshot,
+                        server_ip_for_snapshot,
+                        server_version,
+                        generation,
+                    ),
+                )
+            }),
+            Err(error) => Err(error),
+        };
+        let (pool, snapshot) = replace_active_session(&mut active_session, candidate)?;
+        let previous_pool = pool_state.replace(pool);
+        drop(active_session);
+        drop(pool_state);
+        drop(previous_pool);
+
+        Ok(snapshot)
+    }
+
+    async fn disconnect(&self) -> Result<(), OracleRepositoryError> {
+        let _connection_operation = self.connection_gate.lock().await;
+        let mut pool_state = self.pool.write().await;
+        let mut active_session = self.active_session.write().await;
+        clear_active_session(&mut active_session);
+        let _ = next_oracle_generation();
+        let pool = pool_state.take();
+        drop(active_session);
+        drop(pool_state);
+        if let Some(pool) = pool {
+            tokio::task::spawn_blocking(move || drop(pool))
+                .await
+                .map_err(|_| OracleRepositoryError::Unavailable)?;
+        }
+
+        Ok(())
+    }
+
+    async fn session_snapshot(
+        &self,
+        expected_generation: Option<u64>,
+    ) -> Result<OracleSessionSnapshot, OracleSessionSnapshotError> {
+        let _connection_operation = self.connection_gate.lock().await;
+        let active_session = self.active_session.read().await;
+        validate_session_snapshot(active_session.as_ref(), expected_generation)
+    }
+
+    async fn list_active_products(&self) -> Result<Vec<ActiveProduct>, OracleRepositoryError> {
+        let pool = self
+            .pool
+            .read()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or(OracleRepositoryError::NotConnected)?;
+
+        tokio::task::spawn_blocking(move || {
+            let connection = pool.get().map_err(|error| {
+                OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(&error))
+            })?;
+            connection
+                .set_call_timeout(Some(Duration::from_secs(30)))
+                .map_err(|error| {
+                    OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                        &error,
+                    ))
+                })?;
+
+            let rows = connection
+                .query_as::<(
+                    Option<String>,
+                    Option<String>,
+                    Option<String>,
+                    Option<String>,
+                )>(ACTIVE_PRODUCTS_SQL, &[&ACTIVE_PRODUCTS_PREVIEW_LIMIT])
+                .map_err(|error| {
+                    OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                        &error,
+                    ))
+                })?;
+
+            rows.map(|row| {
+                let (product_id, name, purchase_cost, price) = row.map_err(|error| {
+                    OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                        &error,
+                    ))
+                })?;
+
+                Ok(ActiveProduct {
+                    product_id,
+                    name,
+                    purchase_cost,
+                    price,
+                })
+            })
+            .collect()
+        })
+        .await
+        .map_err(|_| OracleRepositoryError::QueryFailed)?
+    }
+
+    async fn list_companies(&self) -> Result<Vec<CompanySummary>, OracleRepositoryError> {
+        let pool = self
+            .pool
+            .read()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or(OracleRepositoryError::NotConnected)?;
+
+        tokio::task::spawn_blocking(move || {
+            let connection = pool.get().map_err(|error| {
+                OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(&error))
+            })?;
+            connection
+                .set_call_timeout(Some(Duration::from_secs(30)))
+                .map_err(|error| {
+                    OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                        &error,
+                    ))
+                })?;
+
+            let rows = connection
+                .query_as::<CompanySummaryRow>(COMPANIES_SQL, &[])
+                .map_err(|error| {
+                    OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                        &error,
+                    ))
+                })?;
+
+            rows.map(|row| {
+                let (
+                    company_id,
+                    legal_name,
+                    trade_name,
+                    active,
+                    registration_count,
+                    employee_count,
+                    financial_count,
+                    product_count,
+                    stock_quantity,
+                ) = row.map_err(|error| {
+                    OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                        &error,
+                    ))
+                })?;
+
+                Ok(CompanySummary {
+                    company_id,
+                    active,
+                    legal_name,
+                    trade_name,
+                    employee_count,
+                    registration_count,
+                    financial_count,
+                    product_count,
+                    stock_quantity,
+                })
+            })
+            .collect()
+        })
+        .await
+        .map_err(|_| OracleRepositoryError::QueryFailed)?
+    }
+}
+
+fn dba_error_label(error: &DbaRepositoryError) -> &'static str {
+    match error {
+        DbaRepositoryError::NotConnected => "not-connected",
+        DbaRepositoryError::QueryFailed | DbaRepositoryError::QueryFailedWithDiagnostic(_) => {
+            "query-failed"
+        }
+        DbaRepositoryError::InvalidUsername => "invalid-username",
+        DbaRepositoryError::ActiveSessions => "active-sessions",
+        DbaRepositoryError::CannotKillCurrentSession => "cannot-kill-current-session",
+        DbaRepositoryError::SessionNotFound => "session-not-found",
+        DbaRepositoryError::DropFailed | DbaRepositoryError::DropFailedWithDiagnostic(_) => {
+            "drop-failed"
+        }
+        DbaRepositoryError::CreateUserFailed { .. } => "create-user-failed",
+        DbaRepositoryError::UserAlreadyExists => "user-already-exists",
+        DbaRepositoryError::CreateUserTemplateInvalid => "create-user-template-invalid",
+        DbaRepositoryError::KillFailed | DbaRepositoryError::KillFailedWithDiagnostic(_) => {
+            "kill-failed"
+        }
+    }
+}
+
+impl DbaRepository for OracleProductRepository {
+    async fn list_users(&self) -> Result<Vec<DbaUser>, DbaRepositoryError> {
+        let pool = self
+            .pool
+            .read()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or(DbaRepositoryError::NotConnected)?;
+
+        tokio::task::spawn_blocking(move || {
+            let connection = pool.get().map_err(|error| {
+                DbaRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(&error))
+            })?;
+            connection
+                .set_call_timeout(Some(Duration::from_secs(30)))
+                .map_err(|error| {
+                    DbaRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(&error))
+                })?;
+
+            let user_rows = connection
+                .query_as::<DbaUserRow>(DBA_USERS_SQL, &[&DBA_USERS_LIMIT])
+                .map_err(|error| {
+                    DbaRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(&error))
+                })?;
+            let session_rows = connection
+                .query_as::<DbaSessionRow>(DBA_SESSIONS_SQL, &[&DBA_SESSIONS_LIMIT])
+                .map_err(|error| {
+                    DbaRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(&error))
+                })?;
+
+            let mut sessions_by_user: HashMap<String, Vec<DbaSession>> = HashMap::new();
+            for row in session_rows {
+                let session = row.map(map_session).map_err(|error| {
+                    DbaRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(&error))
+                })?;
+                if let Some(username) = session.username.clone() {
+                    sessions_by_user
+                        .entry(username.to_ascii_uppercase())
+                        .or_default()
+                        .push(session);
+                }
+            }
+
+            user_rows
+                .map(|row| {
+                    let (username, creation_date, last_login, days_without_login, size_gb) = row
+                        .map_err(|error| {
+                            DbaRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                                &error,
+                            ))
+                        })?;
+                    let active_sessions = sessions_by_user
+                        .get(&username.to_ascii_uppercase())
+                        .cloned()
+                        .unwrap_or_default();
+
+                    Ok(DbaUser {
+                        username,
+                        creation_date,
+                        last_login,
+                        days_without_login,
+                        size_gb,
+                        active_sessions,
+                    })
+                })
+                .collect()
+        })
+        .await
+        .map_err(|_| DbaRepositoryError::QueryFailed)?
+    }
+
+    async fn drop_user(&self, request: DropOracleUserRequest) -> Result<(), DbaRepositoryError> {
+        let username =
+            normalize_username(&request.username).ok_or(DbaRepositoryError::InvalidUsername)?;
+        let kill_sessions = request.kill_sessions;
+        let username_for_audit = username.clone();
+        let pool = self
+            .pool
+            .read()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or(DbaRepositoryError::NotConnected)?;
+
+        let result = tokio::task::spawn_blocking(move || {
+            let connection = pool.get().map_err(|error| {
+                DbaRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(&error))
+            })?;
+            connection
+                .set_call_timeout(Some(Duration::from_secs(30)))
+                .map_err(|error| {
+                    DbaRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(&error))
+                })?;
+
+            let current_sid = connection
+                .query_row_as::<u32>(DBA_CURRENT_SID_SQL, &[])
+                .map_err(|error| {
+                    DbaRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(&error))
+                })?;
+            let session_rows = connection
+                .query_as::<DbaSessionRow>(
+                    DBA_TARGET_SESSIONS_SQL,
+                    &[&username, &DBA_SESSIONS_LIMIT],
+                )
+                .map_err(|error| {
+                    DbaRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(&error))
+                })?;
+
+            let mut sessions = Vec::new();
+            for row in session_rows {
+                sessions.push(row.map(map_session).map_err(|error| {
+                    DbaRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(&error))
+                })?);
+            }
+
+            if sessions.iter().any(|session| session.sid == current_sid) {
+                return Err(DbaRepositoryError::CannotKillCurrentSession);
+            }
+            if !sessions.is_empty() && !kill_sessions {
+                return Err(DbaRepositoryError::ActiveSessions);
+            }
+            if kill_sessions {
+                for session in &sessions {
+                    connection
+                        .execute(&disconnect_session_sql(session.sid, session.serial), &[])
+                        .map_err(|error| {
+                            DbaRepositoryError::DropFailedWithDiagnostic(oracle_error_diagnostic(
+                                &error,
+                            ))
+                        })?;
+                }
+            }
+            connection
+                .execute(&drop_user_sql(&username), &[])
+                .map_err(|error| {
+                    DbaRepositoryError::DropFailedWithDiagnostic(oracle_error_diagnostic(&error))
+                })?;
+
+            Ok::<_, DbaRepositoryError>(
+                sessions
+                    .iter()
+                    .map(|session| session.sid)
+                    .collect::<Vec<u32>>(),
+            )
+        })
+        .await
+        .map_err(|_| DbaRepositoryError::DropFailed)?;
+
+        let sids = result.clone().unwrap_or_default();
+        let outcome = result
+            .as_ref()
+            .map_or_else(|error| dba_error_label(error), |_| "success");
+        self.append_audit("drop_user", &username_for_audit, &sids, outcome);
+        result.map(|_| ())
+    }
+
+    async fn create_user(
+        &self,
+        request: CreateOracleUserRequest,
+    ) -> Result<CreateOracleUserResult, DbaRepositoryError> {
+        let username =
+            normalize_username(&request.username).ok_or(DbaRepositoryError::InvalidUsername)?;
+        let rendered = create_user_statements(&username)?;
+        let total_steps = u32::try_from(
+            split_sql_statements(&rendered)
+                .map_err(|_| DbaRepositoryError::CreateUserTemplateInvalid)?
+                .len(),
+        )
+        .map_err(|_| DbaRepositoryError::CreateUserTemplateInvalid)?;
+        let _creation_gate = self.user_creation_gate.lock().await;
+        let pool = self
+            .pool
+            .read()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or(DbaRepositoryError::NotConnected)?;
+
+        let progress = Arc::new(std::sync::Mutex::new(create_user_progress(
+            0,
+            total_steps,
+            None,
+            false,
+            false,
+        )));
+        let progress_for_task = Arc::clone(&progress);
+        let repository = self.clone();
+        let username_for_task = username.clone();
+
+        tokio::task::spawn_blocking(move || {
+            let statements = split_sql_statements(&rendered)
+                .map_err(|_| DbaRepositoryError::CreateUserTemplateInvalid)?;
+            let connection = pool.get().map_err(|error| {
+                create_user_failure(
+                    Some(oracle_error_diagnostic(&error)),
+                    read_create_user_progress(&progress_for_task, total_steps),
+                )
+            })?;
+            connection
+                .set_call_timeout(Some(ORACLE_OPERATION_TIMEOUT))
+                .map_err(|error| {
+                    create_user_failure(
+                        Some(oracle_error_diagnostic(&error)),
+                        read_create_user_progress(&progress_for_task, total_steps),
+                    )
+                })?;
+
+            let existing_users = connection
+                .query_row_as::<i64>(CREATE_USER_EXISTS_SQL, &[&username_for_task])
+                .map_err(|error| {
+                    create_user_failure(
+                        Some(oracle_error_diagnostic(&error)),
+                        read_create_user_progress(&progress_for_task, total_steps),
+                    )
+                })?;
+            if existing_users > 0 {
+                return Err(DbaRepositoryError::UserAlreadyExists);
+            }
+
+            if repository
+                .append_user_creation_audit(&username_for_task, None, total_steps, "started")
+                .is_err()
+            {
+                let progress = create_user_progress(0, total_steps, None, false, true);
+                update_create_user_progress(&progress_for_task, progress.clone());
+                return Err(create_user_failure(None, progress));
+            }
+
+            let mut completed_steps = 0;
+            for (index, statement) in statements.iter().enumerate() {
+                let step = u32::try_from(index + 1)
+                    .map_err(|_| DbaRepositoryError::CreateUserTemplateInvalid)?;
+                if repository
+                    .append_user_creation_audit(
+                        &username_for_task,
+                        Some(step),
+                        total_steps,
+                        "step_started",
+                    )
+                    .is_err()
+                {
+                    let progress =
+                        create_user_progress(completed_steps, total_steps, Some(step), false, true);
+                    update_create_user_progress(&progress_for_task, progress.clone());
+                    return Err(create_user_failure(None, progress));
+                }
+
+                let running_progress =
+                    create_user_progress(completed_steps, total_steps, Some(step), true, false);
+                update_create_user_progress(&progress_for_task, running_progress);
+
+                if let Err(error) = connection.execute(statement, &[]) {
+                    let diagnostic = oracle_error_diagnostic(&error);
+                    let _ = connection.close_with_mode(oracle::conn::CloseMode::Drop);
+
+                    let audit_failed = repository
+                        .append_user_creation_audit(
+                            &username_for_task,
+                            Some(step),
+                            total_steps,
+                            "step_outcome_unconfirmed",
+                        )
+                        .is_err();
+                    let progress = create_user_progress(
+                        completed_steps,
+                        total_steps,
+                        Some(step),
+                        true,
+                        audit_failed,
+                    );
+                    update_create_user_progress(&progress_for_task, progress.clone());
+                    return Err(create_user_failure(Some(diagnostic), progress));
+                }
+
+                completed_steps = step;
+                let completed_progress =
+                    create_user_progress(completed_steps, total_steps, None, false, false);
+                update_create_user_progress(&progress_for_task, completed_progress);
+
+                if repository
+                    .append_user_creation_audit(
+                        &username_for_task,
+                        Some(step),
+                        total_steps,
+                        "step_completed",
+                    )
+                    .is_err()
+                {
+                    let progress =
+                        create_user_progress(completed_steps, total_steps, None, false, true);
+                    update_create_user_progress(&progress_for_task, progress);
+                    if completed_steps < total_steps {
+                        return Err(create_user_failure(
+                            None,
+                            read_create_user_progress(&progress_for_task, total_steps),
+                        ));
+                    }
+
+                    return Ok(CreateOracleUserResult {
+                        username: username_for_task,
+                        completed_steps,
+                        total_steps,
+                        audit_warning: true,
+                    });
+                }
+            }
+
+            Ok(CreateOracleUserResult {
+                username: username_for_task,
+                completed_steps,
+                total_steps,
+                audit_warning: false,
+            })
+        })
+        .await
+        .map_err(|_| create_user_failure(None, read_create_user_progress(&progress, total_steps)))?
+    }
+
+    async fn kill_session(
+        &self,
+        request: KillOracleSessionRequest,
+    ) -> Result<(), DbaRepositoryError> {
+        let username =
+            normalize_username(&request.username).ok_or(DbaRepositoryError::InvalidUsername)?;
+        let sid = request.sid;
+        let serial = request.serial;
+        let username_for_audit = username.clone();
+        let pool = match self.pool.read().await.as_ref().cloned() {
+            Some(pool) => pool,
+            None => {
+                return Err(DbaRepositoryError::NotConnected);
+            }
+        };
+
+        let result = tokio::task::spawn_blocking(move || {
+            let connection = pool.get().map_err(|error| {
+                DbaRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(&error))
+            })?;
+            connection
+                .set_call_timeout(Some(Duration::from_secs(30)))
+                .map_err(|error| {
+                    DbaRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(&error))
+                })?;
+
+            let mut session_rows = connection
+                .query_as::<(u32, u32, String)>(
+                    DBA_SESSION_TO_KILL_SQL,
+                    &[&sid, &serial, &username],
+                )
+                .map_err(|error| {
+                    DbaRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(&error))
+                })?;
+            let active_session = session_rows.next().transpose().map_err(|error| {
+                DbaRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(&error))
+            })?;
+            drop(session_rows);
+            validate_live_session(
+                sid,
+                serial,
+                &username,
+                active_session
+                    .as_ref()
+                    .map(|(sid, serial, username)| (*sid, *serial, username.as_str())),
+            )?;
+
+            let current_sid = connection
+                .query_row_as::<u32>(DBA_CURRENT_SID_SQL, &[])
+                .map_err(|error| {
+                    DbaRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(&error))
+                })?;
+            ensure_not_current_session(sid, current_sid)?;
+
+            match connection.execute(&kill_session_sql(sid, serial), &[]) {
+                Ok(_) => {}
+                Err(error) => {
+                    return Err(DbaRepositoryError::KillFailedWithDiagnostic(
+                        oracle_error_diagnostic(&error),
+                    ));
+                }
+            }
+
+            Ok::<_, DbaRepositoryError>(sid)
+        })
+        .await
+        .map_err(|_| DbaRepositoryError::KillFailed)?;
+
+        let outcome = result
+            .as_ref()
+            .map_or_else(|error| dba_error_label(error), |_| "success");
+        self.append_audit("kill_session", &username_for_audit, &[sid], outcome);
+        result.map(|_| ())
+    }
+}
+
+impl OracleInfoRepository for OracleProductRepository {
+    async fn get_instance_info(&self) -> Result<OracleInstanceInfo, OracleInfoRepositoryError> {
+        let pool = self
+            .pool
+            .read()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or(OracleInfoRepositoryError::NotConnected)?;
+
+        tokio::task::spawn_blocking(move || {
+            let connection = pool.get().map_err(|error| {
+                OracleInfoRepositoryError::InstanceQueryFailedWithDiagnostic(
+                    oracle_error_diagnostic(&error),
+                )
+            })?;
+            connection
+                .set_call_timeout(Some(Duration::from_secs(30)))
+                .map_err(|error| {
+                    OracleInfoRepositoryError::InstanceQueryFailedWithDiagnostic(
+                        oracle_error_diagnostic(&error),
+                    )
+                })?;
+            let (version_banner, global_name, startup_time, days_online) = connection
+                .query_row_as::<OracleInstanceInfoRow>(ORACLE_INSTANCE_INFO_SQL, &[])
+                .map_err(|error| {
+                    OracleInfoRepositoryError::InstanceQueryFailedWithDiagnostic(
+                        oracle_error_diagnostic(&error),
+                    )
+                })?;
+
+            Ok(OracleInstanceInfo {
+                version_banner,
+                global_name,
+                startup_time,
+                days_online,
+            })
+        })
+        .await
+        .map_err(|_| OracleInfoRepositoryError::InstanceQueryFailed)?
+    }
+
+    async fn get_tablespace_summary(
+        &self,
+    ) -> Result<Vec<TablespaceSummary>, OracleInfoRepositoryError> {
+        let pool = self
+            .pool
+            .read()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or(OracleInfoRepositoryError::NotConnected)?;
+
+        tokio::task::spawn_blocking(move || {
+            let connection = pool.get().map_err(|error| {
+                OracleInfoRepositoryError::TablespaceQueryFailedWithDiagnostic(
+                    oracle_error_diagnostic(&error),
+                )
+            })?;
+            connection
+                .set_call_timeout(Some(Duration::from_secs(30)))
+                .map_err(|error| {
+                    OracleInfoRepositoryError::TablespaceQueryFailedWithDiagnostic(
+                        oracle_error_diagnostic(&error),
+                    )
+                })?;
+            connection
+                .query_as::<TablespaceSummaryRow>(ORACLE_TABLESPACE_SUMMARY_SQL, &[])
+                .map_err(|error| {
+                    OracleInfoRepositoryError::TablespaceQueryFailedWithDiagnostic(
+                        oracle_error_diagnostic(&error),
+                    )
+                })?
+                .map(|row| {
+                    let (tablespace_name, total_mb, used_mb, free_mb, used_percent, free_percent) =
+                        row.map_err(|error| {
+                            OracleInfoRepositoryError::TablespaceQueryFailedWithDiagnostic(
+                                oracle_error_diagnostic(&error),
+                            )
+                        })?;
+
+                    Ok(TablespaceSummary {
+                        tablespace_name,
+                        total_mb,
+                        used_mb,
+                        free_mb,
+                        used_percent,
+                        free_percent,
+                    })
+                })
+                .collect::<Result<Vec<_>, OracleInfoRepositoryError>>()
+        })
+        .await
+        .map_err(|_| OracleInfoRepositoryError::TablespaceQueryFailed)?
+    }
+
+    async fn get_datafiles(&self) -> Result<Vec<OracleDatafile>, OracleInfoRepositoryError> {
+        let pool = self
+            .pool
+            .read()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or(OracleInfoRepositoryError::NotConnected)?;
+
+        tokio::task::spawn_blocking(move || {
+            let connection = pool.get().map_err(|error| {
+                OracleInfoRepositoryError::DatafilesQueryFailedWithDiagnostic(
+                    oracle_error_diagnostic(&error),
+                )
+            })?;
+            connection
+                .set_call_timeout(Some(Duration::from_secs(30)))
+                .map_err(|error| {
+                    OracleInfoRepositoryError::DatafilesQueryFailedWithDiagnostic(
+                        oracle_error_diagnostic(&error),
+                    )
+                })?;
+            connection
+                .query_as::<OracleDatafileRow>(ORACLE_DATAFILES_SQL, &[])
+                .map_err(|error| {
+                    OracleInfoRepositoryError::DatafilesQueryFailedWithDiagnostic(
+                        oracle_error_diagnostic(&error),
+                    )
+                })?
+                .map(|row| {
+                    let (tablespace_name, file_name, size_gb, online_status, auto_extensible) = row
+                        .map_err(|error| {
+                            OracleInfoRepositoryError::DatafilesQueryFailedWithDiagnostic(
+                                oracle_error_diagnostic(&error),
+                            )
+                        })?;
+
+                    Ok(OracleDatafile {
+                        tablespace_name,
+                        file_name,
+                        size_gb,
+                        online_status,
+                        auto_extensible,
+                    })
+                })
+                .collect::<Result<Vec<_>, OracleInfoRepositoryError>>()
+        })
+        .await
+        .map_err(|_| OracleInfoRepositoryError::DatafilesQueryFailed)?
+    }
+
+    async fn get_parameters(&self) -> Result<Vec<OracleParameter>, OracleInfoRepositoryError> {
+        let pool = self
+            .pool
+            .read()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or(OracleInfoRepositoryError::NotConnected)?;
+
+        tokio::task::spawn_blocking(move || {
+            let connection = pool.get().map_err(|error| {
+                OracleInfoRepositoryError::ParametersQueryFailedWithDiagnostic(
+                    oracle_error_diagnostic(&error),
+                )
+            })?;
+            connection
+                .set_call_timeout(Some(Duration::from_secs(30)))
+                .map_err(|error| {
+                    OracleInfoRepositoryError::ParametersQueryFailedWithDiagnostic(
+                        oracle_error_diagnostic(&error),
+                    )
+                })?;
+            connection
+                .query_as::<OracleParameterRow>(ORACLE_PARAMETERS_SQL, &[])
+                .map_err(|error| {
+                    OracleInfoRepositoryError::ParametersQueryFailedWithDiagnostic(
+                        oracle_error_diagnostic(&error),
+                    )
+                })?
+                .map(|row| {
+                    let (parameter, value) = row.map_err(|error| {
+                        OracleInfoRepositoryError::ParametersQueryFailedWithDiagnostic(
+                            oracle_error_diagnostic(&error),
+                        )
+                    })?;
+
+                    Ok(OracleParameter {
+                        parameter,
+                        value: value.unwrap_or_default(),
+                    })
+                })
+                .collect::<Result<Vec<_>, OracleInfoRepositoryError>>()
+        })
+        .await
+        .map_err(|_| OracleInfoRepositoryError::ParametersQueryFailed)?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        COMPANIES_SQL, DBA_SESSION_TO_KILL_SQL, DBA_USERS_SQL, ORACLE_DATAFILES_SQL,
+        ORACLE_INSTANCE_INFO_SQL, ORACLE_PARAMETERS_SQL, ORACLE_POOL_GET_MODE,
+        ORACLE_POOL_MAX_CONNECTIONS, ORACLE_TABLESPACE_SUMMARY_SQL, OracleProductRepository,
+        clear_active_session, create_user_statements, disconnect_session_sql, drop_user_sql,
+        ensure_not_current_session, kill_session_sql, make_connection_snapshot,
+        next_oracle_generation, oracle_connect_string, oracle_error_diagnostic,
+        replace_active_session, split_sql_statements, validate_live_session,
+    };
+    use crate::application::dba::DbaRepositoryError;
+    use crate::application::oracle::{
+        OracleRepositoryError, OracleSessionSnapshot, OracleSessionSnapshotError,
+        validate_session_snapshot,
+    };
+    use oracle::pool::GetMode;
+
+    #[test]
+    fn successful_connection_snapshot_generations_increase_and_use_fixed_endpoint_metadata() {
+        let mut active_session = None;
+        let (_, first) = replace_active_session(
+            &mut active_session,
+            Ok((
+                (),
+                make_connection_snapshot(
+                    "ADMIN".to_owned(),
+                    "192.168.0.206".to_owned(),
+                    "19.3.0.0.0".to_owned(),
+                    next_oracle_generation().unwrap(),
+                ),
+            )),
+        )
+        .unwrap();
+        let (_, second) = replace_active_session(
+            &mut active_session,
+            Ok((
+                (),
+                make_connection_snapshot(
+                    "REPORT".to_owned(),
+                    "192.168.0.207".to_owned(),
+                    "19.3.0.0.0".to_owned(),
+                    next_oracle_generation().unwrap(),
+                ),
+            )),
+        )
+        .unwrap();
+
+        assert!(second.generation > first.generation);
+        assert_eq!(first.port, 1521);
+        assert_eq!(first.service, "ORCL");
+        assert_eq!(active_session, Some(second));
+    }
+
+    #[test]
+    fn failed_connection_attempt_keeps_the_previous_session_snapshot() {
+        let previous = make_connection_snapshot(
+            "ADMIN".to_owned(),
+            "192.168.0.206".to_owned(),
+            "19.3.0.0.0".to_owned(),
+            next_oracle_generation().unwrap(),
+        );
+        let mut active_session = Some(previous.clone());
+        let failed_attempt: Result<((), OracleSessionSnapshot), OracleRepositoryError> =
+            Err(OracleRepositoryError::Unavailable);
+
+        assert_eq!(
+            replace_active_session(&mut active_session, failed_attempt),
+            Err(OracleRepositoryError::Unavailable)
+        );
+        assert_eq!(active_session, Some(previous));
+    }
+
+    #[test]
+    fn disconnect_clears_the_session_snapshot_and_invalidates_reads() {
+        let previous = make_connection_snapshot(
+            "ADMIN".to_owned(),
+            "192.168.0.206".to_owned(),
+            "19.3.0.0.0".to_owned(),
+            next_oracle_generation().unwrap(),
+        );
+        let mut active_session = Some(previous.clone());
+
+        clear_active_session(&mut active_session);
+
+        assert_eq!(active_session, None);
+        assert_eq!(
+            validate_session_snapshot(active_session.as_ref(), Some(previous.generation)),
+            Err(OracleSessionSnapshotError::NotConnected)
+        );
+    }
+
+    #[test]
+    fn shared_oracle_pool_has_one_connection_and_a_finite_acquisition_timeout() {
+        assert_eq!(ORACLE_POOL_MAX_CONNECTIONS, 1);
+        assert_eq!(
+            ORACLE_POOL_GET_MODE,
+            GetMode::TimedWait(std::time::Duration::from_secs(30))
+        );
+    }
+
+    #[test]
+    fn driver_errors_without_oracle_diagnostics_use_safe_fallback_text() {
+        let error = oracle::Error::new(
+            oracle::ErrorKind::InternalError,
+            "private SQL and bind values must not be forwarded",
+        );
+
+        let diagnostic = oracle_error_diagnostic(&error);
+
+        assert_eq!(diagnostic.code, None);
+        assert_eq!(diagnostic.message, "Oracle client operation failed.");
+    }
+
+    #[test]
+    #[allow(deprecated)]
+    fn driver_oracle_error_preserves_its_original_code_and_message() {
+        let error = oracle::Error::OciError(oracle::DbError::new(
+            942,
+            0,
+            "ORA-00942: table or view does not exist",
+            "dpiConn_prepareStmt",
+            "",
+        ));
+
+        assert_eq!(
+            oracle_error_diagnostic(&error),
+            crate::application::oracle::OracleDiagnostic::new(
+                Some("ORA-00942".to_owned()),
+                "ORA-00942: table or view does not exist",
+            )
+        );
+    }
+
+    #[test]
+    fn builds_easy_connect_string_with_the_fixed_oracle_endpoint() {
+        assert_eq!(
+            oracle_connect_string("192.168.0.206"),
+            "//192.168.0.206:1521/ORCL?connect_timeout=30sec&transport_connect_timeout=10sec&retry_count=0"
+        );
+    }
+
+    #[test]
+    fn builds_users_query_with_the_legacy_tablespace_filter() {
+        assert!(DBA_USERS_SQL.contains("DEFAULT_TABLESPACE = 'DADOS'"));
+        assert!(DBA_USERS_SQL.contains("DBA_USERS"));
+        assert!(DBA_USERS_SQL.contains("DBA_SEGMENTS"));
+    }
+
+    #[test]
+    fn company_summary_query_is_read_only_and_preserves_the_legacy_columns() {
+        let normalized = COMPANIES_SQL.to_ascii_uppercase();
+
+        for expected in [
+            "FROM EMPRESAS E",
+            "FROM CADASTROS C",
+            "FROM FUNCIONARIOS C",
+            "FROM FINANCEIRO F",
+            "PRODUTOS_EMPRESAS PE WHERE",
+            "FROM ESTOQUES ET",
+            "QTD_FINANCEIRO_EMPRESA",
+            "QTD_PRODUTOS_EMPRESA",
+            "QTD_ESTOQUE_EMPRESA",
+            "ORDER BY RAZAO_SOCIAL",
+            "TRUNC(SUM(ESTOQUE_ATUAL),4)",
+        ] {
+            assert!(normalized.contains(expected), "query is missing {expected}");
+        }
+
+        assert!(!normalized.contains("INSERT "));
+        assert!(!normalized.contains("UPDATE "));
+        assert!(!normalized.contains("DELETE "));
+        assert!(!normalized.contains("DROP "));
+    }
+
+    #[test]
+    fn instance_info_query_covers_version_global_name_and_startup_time() {
+        let query = ORACLE_INSTANCE_INFO_SQL.to_ascii_uppercase();
+
+        for expected in [
+            "V$VERSION",
+            "BANNER_FULL",
+            "GLOBAL_NAME",
+            "V$INSTANCE",
+            "STARTUP_TIME",
+        ] {
+            assert!(query.contains(expected), "query is missing {expected}");
+        }
+        assert!(!query.contains("UPDATE "));
+        assert!(!query.contains("DELETE "));
+        assert!(!query.contains("DROP "));
+    }
+
+    #[test]
+    fn tablespace_summary_preserves_tablespaces_with_zero_free_space() {
+        let query = ORACLE_TABLESPACE_SUMMARY_SQL.to_ascii_uppercase();
+
+        for expected in [
+            "DBA_DATA_FILES",
+            "DBA_FREE_SPACE",
+            "LEFT JOIN",
+            "NVL(",
+            "TOTAL_MB",
+            "USED_MB",
+            "FREE_MB",
+            "USED_PERCENT",
+            "FREE_PERCENT",
+        ] {
+            assert!(query.contains(expected), "query is missing {expected}");
+        }
+    }
+
+    #[test]
+    fn datafiles_query_returns_legacy_metadata_without_a_row_filter() {
+        let query = ORACLE_DATAFILES_SQL.to_ascii_uppercase();
+
+        for expected in [
+            "DBA_DATA_FILES",
+            "TABLESPACE_NAME",
+            "FILE_NAME",
+            "ONLINE_STATUS",
+            "AUTOEXTENSIBLE",
+            "SIZE_GB",
+            "ORDER BY TABLESPACE_NAME",
+        ] {
+            assert!(query.contains(expected), "query is missing {expected}");
+        }
+        assert!(!query.contains("ROWNUM"));
+        assert!(!query.contains("FETCH FIRST"));
+    }
+
+    #[test]
+    fn oracle_parameters_query_covers_the_legacy_views_and_settings() {
+        let query = ORACLE_PARAMETERS_SQL.to_ascii_uppercase();
+
+        for expected in [
+            "V$PARAMETER",
+            "OPEN_CURSORS",
+            "PROCESSES",
+            "FILESYSTEMIO_OPTIONS",
+            "DISK_ASYNCH_IO",
+            "GV$DATABASE",
+            "DBA_DIRECTORIES",
+            "DATA_PUMP_DIR",
+            "ALL_DIRECTORIES",
+            "NLS_DATABASE_PARAMETERS",
+            "0_INSTALL_ORACLE",
+            "0_PLATAFORM",
+            "PGA_AGGREGATE_TARGET",
+            "ORDER BY PARAMETER",
+        ] {
+            assert!(query.contains(expected), "query is missing {expected}");
+        }
+
+        assert!(!query.contains("INSERT "));
+        assert!(!query.contains("UPDATE "));
+        assert!(!query.contains("DELETE "));
+        assert!(!query.contains("DROP "));
+    }
+
+    #[test]
+    fn builds_drop_statement_from_a_validated_username() {
+        assert_eq!(drop_user_sql("admin"), "DROP USER ADMIN CASCADE");
+    }
+
+    #[test]
+    fn renders_the_embedded_user_template_with_every_username_placeholder_replaced() {
+        let rendered = create_user_statements("NEW_USER").unwrap();
+        let statements = split_sql_statements(&rendered)
+            .unwrap()
+            .into_iter()
+            .map(str::to_ascii_uppercase)
+            .collect::<Vec<_>>();
+
+        assert!(statements.len() > 5);
+        assert!(statements[0].contains("CREATE USER NEW_USER"));
+        assert!(
+            statements
+                .iter()
+                .any(|statement| statement.contains("GRANT CONNECT TO NEW_USER"))
+        );
+        assert!(
+            statements
+                .iter()
+                .any(|statement| { statement.starts_with("BEGIN") && statement.contains("END;") })
+        );
+        assert!(
+            statements
+                .iter()
+                .all(|statement| !statement.contains(":VUSUARIO"))
+        );
+    }
+
+    #[test]
+    fn refuses_to_render_a_user_template_with_an_invalid_identifier() {
+        assert!(create_user_statements("NEW_USER; DROP USER ADMIN").is_err());
+    }
+
+    #[test]
+    fn user_creation_audit_requires_a_configured_log_directory() {
+        let repository = OracleProductRepository::new();
+
+        assert!(
+            repository
+                .append_user_creation_audit("NEW_USER", None, 5, "started")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn builds_disconnect_statement_from_numeric_identifiers() {
+        assert_eq!(
+            disconnect_session_sql(13, 5039),
+            "ALTER SYSTEM DISCONNECT SESSION '13,5039' IMMEDIATE"
+        );
+    }
+
+    #[test]
+    fn builds_kill_statement_from_numeric_identifiers() {
+        assert_eq!(
+            kill_session_sql(13, 5039),
+            "ALTER SYSTEM KILL SESSION '13,5039' IMMEDIATE"
+        );
+    }
+
+    #[test]
+    fn session_kill_uses_a_fixed_query_bound_to_the_selected_identity() {
+        assert!(DBA_SESSION_TO_KILL_SQL.contains("FROM V$SESSION"));
+        assert!(DBA_SESSION_TO_KILL_SQL.contains("SID = :1"));
+        assert!(DBA_SESSION_TO_KILL_SQL.contains("SERIAL# = :2"));
+        assert!(DBA_SESSION_TO_KILL_SQL.contains("USERNAME = :3"));
+        assert!(!DBA_SESSION_TO_KILL_SQL.contains("DISCONNECT SESSION"));
+    }
+
+    #[test]
+    fn validates_the_live_session_identity_before_killing() {
+        assert_eq!(
+            validate_live_session(13, 5039, "EMILIOR", Some((13, 5039, "EMILIOR"))),
+            Ok(())
+        );
+        assert_eq!(
+            validate_live_session(13, 5039, "EMILIOR", Some((13, 5040, "EMILIOR"))),
+            Err(DbaRepositoryError::SessionNotFound)
+        );
+        assert_eq!(
+            validate_live_session(13, 5039, "EMILIOR", None),
+            Err(DbaRepositoryError::SessionNotFound)
+        );
+    }
+
+    #[test]
+    fn refuses_to_kill_the_current_oracle_session() {
+        assert_eq!(
+            ensure_not_current_session(13, 13),
+            Err(DbaRepositoryError::CannotKillCurrentSession)
+        );
+        assert_eq!(ensure_not_current_session(14, 13), Ok(()));
+    }
+}

@@ -1,0 +1,241 @@
+# Arquitetura
+
+> **Estado em 07/12/2026:** conexão Oracle, conexões salvas DPAPI, prévia de
+> produtos, consultas DBA read-only de instância/tablespaces/arquivos e módulo
+> DBA com consulta, criação e exclusão protegida de usuários foram implementados.
+> Consultas e DDL são fixos no Rust; criação e exclusão validam identificadores,
+> exigem confirmação e registram auditoria. Outros fluxos de escrita seguem fora
+> do escopo.
+
+## Objetivo e limite da primeira entrega
+
+NewSiacDbManager é um aplicativo desktop Windows local. React não é servido
+como produto web; Tauri incorpora os arquivos de apresentação e liga a interface
+ao núcleo Rust por IPC.
+
+A fundação contém navegação, diagnóstico, SQLite local com credenciais salvas
+cifradas por DPAPI, conexão Oracle, prévia de produtos e um módulo DBA. O módulo
+DBA lê usuários/sessões e informações de instância, tablespaces e arquivos de
+dados. Implementa `CREATE USER` com o template fixo embutido no executável e
+`DROP USER ... CASCADE` como operações de escrita protegidas por controles. A
+Home consulta e exibe um resumo somente leitura das empresas Oracle. Não
+implementa autenticação SOAP, backup/importação ou os fluxos de limpeza de
+movimentações e ajuste financeiro do SiacDBManager legado.
+
+## Camadas
+
+```text
+React (Presentation)
+  └─ infrastructure/tauri: commands, events, normalização de erros
+       └─ Tauri command
+              └─ Application: diagnóstico, produtos, DBA e conexões salvas
+                   ├─ Domain: estados e contratos independentes de framework
+                  ├─ Port SQLite técnico
+                  └─ Port Oracle
+                        └─ Infrastructure: SQLx/SQLite local + oracle/ODPI-C,
+                           Oracle Client, DPAPI, auditoria, migrations, tracing
+```
+
+### Presentation — React
+
+- `src/app/`: shell, providers e definição das rotas locais.
+- `src/features/`: telas organizadas por funcionalidade.
+- `src/components/`: layout e componentes shadcn/ui mantidos no repositório.
+- `src/infrastructure/tauri/`: única fronteira frontend para `invoke` e
+  `listen`.
+- `src/stores/`: estado efêmero da interface via Zustand.
+- O shell desktop limita-se à altura da janela; sidebar, cabeçalho e rodapé
+  permanecem estáticos enquanto a área principal rola nativamente.
+- A Home mostra a conexão Oracle e o resumo de empresas; limpeza de movimentos,
+  preservação cadastral e ajuste financeiro são apresentados como objetivos
+  planejados, não como operações disponíveis.
+- O submenu DBA Oracle mantém a tela atual de usuários e sessões. O submenu
+  irmão Informações Oracle organiza instância, parâmetros, tablespaces e arquivos
+  de dados em abas. Após conexão direta ou salva, as quatro consultas são
+  pré-carregadas em segundo plano; o botão mestre do hero força a atualização das
+  quatro consultas e resume falhas parciais. As abas também oferecem atualização
+  manual, sem polling. A aba Parâmetros Oracle replica a validação legada: azul
+  para valores aceitos e vermelho/negrito para divergências.
+- A tela DBA inclui o formulário de novo usuário com normalização para caixa
+  alta e validação local de identificador/duplicidade. A prévia apresenta os
+  tablespaces, profile, grants, desbloqueio e o uso de senha fixa do template,
+  sem revelar seu valor. O clique em **Criar usuário** confirma a execução;
+  sucesso atualiza a lista e uma falha mantém o diagnóstico Oracle e o progresso
+  acessíveis no diálogo. O frontend envia somente o username, nunca SQL.
+- O tema (paleta, raio, sombras e espaçamento de letra) e a tipografia seguem o
+  [Design System SIAC](design-system.md); a página Aparência permite escolher
+  entre 44 temas, alternar claro/escuro e trocar a fonte, com persistência local.
+- TanStack Query trata a consulta assíncrona de diagnóstico; não acessa SQL.
+- `commands.ts` contabiliza chamadas Tauri simultâneas. Enquanto houver comandos
+  pendentes, a tela de aguarde bloqueia a interação; ela libera o shell somente
+  após a conclusão ou falha da última chamada.
+
+### Application — Rust
+
+Coordena diagnóstico, prévia de produtos e operações DBA, dependendo de
+contratos/ports, não do Tauri, SQLx ou driver Oracle. A validação do nome do
+usuário e a checagem de sessões ativas ficam na Application Layer; os commands
+são adaptadores de entrada.
+
+### Domain — Rust
+
+Contém apenas tipos e invariantes técnicos necessários ao diagnóstico. Nenhuma
+entidade de negócio foi criada sem especificação funcional.
+
+### Infrastructure — Rust
+
+Implementa SQLite via SQLx e conexão Oracle via crate `oracle` 0.6.3 (ODPI-C).
+SQLite fica em `app_local_data_dir`; migrations mantêm a tabela técnica e a
+tabela local `saved_oracle_connections`. A senha salva é protegida por DPAPI
+antes de entrar no BLOB e só é descriptografada no backend ao conectar. Oracle
+usa um pool de uma conexão compartilhado pelos serviços, com espera limitada a
+30 segundos quando a conexão está ocupada. Consultas e DDL são fixos no adapter;
+`create_oracle_user` carrega `src/Utils/auxUserOracle.txt` com `include_str!`,
+substitui o identificador validado e executa instruções completas em sequência.
+Blocos anônimos `BEGIN`/`DECLARE` permanecem inteiros até o terminador `/` em
+linha própria.
+Não há API de SQL arbitrário para o frontend.
+`dba-audit.jsonl` registra início, progresso e resultado da criação de usuário,
+além de exclusões de usuários e encerramentos de sessões, no diretório de logs.
+
+## Fluxo IPC
+
+1. A tela de diagnóstico chama `getDiagnostics`; `get_diagnostics` consulta o
+   port SQLite e retorna um DTO controlado.
+2. A tela Oracle envia usuário, senha transitória e IPv4 do servidor por IPC para
+   `connect_oracle`; o backend valida o endereço e monta `//IP:1521/ORCL`
+   internamente antes de criar o pool.
+3. `get_active_products` executa uma consulta fixa, somente leitura, limitada a
+   50 linhas; nenhum SQL vem do frontend.
+4. A Home chama `get_companies` somente com sessão Oracle ativa; o adapter executa
+   o `SELECT` fixo de `EMPRESAS` e contagens relacionadas, retornando um DTO
+   tipado e sem persistir os resultados.
+5. O submenu `DBA Oracle` chama `get_dba_users`; o backend consulta usuários e
+   sessões com SQL fixo e devolve DTOs tipados. O olho expande o array
+   `activeSessions` no frontend, sem nova chamada Oracle.
+6. O diálogo de criação mostra o username normalizado e os efeitos do template.
+   Após a confirmação, React chama `create_oracle_user` enviando somente
+   `username`. Rust revalida o identificador, consulta `ALL_USERS` com bind,
+   aplica `:vUsuario` no template embutido, registra auditoria de início e de
+   cada etapa e executa instruções SQL completas sequencialmente; blocos PL/SQL
+   não são separados por seus semicolons internos. Uma chamada concorrente no
+   processo é serializada; erro interrompe as etapas seguintes.
+   O frontend atualiza a lista após sucesso ou falha. Se a atualização falhar
+   depois da criação, a interface comunica os dois resultados separadamente.
+7. A lixeira abre um modal de confirmação. Se houver sessões ativas, um segundo
+   modal pergunta se deseja encerrá-las. Após a confirmação, a tela apresenta a
+   fila e chama `kill_oracle_session` em sequência para cada SID/serial. Se todas
+   terminarem, `drop_oracle_user` revalida o alvo e executa
+   `DROP USER ... CASCADE`; falhas interrompem a fila e preservam a auditoria.
+   O botão de interrupção termina a chamada em andamento, cancela as etapas
+   enfileiradas e impede que o `DROP USER` seja iniciado.
+8. A tabela inline de sessões oferece “Remover” por linha. Após confirmação,
+   `kill_oracle_session` confirma que SID, serial e usuário ainda correspondem
+   a uma sessão ativa, bloqueia a sessão do próprio pool, executa somente
+   `ALTER SYSTEM KILL SESSION ... IMMEDIATE` e registra auditoria; a grade é
+   recarregada ao terminar.
+9. `disconnect_oracle` descarta o pool. Erros são convertidos em códigos
+   tipados; falhas do driver Oracle preservam e propagam o código e a mensagem
+   originais do driver, sem incluir credenciais ou valores bindados.
+10. **Salvar conexão** envia usuário, senha transitória e IPv4 ao command
+   `save_oracle_connection`; Rust cifra a senha via DPAPI e persiste os dados no
+   SQLite local. A listagem retorna somente ID, usuário, IPv4 e atualização.
+11. Selecionar uma conexão salva chama `connect_saved_oracle_connection` com o ID;
+     Rust lê e descriptografa o BLOB, conecta pelo serviço Oracle e retorna somente
+     a versão do servidor. A senha não volta ao React.
+12. Remover uma conexão chama `delete_saved_oracle_connection` após confirmação;
+     isso remove o registro local, mas não desconecta uma sessão Oracle existente.
+13. O backend emite `system:backend-ready` ao iniciar e após diagnóstico bem
+     sucedido; o frontend escuta pela camada `events.ts`.
+14. Após `connect_oracle` ou `connect_saved_oracle_connection`, o
+     `OracleSessionStore` limpa informações de uma conexão anterior e inicia o
+     pré-carregamento de instância, parâmetros, tablespaces e arquivos em tarefas
+     independentes. `OracleInfoPage` lê os resultados do store; se alguma seção
+     ainda não foi carregada, consulta ao abrir a aba. Atualizar força uma nova
+     leitura.
+15. `get_oracle_instance_info`, `get_oracle_parameters`,
+     `get_oracle_tablespace_summary` e `get_oracle_datafiles` executam SQL fixo e
+     somente de leitura no pool compartilhado; falhas ficam isoladas por seção.
+
+## Persistência
+
+- Pool SQLite de uma conexão, criado exclusivamente no Rust via SQLx.
+- Caminho resolvido por `app.path().app_local_data_dir()`; nunca no diretório de
+  instalação.
+- Migrations versionadas em `src-tauri/migrations/`.
+- `schemaVersion` é a contagem de migrations aplicadas. A migration inicial é
+  intencionalmente vazia de domínio; a migration seguinte cria apenas a tabela
+  de suporte local `saved_oracle_connections` e a tabela técnica do SQLx.
+- Sessões Oracle permanecem em memória. Credenciais só são persistidas por ação
+  explícita; usuário/IP são metadados locais e a senha é um BLOB cifrado com
+  DPAPI no escopo do usuário Windows. Não há cópia em texto puro no SQLite,
+  logs ou configuração.
+- O BLOB possui `protection_version`; a descriptografia usa DPAPI do perfil
+  Windows atual. Restaurar o arquivo SQLite sob outra conta/perfil pode impedir
+  a recuperação da senha; nesse caso, remover e salvar novamente a conexão.
+- Um connect iniciado pela lista não devolve senha ao WebView. Connects são
+  serializados; uma tentativa falha mantém o pool atual e usa timeout Oracle Net
+  finito.
+- O preview usa `PRODUTOS.ATIVO = 'S'`, ordena por `PRODUTO_ID DESC` e retorna no
+  máximo 50 linhas; custos/preços são serializados como strings para preservar
+  precisão decimal.
+- `get_companies` usa o `SELECT` fixo fornecido para a Home, ordena por
+  `RAZAO_SOCIAL` e retorna identificador, status, nomes, contagens e soma de
+  estoque como strings. A soma de estoque é truncada a quatro casas; não há
+  `INSERT`, `UPDATE` ou SQL recebido do frontend.
+- A grade DBA usa `DEFAULT_TABLESPACE = 'DADOS'`, agrega `DBA_SEGMENTS` por
+  `OWNER` e limita usuários/sessões a 1.000 linhas; datas e números são
+  serializados como strings.
+- Auditoria DBA usa `dba-audit.jsonl` no diretório de logs, sem SQL ou senha.
+  Criação de usuário registra início e etapas; se a auditoria falhar antes do
+  DDL, a execução não começa, e uma falha de registro entre etapas impede a
+  próxima instrução.
+- Não usar o plugin SQL do Tauri, pois ele daria acesso direto ao banco pelo
+  frontend e contornaria a Application Layer.
+- Backup/restauração de dados de negócio fica para uma etapa posterior, quando
+  houver schema funcional aprovado.
+
+## Erros e logs
+
+Rust usa `Result` e erros tipados por camada. A fronteira IPC converte-os para
+DTOs serializáveis com o código Oracle e a mensagem original do driver, sem
+incluir credenciais. Falhas de criação também incluem progresso estruturado
+(etapas concluídas, etapa atual, resultado não confirmado e estado da auditoria).
+O React mantém o diagnóstico Oracle original em texto selecionável no diálogo de
+criação e na notificação de erro. Valores de credenciais são mascarados; erros
+sem diagnóstico Oracle usam mensagens seguras específicas da operação e mostram
+os detalhes estruturados disponíveis.
+
+`tracing` grava logs JSON rotativos no diretório de logs do aplicativo.
+Credenciais, consultas com dados sensíveis e conteúdo de banco não devem ser
+registrados.
+
+## Decisões
+
+| Decisão | Razão |
+|---|---|
+| Rust/Tauri 2, não a proposta antiga para Go | Stack explicitamente definida para o projeto novo. |
+| SQLx acessível somente pelo Rust | Preserva o limite de segurança e a Application Layer. |
+| SQLite no app-local-data | Sobrevive à atualização e não exige permissão de escrita na instalação. |
+| Primeira migration sem tabelas de negócio | Evita inventar schema sem requisitos. |
+| Commands Oracle nomeados, sem SQL do WebView | O frontend só envia dados tipados; operações destrutivas são revalidadas e auditadas no backend. |
+| Driver `oracle` 0.6.3 via ODPI-C + Oracle Net timeouts | Easy Connect usa `connect_timeout`/`transport_connect_timeout`; runtime exige Oracle Client 19c+ no `PATH`. |
+| Selenium com `tauri-driver` para E2E nativo | Usa o WebDriver oficial do Tauri, evita expor APIs de teste no aplicativo e mantém Vitest para testes rápidos de UI. |
+| Não adicionar a crate `validator` | O nome Oracle usa a allowlist ASCII já compartilhada na Application Layer; o adapter repete a validação antes de substituir o identificador no template. |
+| Shell desktop em Flexbox com rolagem somente em `main` | Mantém navegação, cabeçalho e rodapé visíveis sem listeners de rolagem ou dependências adicionais. |
+| Temas do tweakcn com modo claro/escuro e fonte configurável | Os tokens vêm de presets gerados; o SIAC permanece como padrão e tema/fonte são preferências locais. |
+| Home consulta empresas por um command Oracle fixo | Reusa a consulta fornecida pelo usuário sem expor SQL arbitrário ao WebView; os fluxos de limpeza continuam planejados. |
+
+### Registro de decisões — criação de usuário Oracle
+
+| Decisão | Alternativa considerada | Objeção e resolução |
+|---|---|---|
+| Usar comando nomeado `create_oracle_user`; React envia só o username. | Executor genérico de SQL vindo do WebView. | Rejeitado: amplia a superfície de execução e contorna a Application Layer. |
+| Embutir o arquivo fixo com `include_str!`; substituir `:vUsuario` após validação (ASCII, até 128 caracteres). | Caminho de arquivo escolhido em runtime ou SQL no código Rust. | Caminho/SQL livres foram rejeitados; validação exata reutilizada e prévia mostra o nome canônico. |
+| Executar instruções completas em ordem, com timeout de 30 s, parar no primeiro erro e não repetir automaticamente. | Uma chamada sem timeout ou continuar após falha. | DDL pode confirmar etapas individualmente; semicolons em PL/SQL não delimitam comandos. O progresso indica o estado incerto da etapa atual e orienta verificar o Oracle. |
+| Registrar início e cada etapa; falha de auditoria impede iniciar ou avançar. | Tratar auditoria como best-effort. | Rejeitado para criação: uma lacuna poderia esconder execução parcial. Se só o registro da etapa final falhar, criação e aviso de auditoria são apresentados separadamente. |
+| Modal atual funciona como prévia e confirmação; erro Oracle fica acessível até dispensar. | Adicionar executor SQL genérico ou esconder o progresso num toast temporário. | Modal apresenta efeitos sem mostrar o SQL/senha; falha ao atualizar a lista não desfaz nem mascara sucesso da criação. |
+| Manter a senha fixa existente no template. | Solicitar senha transitória ao usuário. | Mantida por decisão explícita do usuário; o diálogo avisa que a senha é fixa e extraível, sem exibir seu valor. |
+
+O acervo `DOCUMENTACAO_OKF` é fonte de evidências sobre o legado. A pasta
+`17-MIGRACAO-GO` é uma proposta anterior, não uma decisão para esta arquitetura.

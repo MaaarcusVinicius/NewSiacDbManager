@@ -1,0 +1,124 @@
+# Segurança da fundação
+
+> Estado em 07/12/2026: backend Rust, ACL do IPC, SQLite local, conexões salvas
+> protegidas com DPAPI, conexão Oracle e consultas DBA read-only de instância,
+> tablespaces e arquivos de dados foram implementados. A exclusão de usuário é
+> protegida por confirmação, validação de identificador, verificação de sessão
+> atual e auditoria local. A criação usa um template fixo embutido, valida o
+> username e audita as etapas. A senha fixa do template é extraível do executável.
+> O instalador ainda não tem assinatura corporativa.
+
+## Limites aplicados
+
+- WebView carrega somente conteúdo local.
+- O fechamento da janela é interceptado no frontend; `core:window:allow-destroy`
+  só é usado após confirmação explícita do usuário.
+- CSP de produção permite IPC do Tauri e os assets locais; a configuração de
+  desenvolvimento acrescenta apenas o Vite/HMR em `localhost:1420`.
+- A capability da janela `main` permite apenas comandos nomeados: diagnóstico,
+  operações Oracle aprovadas, abrir URLs HTTP/HTTPS externas, ouvir eventos e
+  destruir a janela após confirmação explícita.
+- O command de conexão Oracle aceita credenciais de conexão. O comando de criação
+  aceita somente o username; nenhum SQL, DDL ou caminho de arquivo é enviado pelo
+  frontend.
+- O frontend aceita apenas um endereço IPv4; porta `1521` e serviço `ORCL` são
+  constantes internas do adapter Oracle.
+- Não há plugin de shell, filesystem ou SQL exposto ao frontend.
+- SQLite é aberto pelo Rust em `app_local_data_dir`; não existe acesso SQL direto
+  pelo WebView.
+- Salvar conexão é ação explícita. O BLOB da senha é cifrado via DPAPI no escopo
+  do usuário Windows atual (`CRYPTPROTECT_UI_FORBIDDEN`). A listagem IPC nunca
+  retorna BLOB ou senha; selecionar por ID faz o decrypt e connect inteiramente
+  no backend.
+- DPAPI protege dados em repouso contra outros perfis/dispositivos, não contra
+  malware executado sob a mesma conta Windows nem inspeção de memória durante
+  uma conexão. O arquivo também contém username/IP, que são metadados não cifrados.
+- Falha de DPAPI não usa fallback em texto puro; a entrada permanece removível e
+  a interface pede que a senha seja informada e salva novamente.
+- Remover uma conexão salva exclui o registro lógico, mas não encerra sessão
+  Oracle já autenticada e não é garantia de apagamento forense de blocos livres
+  ou WAL.
+- A consulta de produtos é fixa, read-only e limitada a 50 resultados; os valores
+  são bindados quando há parâmetros.
+- As consultas DBA são fixas no Rust: `DBA_USERS`/`DBA_SEGMENTS` para usuários,
+  `V$SESSION` para sessões, `V$VERSION`/`GLOBAL_NAME`/`V$INSTANCE` para
+  informações da instância, `V$PARAMETER`/`GV$DATABASE`/`DBA_DIRECTORIES`/
+  `ALL_DIRECTORIES`/`NLS_DATABASE_PARAMETERS` para parâmetros e
+  `DBA_DATA_FILES`/`DBA_FREE_SPACE` para resumo de espaço e arquivos físicos.
+  Não há SQL arbitrário nem DDL enviado pelo frontend.
+- `create_oracle_user` carrega `src/Utils/auxUserOracle.txt` com `include_str!`;
+  o arquivo é embutido na compilação e não pode ser escolhido/substituído em
+  runtime pelo WebView. Rust normaliza e valida o identificador (primeiro
+  caractere ASCII alfabético; depois `[A-Z0-9_$#]`; máximo 128), verifica a
+  existência em `ALL_USERS` usando bind e substitui somente `:vUsuario`.
+- A criação exige confirmação explícita, usa o template fixo e um timeout de
+  30 segundos para aquisição da conexão e cada chamada Oracle. Instruções são
+  separadas por semicolons fora de strings/comentários; blocos `BEGIN`/`DECLARE`
+  são executados inteiros, delimitados por `/` em linha própria. A primeira
+  falha interrompe as etapas seguintes. Um bloco PL/SQL sem terminador `/` é
+  rejeitado antes de qualquer instrução Oracle.
+  Oracle pode confirmar DDL individualmente: rollback não desfaz etapas já
+  concluídas. A etapa com erro fica marcada como não confirmada, a conexão é
+  descartada e não há retry automático; a interface orienta verificar o estado
+  no Oracle antes de tentar novamente.
+- A auditoria de criação grava início, início de etapa e conclusão de etapa em
+  `dba-audit.jsonl`, sem SQL ou senha. Falha ao registrar o início impede DDL;
+  falha de progresso interrompe a etapa seguinte. Se a última DDL concluiu mas
+  seu registro falhou, o resultado da criação permanece sucesso e a interface
+  apresenta separadamente o aviso de auditoria.
+- As consultas das abas de instância, parâmetros, tablespaces e arquivos são
+  read-only e executadas sob a sessão Oracle existente.
+  Erro ou falta de permissão afeta apenas a aba correspondente; permissões não
+  são concedidas automaticamente. A lista de arquivos não tem limite de linhas
+  nesta entrega.
+- O pool Oracle mantém uma conexão e limita a espera de aquisição a 30 segundos;
+  cada chamada Oracle também tem timeout finito. Chamadas concorrentes de criação
+  são serializadas no backend.
+- Falhas do driver Oracle podem enviar à interface o código `ORA`/`DPI` e a
+  mensagem do driver, normalizados e limitados a 512 caracteres. O adapter não
+  envia SQL, binds ou credenciais; erros locais continuam com mensagens próprias.
+- O olho só exibe sessões já retornadas por `get_dba_users`, sem nova consulta.
+  A ação KILL usa o command nomeado `kill_oracle_session`: o backend revalida
+  usuário/SID/serial contra `V$SESSION`, bloqueia o SID da própria conexão e
+  monta a instrução apenas com os identificadores numéricos tipados.
+- `kill_oracle_session` executa somente `ALTER SYSTEM KILL SESSION ... IMMEDIATE`
+  para a sessão selecionada, exige confirmação na UI e grava o resultado no
+  `dba-audit.jsonl`; não aceita SQL arbitrário nem executa `DISCONNECT` em série.
+- O nome do usuário enviado por `drop_oracle_user` é validado por allowlist
+  (`A-Z`, `0-9`, `_`, `$`, `#`, até 128 caracteres) e conferido contra a
+  listagem atual. Para KILL, usuário/SID/serial precisam corresponder à sessão
+  ativa no Oracle.
+- `create_oracle_user` reutiliza a allowlist acima, verifica existência via
+  consulta fixa e bindada, e não aceita fragmentos SQL. O frontend mostra os
+  efeitos do template e informa que a senha inicial é fixa e extraível, mas não
+  exibe seu valor. A senha permanece no arquivo-fonte e no executável por decisão
+  explícita do usuário; não é um segredo protegido.
+- `drop_oracle_user` só executa após confirmação na UI. Com sessões ativas, exige
+  confirmação adicional; `DISCONNECT SESSION IMMEDIATE` usa somente SIDs/seriais
+  lidos do Oracle, e a sessão atual do aplicativo nunca é encerrada.
+- Tentativas de criação/exclusão de usuário e de encerramento de sessão gravam
+  `dba-audit.jsonl` no diretório de logs com alvo, etapas/SID(s) e resultado;
+  senhas, SQL e dados de negócio não são auditados.
+- Mensagens IPC não incluem caminhos, SQL ou credenciais.
+- Logs locais não devem conter credenciais, SQL com valores ou dados pessoais.
+
+## Fora do escopo atual
+
+Autenticação SIAC/SOAP, execução de SQL/DDL arbitrário, exportação/importação de
+dumps e as demais operações destrutivas do legado não foram portadas. A criação
+de usuário via template fixo, `DROP USER ... CASCADE` e KILL de sessão são
+exceções deliberadas, com os controles descritos acima.
+
+## Riscos e pendências
+
+- O schema Oracle real, o WSDL SOAP e o comportamento em execução não foram
+  disponibilizados nos artefatos examinados.
+- A senha inicial do template está embutida no executável e pode ser extraída;
+  substituir o `.txt` exige recompilar. Não use essa credencial como segredo de
+  produção.
+- O instalador NSIS será não assinado enquanto não houver certificado corporativo.
+- O driver `oracle` usa OCI/ODPI-C e Easy Connect timeouts do Oracle Net 19c;
+  cada estação precisa de Oracle Client/Instant Client 19c+ instalado no
+  `PATH`. O NSIS não o empacota.
+- O E2E usa Selenium, `tauri-driver` e EdgeDriver da Microsoft com validação de
+  assinatura; dependências devem continuar sendo auditadas antes de releases.
