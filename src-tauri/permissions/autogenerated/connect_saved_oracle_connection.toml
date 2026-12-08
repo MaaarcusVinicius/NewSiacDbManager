@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-connect-saved-oracle-connection"
+description = "Enables the connect_saved_oracle_connection command without any pre-configured scope."
+commands.allow = ["connect_saved_oracle_connection"]
+
+[[permission]]
+identifier = "deny-connect-saved-oracle-connection"
+description = "Denies the connect_saved_oracle_connection command without any pre-configured scope."
+commands.deny = ["connect_saved_oracle_connection"]

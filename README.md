@@ -1,0 +1,92 @@
+# NewSiacDbManager
+
+Aplicativo desktop Windows para reconstruir gradualmente o SIAC DBManager com
+Rust, Tauri 2, React e TypeScript.
+
+Esta entrega estabelece o shell desktop, as camadas Rust, o diagnóstico local, a
+conexão Oracle, conexões salvas protegidas por DPAPI e o módulo DBA Oracle.
+SQLite guarda dados locais e a senha das conexões somente como blob cifrado pelo
+Windows. A exclusão de usuário é a única operação Oracle destrutiva implementada
+e exige confirmação, validação e auditoria local.
+
+## Requisitos
+
+- Windows 10/11 x64 e Microsoft Edge WebView2 Runtime
+- Node.js 24 e npm
+- Rust 1.94+ com alvo `x86_64-pc-windows-msvc`
+- MSVC x64/x86 e Windows SDK instalados pelo Visual Studio Installer
+- Oracle Client/Instant Client 19c+ disponível no `PATH` para conexão OCI/ODPI-C
+  e timeouts Easy Connect; o runtime Oracle não é empacotado no instalador NSIS
+
+Consulte [docs/development.md](docs/development.md) para instalação e comandos.
+
+## Desenvolvimento
+
+```powershell
+npm ci
+npm run tauri:dev
+```
+
+O comando `npm run dev` inicia apenas o servidor Vite local para desenvolvimento
+da apresentação. O produto é distribuído como aplicativo Windows por Tauri, não
+como site hospedado.
+
+## Verificações
+
+```powershell
+npm run typecheck
+npm run lint
+npm run test:run
+npm run build
+cargo test --manifest-path src-tauri/Cargo.toml --all-targets --all-features
+cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --all-features -- -D warnings
+```
+
+Para criar o instalador NSIS, execute `npm run tauri:build`.
+
+## Escopo funcional atual
+
+- Navegação entre Visão geral, Conexão Oracle (com submenu DBA Oracle),
+  Diagnóstico técnico e Aparência.
+- A Home mostra o estado da sessão e uma grade read-only de empresas Oracle
+  (cadastros, funcionários, financeiro, produtos e estoque).
+- Aparência: 44 temas (SIAC + presets do tweakcn), modo claro/escuro e fonte
+  configurável, com preferências persistidas localmente.
+- Comunicação React/Rust implementada por `get_diagnostics` e pelo evento
+  `system:backend-ready`.
+- SQLite inicializado exclusivamente pela Infrastructure Rust, com migrations
+  para diagnóstico e conexões Oracle salvas protegidas por DPAPI.
+- Conexão Oracle via Rust informando somente o IPv4 do servidor; porta `1521` e
+  serviço `ORCL` ficam fixos no backend. Prévia read-only limitada a 50 produtos.
+- A Home executa somente um `SELECT` fixo para o resumo das empresas. Limpeza de
+  movimentações, preservação cadastral e ajustes financeiros ainda são objetivos
+  planejados, não funcionalidades de execução.
+- DBA Oracle: grade de usuários com filtro `DEFAULT_TABLESPACE = 'DADOS'` e
+  exclusão via `DROP USER ... CASCADE` protegida por dois modais. Com sessões
+  ativas, o backend pode encerrá-las com `DISCONNECT SESSION IMMEDIATE` antes do
+  drop, nunca encerrando a sessão usada pelo aplicativo.
+- Ícone de olho expande, por usuário, os detalhes read-only das sessões:
+  SID, serial, usuário, status, OS user, máquina, terminal, programa, módulo e
+  horário de login. Cada sessão tem a ação “Remover” na coluna KILL, com
+  confirmação, revalidação de SID/serial/usuário no backend e auditoria.
+- O submenu **DBA Oracle** mantém a tela atual de usuários e sessões, incluindo
+  KILL de sessão com confirmação. O submenu irmão **Informações Oracle** oferece
+  abas somente de leitura para instância (banner completo, nome global,
+  inicialização e dias online), parâmetros com validação visual azul/vermelha,
+  resumo de tablespaces e arquivos de dados. As quatro consultas são
+  pré-carregadas após conexão Oracle direta ou salva. O botão mestre no hero
+  força a atualização das quatro abas; cada aba
+  também permite atualização manual e trata falhas de forma independente. Em
+  falhas do driver, a interface exibe o código e a mensagem Oracle sanitizados,
+  sem SQL, valores bindados ou credenciais. O pool de uma conexão aguarda sua
+  liberação para evitar falhas entre consultas concorrentes.
+- Conexões salvas: o usuário escolhe quando salvar; a senha fica protegida pelo
+  DPAPI do perfil Windows. Selecionar “Conectar como…” tenta a conexão no backend;
+  a senha descriptografada nunca é devolvida à interface.
+- Outros fluxos de escrita, DDL e workflows de negócio do legado seguem fora do
+  escopo.
+
+Veja [docs/architecture.md](docs/architecture.md) e
+[docs/security.md](docs/security.md). O mapa do legado e a avaliação de stack
+estão em [docs/legacy-migration-assessment.md](docs/legacy-migration-assessment.md).

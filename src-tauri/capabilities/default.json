@@ -1,0 +1,29 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main-capability",
+  "description": "Permite comandos aprovados, eventos, abertura de URLs e fechamento confirmado da janela principal.",
+  "windows": ["main"],
+  "permissions": [
+    "allow-connect-oracle",
+    "allow-disconnect-oracle",
+    "allow-get-active-products",
+    "allow-get-dba-users",
+    "allow-create-oracle-user",
+    "allow-drop-oracle-user",
+    "allow-kill-oracle-session",
+    "allow-get-oracle-instance-info",
+    "allow-get-oracle-tablespace-summary",
+    "allow-get-oracle-datafiles",
+    "allow-get-oracle-parameters",
+    "allow-list-saved-oracle-connections",
+    "allow-save-oracle-connection",
+    "allow-connect-saved-oracle-connection",
+    "allow-delete-saved-oracle-connection",
+    "allow-get-diagnostics",
+    "allow-get-companies",
+    "opener:allow-open-url",
+    "opener:allow-default-urls",
+    "core:window:allow-destroy",
+    "core:event:allow-listen"
+  ]
+}

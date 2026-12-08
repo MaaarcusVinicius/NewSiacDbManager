@@ -1,0 +1,224 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  createOracleUser,
+  connectSavedOracleConnection,
+  deleteSavedOracleConnection,
+  getOracleDatafiles,
+  getOracleInstanceInfo,
+  getOracleParameters,
+  getTablespaceSummary,
+  killOracleSession,
+  listSavedOracleConnections,
+  saveOracleConnection,
+} from "./commands";
+import { useToastStore } from "@/stores/toast-store";
+import { useBackendActivityStore } from "@/stores/backend-activity-store";
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(),
+}));
+
+describe("saved Oracle connection commands", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useBackendActivityStore.setState({ pendingCount: 0 });
+  });
+
+  it("lists only saved connection summaries", async () => {
+    vi.mocked(invoke).mockResolvedValue([]);
+
+    await listSavedOracleConnections();
+
+    expect(invoke).toHaveBeenCalledWith("list_saved_oracle_connections");
+  });
+
+  it("saves the credentials only on the explicit save command", async () => {
+    vi.mocked(invoke).mockResolvedValue({
+      id: 8,
+      username: "ADMIN",
+      serverIp: "192.168.0.206",
+      updatedAt: "2026-12-04 10:00:00",
+    });
+
+    await saveOracleConnection({
+      username: "ADMIN",
+      password: "typed-secret",
+      serverIp: "192.168.0.206",
+    });
+
+    expect(invoke).toHaveBeenCalledWith("save_oracle_connection", {
+      username: "ADMIN",
+      password: "typed-secret",
+      serverIp: "192.168.0.206",
+    });
+  });
+
+  it("connects from the backend using only the saved connection id", async () => {
+    vi.mocked(invoke).mockResolvedValue({
+      serverVersion: "19.3.0.0.0",
+      username: "ADMIN",
+      serverIp: "192.168.0.206",
+      port: 1521,
+      service: "ORCL",
+      generation: 42,
+    });
+
+    await expect(connectSavedOracleConnection(8)).resolves.toEqual({
+      serverVersion: "19.3.0.0.0",
+      username: "ADMIN",
+      serverIp: "192.168.0.206",
+      port: 1521,
+      service: "ORCL",
+      connectionGeneration: 42,
+    });
+
+    expect(invoke).toHaveBeenCalledWith("connect_saved_oracle_connection", {
+      id: 8,
+    });
+  });
+
+  it("deletes a saved connection by id", async () => {
+    vi.mocked(invoke).mockResolvedValue(undefined);
+
+    await deleteSavedOracleConnection(8);
+
+    expect(invoke).toHaveBeenCalledWith("delete_saved_oracle_connection", {
+      id: 8,
+    });
+  });
+});
+
+describe("Oracle DBA information commands", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useBackendActivityStore.setState({ pendingCount: 0 });
+  });
+
+  it("requests instance information from the dedicated backend command", async () => {
+    vi.mocked(invoke).mockResolvedValue({
+      versionBanner: "Oracle Database 19c",
+      globalName: "ORCL.ORACLE",
+      startupTime: "30/11/2026 07:44:11",
+      daysOnline: "4",
+    });
+
+    await getOracleInstanceInfo();
+
+    expect(invoke).toHaveBeenCalledWith("get_oracle_instance_info");
+  });
+
+  it("requests the tablespace summary independently", async () => {
+    vi.mocked(invoke).mockResolvedValue([]);
+
+    await getTablespaceSummary();
+
+    expect(invoke).toHaveBeenCalledWith("get_oracle_tablespace_summary");
+  });
+
+  it("requests datafiles independently", async () => {
+    vi.mocked(invoke).mockResolvedValue([]);
+
+    await getOracleDatafiles();
+
+    expect(invoke).toHaveBeenCalledWith("get_oracle_datafiles");
+  });
+
+  it("requests Oracle parameters from the named read-only backend command", async () => {
+    vi.mocked(invoke).mockResolvedValue([
+      { parameter: "OPEN_CURSORS", value: "300" },
+    ]);
+
+    await getOracleParameters();
+
+    expect(invoke).toHaveBeenCalledWith("get_oracle_parameters");
+  });
+});
+
+describe("Oracle DBA mutation commands", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useBackendActivityStore.setState({ pendingCount: 0 });
+  });
+
+  it("sends only the validated username to the named creation command", async () => {
+    const result = {
+      username: "NOVO_USER",
+      completedSteps: 5,
+      totalSteps: 5,
+      auditWarning: false,
+    };
+    vi.mocked(invoke).mockResolvedValue(result);
+
+    await expect(createOracleUser({ username: "NOVO_USER" })).resolves.toEqual(
+      result,
+    );
+
+    expect(invoke).toHaveBeenCalledWith("create_oracle_user", {
+      username: "NOVO_USER",
+    });
+  });
+});
+
+describe("backend command error notifications", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useToastStore.setState({ toasts: [] });
+    useBackendActivityStore.setState({ pendingCount: 0 });
+  });
+
+  it("keeps the loading state active until the backend command resolves", async () => {
+    let completeRequest!: (
+      result: Awaited<ReturnType<typeof getOracleInstanceInfo>>,
+    ) => void;
+    const response = {
+      versionBanner: "Oracle Database 19c",
+      globalName: "ORCL.ORACLE",
+      startupTime: "30/11/2026 07:44:11",
+      daysOnline: "4",
+    };
+    const pendingRequest = new Promise<typeof response>((resolve) => {
+      completeRequest = resolve;
+    });
+    vi.mocked(invoke).mockReturnValue(pendingRequest);
+
+    const request = getOracleInstanceInfo();
+
+    expect(useBackendActivityStore.getState().pendingCount).toBe(1);
+
+    completeRequest(response);
+    await expect(request).resolves.toEqual(response);
+
+    expect(useBackendActivityStore.getState().pendingCount).toBe(0);
+  });
+
+  it("shows original Oracle errors in a persistent toast and still rejects", async () => {
+    const oracleMessage = "ORA-01031: insufficient privileges";
+    const error = {
+      code: "DBA_KILL_SESSION_FAILED",
+      oracleError: {
+        code: "ORA-01031",
+        message: oracleMessage,
+      },
+    };
+    vi.mocked(invoke).mockRejectedValue(error);
+
+    await expect(
+      killOracleSession({ username: "EMILIOR", sid: 13, serial: 5039 }),
+    ).rejects.toBe(error);
+
+    expect(useToastStore.getState().toasts).toMatchObject([
+      {
+        title: "Falha na operação",
+        description:
+          "Não foi possível encerrar a sessão Oracle. Verifique as permissões e consulte os logs locais.",
+        details:
+          `Comando: kill_oracle_session\nCódigo do backend: DBA_KILL_SESSION_FAILED\nCódigo Oracle: ORA-01031\nMensagem original do Oracle:\n${oracleMessage}`,
+        variant: "destructive",
+        duration: 10_000,
+        fadeOutDuration: 5_000,
+      },
+    ]);
+    expect(useBackendActivityStore.getState().pendingCount).toBe(0);
+  });
+});

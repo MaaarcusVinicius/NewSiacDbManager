@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-oracle-parameters"
+description = "Enables the get_oracle_parameters command without any pre-configured scope."
+commands.allow = ["get_oracle_parameters"]
+
+[[permission]]
+identifier = "deny-get-oracle-parameters"
+description = "Denies the get_oracle_parameters command without any pre-configured scope."
+commands.deny = ["get_oracle_parameters"]

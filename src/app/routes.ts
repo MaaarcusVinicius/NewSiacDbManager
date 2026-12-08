@@ -1,0 +1,58 @@
+import type { LucideIcon } from "lucide-react";
+import {
+  Activity,
+  Database,
+  LayoutDashboard,
+  Palette,
+  Server,
+  ShieldCheck,
+} from "lucide-react";
+
+export const appRoutes = [
+  {
+    id: "overview",
+    label: "Visão geral",
+    eyebrow: "Workspace",
+    icon: LayoutDashboard,
+  },
+  {
+    id: "oracle",
+    label: "Conexão Oracle",
+    eyebrow: "Dados",
+    icon: Database,
+  },
+  {
+    id: "oracle-dba",
+    label: "DBA Oracle",
+    eyebrow: "Dados / Oracle",
+    icon: ShieldCheck,
+    parentId: "oracle",
+  },
+  {
+    id: "oracle-info",
+    label: "Informações Oracle",
+    eyebrow: "Dados / Oracle",
+    icon: Server,
+    parentId: "oracle",
+  },
+  {
+    id: "diagnostics",
+    label: "Diagnóstico técnico",
+    eyebrow: "Sistema",
+    icon: Activity,
+  },
+  {
+    id: "appearance",
+    label: "Aparência",
+    eyebrow: "Design system",
+    icon: Palette,
+  },
+] as const satisfies readonly {
+  id: string;
+  label: string;
+  eyebrow: string;
+  icon: LucideIcon;
+  parentId?: string;
+}[];
+
+export type AppView = (typeof appRoutes)[number]["id"];

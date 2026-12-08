@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-companies"
+description = "Enables the get_companies command without any pre-configured scope."
+commands.allow = ["get_companies"]
+
+[[permission]]
+identifier = "deny-get-companies"
+description = "Denies the get_companies command without any pre-configured scope."
+commands.deny = ["get_companies"]

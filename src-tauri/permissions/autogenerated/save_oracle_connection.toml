@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-save-oracle-connection"
+description = "Enables the save_oracle_connection command without any pre-configured scope."
+commands.allow = ["save_oracle_connection"]
+
+[[permission]]
+identifier = "deny-save-oracle-connection"
+description = "Denies the save_oracle_connection command without any pre-configured scope."
+commands.deny = ["save_oracle_connection"]

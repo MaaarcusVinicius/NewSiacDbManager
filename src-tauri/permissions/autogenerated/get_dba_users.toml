@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-dba-users"
+description = "Enables the get_dba_users command without any pre-configured scope."
+commands.allow = ["get_dba_users"]
+
+[[permission]]
+identifier = "deny-get-dba-users"
+description = "Denies the get_dba_users command without any pre-configured scope."
+commands.deny = ["get_dba_users"]

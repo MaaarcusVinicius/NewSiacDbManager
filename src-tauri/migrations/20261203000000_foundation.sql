@@ -1,0 +1,1 @@
+-- Fundação técnica: sem tabelas de negócio até a especificação funcional aprovada.

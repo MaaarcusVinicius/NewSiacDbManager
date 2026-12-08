@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-create-oracle-user"
+description = "Enables the create_oracle_user command without any pre-configured scope."
+commands.allow = ["create_oracle_user"]
+
+[[permission]]
+identifier = "deny-create-oracle-user"
+description = "Denies the create_oracle_user command without any pre-configured scope."
+commands.deny = ["create_oracle_user"]
