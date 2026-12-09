@@ -66,8 +66,8 @@ restante do projeto continua restrito a `SiacDBManager/NewSiacDbManager`.
 
 Os templates atribuem labels `type:*`. Labels não são versionáveis como
 arquivo no GitHub: criá-las no repositório remoto é ação sobre o remoto e
-depende de autorização explícita (§10) — ainda **não criadas**. Enquanto não
-existirem, o GitHub apenas não aplicará a label do template.
+depende de autorização explícita (§10) — criadas em 2026-12-09 via API
+(16 novas; ver "Pendências fora do código").
 
 | Label | Uso |
 | --- | --- |

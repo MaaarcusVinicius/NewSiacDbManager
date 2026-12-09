@@ -970,7 +970,7 @@ fn append_audit_entry(
 
 #[cfg(test)]
 mod classify_result_tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use super::*;
     use crate::infrastructure::backup_restore_process::{
@@ -1218,7 +1218,7 @@ mod classify_result_tests {
     }
 
     fn create_local_path(
-        dir: &PathBuf,
+        dir: &Path,
         filename: &str,
     ) -> crate::domain::backup_restore::AbsoluteLocalPath {
         crate::domain::backup_restore::AbsoluteLocalPath::new(dir.join(filename)).unwrap()

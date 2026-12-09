@@ -2131,13 +2131,15 @@ mod windows_runner {
     mod tests {
         use super::*;
 
-        fn shared_detector_flags() -> (
+        type SharedDetectorFlags = (
             Arc<AtomicBool>,
             Arc<AtomicBool>,
             Arc<AtomicBool>,
             Arc<AtomicBool>,
             Arc<AtomicBool>,
-        ) {
+        );
+
+        fn shared_detector_flags() -> SharedDetectorFlags {
             (
                 Arc::new(AtomicBool::new(false)),
                 Arc::new(AtomicBool::new(false)),
@@ -2974,7 +2976,7 @@ mod tests {
                 stdout
                     .write_all(b"\nFAKE-AUTH-OK\n")
                     .expect("write fake authentication marker");
-                write!(stdout, "FAKE-INPUT-LINES={}\n", 1 + extra_lines)
+                writeln!(stdout, "FAKE-INPUT-LINES={}", 1 + extra_lines)
                     .expect("write fake input-line count");
                 stdout
                     .write_all(password.as_bytes())
