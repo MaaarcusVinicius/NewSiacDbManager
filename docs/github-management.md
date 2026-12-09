@@ -98,9 +98,12 @@ Workflow na raiz do repositório, com gatilhos (`push` para `main`,
 `SiacDBManager/NewSiacDbManager/**` e ao próprio workflow — alterações nos
 demais projetos do repositório não disparam esta validação.
 
-Em `windows-latest`, com Node 24 e Rust 1.94 (`x86_64-pc-windows-msvc`,
-`rustfmt`, `clippy`), executando os comandos do §2 do `AGENTS.md` a partir da
-pasta do projeto:
+Em `windows-latest`, com Node 24 e Rust **stable** atual
+(`x86_64-pc-windows-msvc`, `rustfmt`, `clippy`) — não fixar a toolchain no
+MSRV 1.94 declarado no crate, porque o código atual usa
+`AtomicU64::try_update`, estável apenas desde o Rust 1.95 (fixar 1.94 quebra a
+compilação com `E0658` no Clippy). Executando os comandos do §2 do
+`AGENTS.md` a partir da pasta do projeto:
 
 ```powershell
 npm ci
@@ -113,9 +116,10 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --all-features -
 cargo test --manifest-path src-tauri/Cargo.toml --all-targets --all-features
 ```
 
-O workflow é apenas a definição versionada: só será executado no GitHub após
-push autorizado. Na primeira execução remota, confirmar se o runner possui
-todas as dependências nativas dos passos Rust/Tauri (MSVC, Windows SDK,
+O workflow é executado no GitHub a cada push/pull_request que toca os
+`paths` acima (primeira execução remota: run de 2026-12-09, que expôs o pin
+1.94 incompatível descrito acima). Na primeira execução remota, confirmar se o
+runner possui todas as dependências nativas dos passos Rust/Tauri (MSVC, Windows SDK,
 WebView2 e cliente Oracle quando exigido em build/link); falhas desse tipo
 devem ser tratadas como pendência de CI, não como falha de código sem
 evidência.
@@ -130,10 +134,13 @@ quanto a dados sensíveis.
 
 ## Pendências fora do código
 
-- Criar remotamente as labels acima (ação no GitHub; requer autorização e,
-  quando disponível, `gh`/API) — §10.
-- Executar o workflow pela primeira vez após o push autorizado e registrar o
-  resultado na Issue correspondente — §9.
+- Labels `type:*`/`area:*` criadas remotamente em 2026-12-09 via API
+  (16 novas; as 9 pré-existentes foram mantidas) — pendente apenas associá-las
+  ao usar os templates.
+- Primeira execução remota do workflow realizada em 2026-12-09: steps npm e
+  `cargo fmt` passaram; o Clippy falhou pelo pin de toolchain 1.94 aqui
+  corrigido para `stable`. Registrar o resultado da nova execução na Issue
+  correspondente — §9.
 - Proteção da branch principal (required checks/reviews) é configuração do
   GitHub, não arquivo do repositório; depende de decisão/autorização do
   usuário.
