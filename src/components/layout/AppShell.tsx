@@ -13,13 +13,14 @@ import {
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { isTauri } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ChevronRight, Database, Globe2 } from "lucide-react";
+import { ChevronRight, Database, Globe2, Lock } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ExitConfirmationDialog } from "@/components/layout/ExitConfirmationDialog";
 import { Separator } from "@/components/ui/separator";
 import { ThemeToggle } from "@/features/appearance/ThemeToggle";
 import { appRoutes, type AppView } from "@/app/routes";
+import { useAgendaAccessStore } from "@/stores/agenda-access-store";
 import { useBackendActivityStore } from "@/stores/backend-activity-store";
 import { useOracleSessionStore } from "@/stores/oracle-session-store";
 import { useToastStore } from "@/stores/toast-store";
@@ -144,6 +145,19 @@ export function AppShell({
     (state) => state.pendingCount > 0,
   );
   const showToast = useToastStore((state) => state.showToast);
+  const agendaPasswordDefined = useAgendaAccessStore((state) => state.defined);
+  const refreshAgendaPasswordStatus = useAgendaAccessStore(
+    (state) => state.refresh,
+  );
+
+  // O cadeado da Agenda precisa aparecer já na abertura: consulta o status
+  // uma vez ao montar o shell (depois disso, o store é atualizado pelo gate
+  // e pelo painel de senha). Falha de consulta mantém o estado atual.
+  useEffect(() => {
+    if (agendaPasswordDefined === null) {
+      void refreshAgendaPasswordStatus().catch(() => undefined);
+    }
+  }, [agendaPasswordDefined, refreshAgendaPasswordStatus]);
   const [isExitDialogOpen, setIsExitDialogOpen] = useState(false);
   const [isExiting, setIsExiting] = useState(false);
   const [exitError, setExitError] = useState<string | null>(null);
@@ -438,6 +452,16 @@ export function AppShell({
                   >
                     <Icon aria-hidden="true" className="size-4" />
                     <span className="flex-1 text-left">{route.label}</span>
+                    {route.id === "agenda" && agendaPasswordDefined ? (
+                      <span
+                        aria-label="Agenda protegida por senha"
+                        className="text-sidebar-foreground/70"
+                        role="img"
+                        title="Agenda protegida por senha"
+                      >
+                        <Lock aria-hidden="true" className="size-3.5" />
+                      </span>
+                    ) : null}
                     {selected || childActive ? (
                       <ChevronRight
                         aria-hidden="true"

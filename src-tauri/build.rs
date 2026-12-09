@@ -44,6 +44,10 @@ fn main() {
             "change_agenda_password",
             "remove_agenda_password",
             "lock_agenda",
+            "send_agenda_password_recovery",
+            "send_agenda_password_confirmation",
+            "get_agenda_smtp_config",
+            "save_agenda_smtp_config",
         ]),
     ))
     .expect("failed to build the Tauri application manifest");

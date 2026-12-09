@@ -5,8 +5,11 @@ use sqlx::{FromRow, SqlitePool};
 
 use crate::application::agenda::{
     AgendaRepository, AgendaRepositoryError, AppointmentFilter, AppointmentInput,
-    AppointmentRecord, ClientInput, ClientRecord, ProfessionalInput, ProfessionalRecord,
+    AppointmentRecord, ClientInput, ClientRecord, PasswordRecoveryRecord, ProfessionalInput,
+    ProfessionalRecord, ResolvedSmtpConfig, SmtpConfigInput, SmtpConfigView,
 };
+use crate::infrastructure::secret_protection::{protect_secret, unprotect_secret};
+use zeroize::Zeroizing;
 
 type RepoResult<T> = std::result::Result<T, AgendaRepositoryError>;
 
@@ -383,6 +386,200 @@ impl AgendaRepository for AgendaSqliteRepository {
         .map_err(failed)?;
         Ok(())
     }
+
+    async fn set_password_storage(
+        &self,
+        hash: String,
+        recovery_email: String,
+        plaintext_password: String,
+    ) -> RepoResult<()> {
+        let encrypted = protect_secret(plaintext_password.as_bytes())
+            .map_err(|_| AgendaRepositoryError::Failed("password protection failed".to_owned()))?;
+        sqlx::query(
+            "UPDATE agenda_access SET password_hash = ?, recovery_email = ?, \
+                recovery_password_enc = ?, updated_at = CURRENT_TIMESTAMP \
+             WHERE id = 1",
+        )
+        .bind(hash)
+        .bind(recovery_email)
+        .bind(encrypted)
+        .execute(self.pool()?)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn clear_password_storage(&self) -> RepoResult<()> {
+        sqlx::query(
+            "UPDATE agenda_access SET password_hash = NULL, recovery_email = NULL, \
+                recovery_password_enc = NULL, updated_at = CURRENT_TIMESTAMP \
+             WHERE id = 1",
+        )
+        .execute(self.pool()?)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn recovery_email(&self) -> RepoResult<Option<String>> {
+        sqlx::query_scalar("SELECT recovery_email FROM agenda_access WHERE id = 1")
+            .fetch_optional(self.pool()?)
+            .await
+            .map_err(failed)
+            .map(|row| row.flatten())
+    }
+
+    async fn password_recovery(&self) -> RepoResult<Option<PasswordRecoveryRecord>> {
+        #[derive(FromRow)]
+        struct RecoveryRow {
+            recovery_email: Option<String>,
+            recovery_password_enc: Option<Vec<u8>>,
+        }
+        let row = sqlx::query_as::<_, RecoveryRow>(
+            "SELECT recovery_email, recovery_password_enc \
+             FROM agenda_access WHERE id = 1",
+        )
+        .fetch_optional(self.pool()?)
+        .await
+        .map_err(failed)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let (Some(email), Some(encrypted)) = (row.recovery_email, row.recovery_password_enc) else {
+            return Ok(None);
+        };
+        let plaintext = unprotect_secret(&encrypted).map_err(|_| {
+            AgendaRepositoryError::Failed("recovery password unreadable".to_owned())
+        })?;
+        let password = String::from_utf8(plaintext.to_vec()).map_err(|_| {
+            AgendaRepositoryError::Failed("recovery password unreadable".to_owned())
+        })?;
+        Ok(Some(PasswordRecoveryRecord {
+            email,
+            password: Zeroizing::new(password),
+        }))
+    }
+
+    async fn smtp_config_view(&self) -> RepoResult<SmtpConfigView> {
+        #[derive(FromRow)]
+        struct SmtpRow {
+            host: String,
+            port: i64,
+            username: String,
+            from_address: String,
+            password_enc: Option<Vec<u8>>,
+        }
+        let row = sqlx::query_as::<_, SmtpRow>(
+            "SELECT host, port, username, from_address, password_enc \
+             FROM agenda_smtp_config WHERE id = 1",
+        )
+        .fetch_optional(self.pool()?)
+        .await
+        .map_err(failed)?;
+        Ok(match row {
+            Some(row) => SmtpConfigView {
+                host: row.host,
+                port: row.port,
+                username: row.username,
+                from_address: row.from_address,
+                has_password: row.password_enc.is_some(),
+            },
+            None => SmtpConfigView {
+                host: "smtp.kinghost.net".to_owned(),
+                port: 587,
+                username: "cliente@siacsistemas.com.br".to_owned(),
+                from_address: "cliente@siacsistemas.com.br".to_owned(),
+                has_password: false,
+            },
+        })
+    }
+
+    async fn save_smtp_config(&self, input: SmtpConfigInput) -> RepoResult<SmtpConfigView> {
+        let password_enc = match input.password.filter(|p| !p.is_empty()) {
+            Some(password) => Some(protect_secret(password.as_bytes()).map_err(|_| {
+                AgendaRepositoryError::Failed("SMTP password protection failed".to_owned())
+            })?),
+            None => None,
+        };
+        if password_enc.is_some() {
+            sqlx::query(
+                "UPDATE agenda_smtp_config SET host = ?, port = ?, username = ?, \
+                    from_address = ?, password_enc = ?, \
+                    updated_at = CURRENT_TIMESTAMP WHERE id = 1",
+            )
+            .bind(&input.host)
+            .bind(input.port)
+            .bind(&input.username)
+            .bind(&input.from_address)
+            .bind(password_enc)
+            .execute(self.pool()?)
+            .await
+            .map_err(failed)?;
+        } else {
+            sqlx::query(
+                "UPDATE agenda_smtp_config SET host = ?, port = ?, username = ?, \
+                    from_address = ?, updated_at = CURRENT_TIMESTAMP \
+                 WHERE id = 1",
+            )
+            .bind(&input.host)
+            .bind(input.port)
+            .bind(&input.username)
+            .bind(&input.from_address)
+            .execute(self.pool()?)
+            .await
+            .map_err(failed)?;
+        }
+        self.smtp_config_view().await
+    }
+
+    async fn resolved_smtp_config(&self) -> RepoResult<Option<ResolvedSmtpConfig>> {
+        #[derive(FromRow)]
+        struct SmtpRow {
+            host: String,
+            port: i64,
+            username: String,
+            from_address: String,
+            password_enc: Option<Vec<u8>>,
+        }
+        let row = sqlx::query_as::<_, SmtpRow>(
+            "SELECT host, port, username, from_address, password_enc \
+             FROM agenda_smtp_config WHERE id = 1",
+        )
+        .fetch_optional(self.pool()?)
+        .await
+        .map_err(failed)?;
+        let Some(row) = row else {
+            return Ok(Some(ResolvedSmtpConfig {
+                host: "smtp.kinghost.net".to_owned(),
+                port: 587,
+                username: "cliente@siacsistemas.com.br".to_owned(),
+                from_address: "cliente@siacsistemas.com.br".to_owned(),
+                password: Zeroizing::new(
+                    crate::infrastructure::agenda_email::SMTP_PASSWORD.to_owned(),
+                ),
+            }));
+        };
+        // Senha fixa do legado (decisão do usuário): usa a gravada via DPAPI
+        // se houver; senão, a credencial fixa do módulo de envio.
+        let password = match row.password_enc {
+            Some(encrypted) => {
+                let plaintext = unprotect_secret(&encrypted).map_err(|_| {
+                    AgendaRepositoryError::Failed("SMTP password unreadable".to_owned())
+                })?;
+                String::from_utf8(plaintext.to_vec()).map_err(|_| {
+                    AgendaRepositoryError::Failed("SMTP password unreadable".to_owned())
+                })?
+            }
+            None => crate::infrastructure::agenda_email::SMTP_PASSWORD.to_owned(),
+        };
+        Ok(Some(ResolvedSmtpConfig {
+            host: row.host,
+            port: row.port,
+            username: row.username,
+            from_address: row.from_address,
+            password: Zeroizing::new(password),
+        }))
+    }
 }
 
 #[cfg(test)]
@@ -419,7 +616,7 @@ mod tests {
         }
 
         let health = repository.inspect().await.expect("health");
-        assert_eq!(health.schema_version, 3);
+        assert_eq!(health.schema_version, 4);
     }
 
     #[tokio::test]
@@ -429,7 +626,10 @@ mod tests {
         )
         .await
         .expect("in-memory SQLite initializes");
-        let service = AgendaService::new(AgendaSqliteRepository::new(diagnostics.shared_pool()));
+        let service = AgendaService::new(
+            AgendaSqliteRepository::new(diagnostics.shared_pool()),
+            crate::infrastructure::agenda_email::LettreAgendaMailer,
+        );
 
         let professional = service
             .save_professional(ProfessionalInput {

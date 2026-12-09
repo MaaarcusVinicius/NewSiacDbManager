@@ -13,7 +13,9 @@ import {
   getOracleInstanceInfo,
   getOracleParameters,
   getTablespaceSummary,
+  lockAgenda,
 } from "@/infrastructure/tauri/commands";
+import { useAgendaAccessStore } from "@/stores/agenda-access-store";
 import { useNavigationStore } from "@/stores/navigation-store";
 import { useBackendActivityStore } from "@/stores/backend-activity-store";
 import { useOracleInfoStore } from "@/stores/oracle-info-store";
@@ -55,6 +57,18 @@ vi.mock("@/infrastructure/tauri/commands", () => ({
     architecture: "x86_64",
     database: { status: "connected", schemaVersion: 0 },
   }),
+  getAgendaPasswordStatus: vi.fn().mockResolvedValue({
+    defined: true,
+    unlocked: true,
+    recoveryEmail: "user@example.com",
+  }),
+  lockAgenda: vi.fn().mockResolvedValue(undefined),
+  sendAgendaPasswordRecovery: vi
+    .fn()
+    .mockResolvedValue("user@example.com"),
+  listAgendaAppointments: vi.fn().mockResolvedValue([]),
+  listAgendaProfessionals: vi.fn().mockResolvedValue([]),
+  listAgendaClients: vi.fn().mockResolvedValue([]),
 }));
 
 vi.mock("@/infrastructure/tauri/events", () => ({
@@ -73,6 +87,7 @@ const connectedOracleResponse = {
 
 describe("App navigation", () => {
   beforeEach(() => {
+    useAgendaAccessStore.setState({ defined: null, unlocked: false });
     useNavigationStore.setState({ activeView: "overview" });
     useBackendActivityStore.setState({ pendingCount: 0 });
     useThemeStore.setState({ themeId: DEFAULT_THEME_ID, mode: "light" });
@@ -88,6 +103,49 @@ describe("App navigation", () => {
     document.documentElement.removeAttribute("data-theme");
     document.documentElement.classList.remove("dark");
     vi.clearAllMocks();
+  });
+
+  it("locks the agenda again after leaving it and returning", async () => {
+    useAgendaAccessStore.setState({ defined: true, unlocked: true });
+    useNavigationStore.setState({ activeView: "agenda" });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <App />
+      </QueryClientProvider>,
+    );
+
+    expect(
+      await screen.findByRole("heading", { name: "Agendamentos" }),
+    ).toBeInTheDocument();
+
+    act(() => {
+      useNavigationStore.getState().navigateTo("diagnostics");
+    });
+    await waitFor(() => expect(lockAgenda).toHaveBeenCalledOnce());
+    expect(useAgendaAccessStore.getState().unlocked).toBe(false);
+
+    act(() => {
+      useNavigationStore.getState().navigateTo("agenda");
+    });
+    expect(
+      await screen.findByText("Agenda protegida"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByLabelText("Senha da Agenda"),
+    ).toBeInTheDocument();
+
+    // "Esqueci minha senha" reenvia a senha ao e-mail de recuperação.
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", { name: "Esqueci minha senha" }),
+    );
+    expect(
+      await screen.findByText(/Enviamos sua senha para "user@example\.com"\./),
+    ).toBeInTheDocument();
   });
 
   it("shows only the company name in the footer", () => {

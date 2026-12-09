@@ -1,12 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
+  findOverlapping,
   formatDateTime,
+  intersectionInterval,
+  intervalsOverlap,
   isValidCnpj,
   isValidCpf,
   maskCep,
   maskDocument,
   maskPhone,
   onlyDigits,
+  overlappingMap,
 } from "./form-models";
 
 describe("agenda form-models", () => {
@@ -32,6 +36,40 @@ describe("agenda form-models", () => {
     expect(maskCep("01310100")).toBe("01310-100");
     expect(maskPhone("11999990000")).toBe("(11) 99999-0000");
     expect(maskPhone("119999")).toBe("(11) 9999");
+  });
+
+  it("detects concurrent (overlapping) appointments", () => {
+    const professional = {
+      id: 1,
+      startsAt: "2026-12-09T12:09:00",
+      endsAt: "2026-12-09T13:09:00",
+    };
+    const personal = {
+      id: 2,
+      startsAt: "2026-12-09T12:15",
+      endsAt: "2026-12-09T13:15",
+    };
+    const touching = {
+      id: 3,
+      startsAt: "2026-12-09T13:15:00",
+      endsAt: "2026-12-09T14:00:00",
+    };
+
+    expect(intervalsOverlap(professional, personal)).toBe(true);
+    expect(intervalsOverlap(professional, touching)).toBe(false);
+    expect(
+      findOverlapping(personal, [professional, touching]).map((a) => a.id),
+    ).toEqual([1]);
+
+    const map = overlappingMap([professional, personal, touching]);
+    expect([...map.keys()].sort()).toEqual([1, 2]);
+    expect(map.get(1)?.map((a) => a.id)).toEqual([2]);
+
+    expect(intersectionInterval(professional, personal)).toEqual({
+      startsAt: "2026-12-09T12:15",
+      endsAt: "2026-12-09T13:09:00",
+    });
+    expect(intersectionInterval(professional, touching)).toBeNull();
   });
 
   it("formats ISO datetimes for display", () => {

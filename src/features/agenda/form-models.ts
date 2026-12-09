@@ -82,6 +82,75 @@ export function isValidCnpj(value: string): boolean {
   return Number(d[12]) === first && Number(d[13]) === second;
 }
 
+export interface IntervalLike {
+  startsAt: string;
+  endsAt: string;
+}
+
+function comparable(value: string): string {
+  return value.length === 16 ? `${value}:00` : value;
+}
+
+/**
+ * Sobreposição de intervalos `[inicio, fim)`: encostados não contam.
+ * Aceita os formatos do formulário (`YYYY-MM-DDTHH:MM`) e do backend
+ * (`YYYY-MM-DDTHH:MM:SS`) — comparação lexicográfica normalizada.
+ */
+export function intervalsOverlap(
+  a: IntervalLike,
+  b: IntervalLike,
+): boolean {
+  return (
+    comparable(a.startsAt) < comparable(b.endsAt) &&
+    comparable(b.startsAt) < comparable(a.endsAt)
+  );
+}
+
+/** Compromissos da lista que concorrem (sobrepõem) com `candidate`. */
+export function findOverlapping<T extends IntervalLike>(
+  candidate: IntervalLike,
+  appointments: readonly T[],
+): T[] {
+  return appointments.filter((appointment) =>
+    intervalsOverlap(candidate, appointment),
+  );
+}
+
+/**
+ * Intervalo do choque entre dois intervalos sobrepostos:
+ * `[max(inícios), min(fins)]`, como strings comparáveis normalizadas.
+ * Retorna `null` quando não há sobreposição.
+ */
+export function intersectionInterval(
+  a: IntervalLike,
+  b: IntervalLike,
+): { startsAt: string; endsAt: string } | null {
+  if (!intervalsOverlap(a, b)) {
+    return null;
+  }
+  return {
+    startsAt: comparable(a.startsAt) > comparable(b.startsAt) ? a.startsAt : b.startsAt,
+    endsAt: comparable(a.endsAt) < comparable(b.endsAt) ? a.endsAt : b.endsAt,
+  };
+}
+
+/** Mapa id → compromissos concorrentes dentro da própria lista. */
+export function overlappingMap<T extends IntervalLike & { id: number }>(
+  appointments: readonly T[],
+): Map<number, T[]> {
+  const result = new Map<number, T[]>();
+  for (const appointment of appointments) {
+    const overlaps = appointments.filter(
+      (other) =>
+        other.id !== appointment.id && intervalsOverlap(appointment, other),
+    );
+    if (overlaps.length > 0) {
+      result.set(appointment.id, overlaps);
+    }
+  }
+  return result;
+}
+
 /** Formata um datetime ISO (`2026-12-09T08:30:00`) p/ exibição `09/12/2026 08:30`. */
 export function formatDateTime(value: string): string {
   const [datePart, timePart] = value.split("T");

@@ -22,6 +22,60 @@ describe("AgendaPage", () => {
     vi.mocked(listAgendaClients).mockResolvedValue([]);
   });
 
+  it("alerts appointments that run concurrently with another", async () => {
+    vi.mocked(listAgendaAppointments).mockResolvedValue([
+      {
+        id: 1,
+        kind: "professional",
+        title: null,
+        clientId: 9,
+        clientName: "MARCUS VINICIUS",
+        professionalId: 3,
+        professionalName: "DEV -1",
+        startsAt: "2026-12-09T12:09:00",
+        endsAt: "2026-12-09T13:09:00",
+        note: null,
+      },
+      {
+        id: 2,
+        kind: "personal",
+        title: "Oficial Training",
+        clientId: null,
+        clientName: null,
+        professionalId: null,
+        professionalName: null,
+        startsAt: "2026-12-09T12:15:00",
+        endsAt: "2026-12-09T13:15:00",
+        note: null,
+      },
+      {
+        id: 3,
+        kind: "personal",
+        title: "Sem concorrência",
+        clientId: null,
+        clientName: null,
+        professionalId: null,
+        professionalName: null,
+        startsAt: "2026-12-09T15:00:00",
+        endsAt: "2026-12-09T16:00:00",
+        note: null,
+      },
+    ]);
+
+    render(<AgendaPage />);
+
+    // Indicação sutil por linha: "concorrente · <intervalo do choque>".
+    const subtleAlerts = await screen.findAllByText(
+      /concorrente · 12:15–13:09/,
+    );
+    expect(subtleAlerts).toHaveLength(2);
+    // Sem banner e sem o selo antigo.
+    expect(
+      screen.queryByText(/em horário concorrente com outro/),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Concorrente")).not.toBeInTheDocument();
+  });
+
   it("renders the heading and the empty state", async () => {
     render(<AgendaPage />);
 

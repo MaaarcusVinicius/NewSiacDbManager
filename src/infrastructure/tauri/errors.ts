@@ -114,6 +114,12 @@ const SAFE_MESSAGES: Record<string, string> = {
     "Nenhuma senha está definida para a Agenda.",
   AGENDA_AUDIT_FAILED:
     "Não foi possível registrar a auditoria da exclusão. Nada foi excluído.",
+  AGENDA_EMAIL_NOT_CONFIGURED:
+    "O envio de e-mail da Agenda não está disponível no momento.",
+  AGENDA_EMAIL_FAILED:
+    "Não foi possível enviar o e-mail. Verifique sua conexão e tente novamente.",
+  AGENDA_RECOVERY_EMAIL_MISSING:
+    "Nenhum e-mail de recuperação está definido para esta senha.",
 };
 
 export function getIpcErrorCode(error: unknown): string | null {

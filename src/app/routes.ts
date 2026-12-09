@@ -86,3 +86,8 @@ export const appRoutes = [
 }[];
 
 export type AppView = (typeof appRoutes)[number]["id"];
+
+/** Telas do módulo Agenda (a principal e suas filhas na sidebar). */
+export function isAgendaView(view: AppView): boolean {
+  return view.startsWith("agenda");
+}

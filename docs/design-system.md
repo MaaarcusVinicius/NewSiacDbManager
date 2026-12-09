@@ -44,6 +44,7 @@ deixar de acompanhar o estilo selecionado.
 | `src/features/appearance/themes.ts` | Metadados dos temas: id, nome, fonte e cor de fundo |
 | `src/features/appearance/theme-preferences.ts` | Leitura, aplicação e persistência do tema |
 | `scripts/generate-tweakcn-themes.mjs` | Gerador dos dois arquivos acima a partir do tweakcn |
+| `docs/email-design-system.md` | Padrão visual dos e-mails transacionais (tokens derivados desta paleta, componentes e regras de compatibilidade) |
 
 ## Como o tema é aplicado
 
@@ -110,6 +111,13 @@ Fontes empacotadas no aplicativo: **DM Sans**, **Inter**, **Outfit** e
 **DM Mono**. Segoe UI, Georgia e Verdana são fontes do sistema. Temas que usam
 outras famílias dependem de a fonte estar instalada na máquina; caso contrário,
 usam o fallback definido pelo próprio tema.
+
+## E-mails transacionais
+
+Os e-mails enviados pelo app (senha da Agenda etc.) seguem o
+[`docs/email-design-system.md`](email-design-system.md): tokens fixos
+derivados desta paleta SIAC — não acompanham o tema/fonte escolhidos na
+interface, pois a caixa de entrada do destinatário é outro contexto.
 
 ## Alterar o padrão do projeto
 

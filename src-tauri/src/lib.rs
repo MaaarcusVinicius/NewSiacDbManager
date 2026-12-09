@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 use application::agenda::{
     AgendaApplicationError, AgendaPasswordStatus, AgendaService, AppointmentFilter,
     AppointmentInput, AppointmentRecord, ClientInput, ClientRecord, ProfessionalInput,
-    ProfessionalRecord,
+    ProfessionalRecord, SmtpConfigInput, SmtpConfigView,
 };
 use application::dba::{
     CreateOracleUserRequest, CreateOracleUserResult, DbaApplicationError, DbaService, DbaUser,
@@ -31,6 +31,7 @@ use application::saved_oracle_connections::{
 };
 use domain::backup_restore::BackupRestoreRequest;
 use domain::diagnostics::{DatabaseHealth, DatabaseStatus, DiagnosticsReport};
+use infrastructure::agenda_email::LettreAgendaMailer;
 use infrastructure::{
     agenda::AgendaSqliteRepository, backup_restore::BackupRestoreManager,
     oracle::OracleProductRepository, saved_oracle_connections::SavedOracleConnectionRepository,
@@ -52,7 +53,7 @@ struct AppState {
         OracleService<OracleProductRepository>,
     >,
     backup_restore: BackupRestoreManager,
-    agenda: AgendaService<AgendaSqliteRepository>,
+    agenda: AgendaService<AgendaSqliteRepository, LettreAgendaMailer>,
 }
 
 #[derive(Clone, Serialize)]
@@ -167,6 +168,15 @@ impl From<AgendaApplicationError> for IpcError {
             }
             AgendaApplicationError::PasswordNotDefined => Self::new("AGENDA_PASSWORD_NOT_DEFINED"),
             AgendaApplicationError::AuditFailed => Self::new("AGENDA_AUDIT_FAILED"),
+            AgendaApplicationError::EmailNotConfigured(detail) => {
+                Self::with_message("AGENDA_EMAIL_NOT_CONFIGURED", detail)
+            }
+            AgendaApplicationError::EmailFailed(detail) => {
+                Self::with_message("AGENDA_EMAIL_FAILED", detail)
+            }
+            AgendaApplicationError::RecoveryEmailMissing => {
+                Self::new("AGENDA_RECOVERY_EMAIL_MISSING")
+            }
         }
     }
 }
@@ -821,11 +831,12 @@ async fn get_agenda_password_status(
 #[tauri::command]
 async fn set_agenda_password(
     password: String,
+    recovery_email: String,
     state: State<'_, AppState>,
 ) -> Result<AgendaPasswordStatus, IpcError> {
     state
         .agenda
-        .set_password(password)
+        .set_password(password, recovery_email)
         .await
         .map_err(IpcError::from)
 }
@@ -846,11 +857,47 @@ async fn verify_agenda_password(
 async fn change_agenda_password(
     current_password: String,
     new_password: String,
+    recovery_email: String,
     state: State<'_, AppState>,
 ) -> Result<AgendaPasswordStatus, IpcError> {
     state
         .agenda
-        .change_password(current_password, new_password)
+        .change_password(current_password, new_password, recovery_email)
+        .await
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
+async fn send_agenda_password_confirmation(state: State<'_, AppState>) -> Result<String, IpcError> {
+    state
+        .agenda
+        .send_password_confirmation()
+        .await
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
+async fn send_agenda_password_recovery(state: State<'_, AppState>) -> Result<String, IpcError> {
+    state
+        .agenda
+        .send_password_recovery()
+        .await
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
+async fn get_agenda_smtp_config(state: State<'_, AppState>) -> Result<SmtpConfigView, IpcError> {
+    state.agenda.smtp_config().await.map_err(IpcError::from)
+}
+
+#[tauri::command]
+async fn save_agenda_smtp_config(
+    input: SmtpConfigInput,
+    state: State<'_, AppState>,
+) -> Result<SmtpConfigView, IpcError> {
+    state
+        .agenda
+        .save_smtp_config(input)
         .await
         .map_err(IpcError::from)
 }
@@ -951,9 +998,11 @@ pub fn run() {
                 oracle_service.clone(),
             );
             let backup_restore = BackupRestoreManager::new(log_dir.clone());
-            let agenda_service =
-                AgendaService::new(AgendaSqliteRepository::new(repository.shared_pool()))
-                    .with_audit_dir(log_dir.clone());
+            let agenda_service = AgendaService::new(
+                AgendaSqliteRepository::new(repository.shared_pool()),
+                LettreAgendaMailer,
+            )
+            .with_audit_dir(log_dir.clone());
             app.manage(AppState {
                 diagnostics: DiagnosticsService::new(repository, runtime_metadata(app.handle())),
                 oracle: oracle_service,
@@ -1014,7 +1063,11 @@ pub fn run() {
             verify_agenda_password,
             change_agenda_password,
             remove_agenda_password,
-            lock_agenda
+            lock_agenda,
+            send_agenda_password_recovery,
+            send_agenda_password_confirmation,
+            get_agenda_smtp_config,
+            save_agenda_smtp_config
         ])
         .run(tauri::generate_context!())
         .expect("error while running NewSiacDbManager");

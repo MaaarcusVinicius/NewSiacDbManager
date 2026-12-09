@@ -1,4 +1,5 @@
 pub mod agenda;
+pub mod agenda_email;
 pub mod backup_restore;
 pub mod dba;
 pub mod diagnostics;

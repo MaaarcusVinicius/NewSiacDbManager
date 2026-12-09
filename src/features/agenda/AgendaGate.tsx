@@ -11,6 +11,7 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { sendAgendaPasswordRecovery } from "@/infrastructure/tauri/commands";
 import { normalizeIpcError } from "@/infrastructure/tauri/errors";
 import { useAgendaAccessStore } from "@/stores/agenda-access-store";
 
@@ -27,7 +28,9 @@ export function AgendaGate({ children }: PropsWithChildren) {
   const unlock = useAgendaAccessStore((state) => state.unlock);
   const [password, setPassword] = useState("");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isRecovering, setIsRecovering] = useState(false);
 
   useEffect(() => {
     if (defined === null) {
@@ -50,6 +53,22 @@ export function AgendaGate({ children }: PropsWithChildren) {
   if (!defined || unlocked) {
     return <>{children}</>;
   }
+
+  const handleRecover = async () => {
+    setErrorMessage(null);
+    setInfoMessage(null);
+    setIsRecovering(true);
+    try {
+      const destination = await sendAgendaPasswordRecovery();
+      setInfoMessage(
+        `Enviamos sua senha para "${destination}". Confira sua caixa de entrada.`,
+      );
+    } catch (error) {
+      setErrorMessage(normalizeIpcError(error));
+    } finally {
+      setIsRecovering(false);
+    }
+  };
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
@@ -76,7 +95,8 @@ export function AgendaGate({ children }: PropsWithChildren) {
           </CardTitle>
           <CardDescription>
             Informe a senha da Agenda para acessar compromissos, clientes e
-            profissionais. Sem essa senha não há recuperação pelo aplicativo.
+            profissionais. Esqueceu? Use “Esqueci minha senha” para recebê-la
+            no e-mail de recuperação.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -99,6 +119,20 @@ export function AgendaGate({ children }: PropsWithChildren) {
             <Button className="w-full" disabled={isSubmitting || password.length === 0} type="submit">
               {isSubmitting ? "Verificando…" : "Desbloquear Agenda"}
             </Button>
+            <Button
+              className="w-full"
+              disabled={isRecovering}
+              onClick={handleRecover}
+              type="button"
+              variant="link"
+            >
+              {isRecovering ? "Enviando e-mail…" : "Esqueci minha senha"}
+            </Button>
+            {infoMessage ? (
+              <p aria-live="polite" className="text-sm text-success" role="status">
+                {infoMessage}
+              </p>
+            ) : null}
           </form>
         </CardContent>
       </Card>

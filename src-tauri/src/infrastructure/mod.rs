@@ -1,4 +1,5 @@
 pub mod agenda;
+pub mod agenda_email;
 pub mod backup_restore;
 pub mod backup_restore_command;
 pub mod backup_restore_process;

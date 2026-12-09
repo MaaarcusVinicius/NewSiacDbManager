@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-save-agenda-smtp-config"
+description = "Enables the save_agenda_smtp_config command without any pre-configured scope."
+commands.allow = ["save_agenda_smtp_config"]
+
+[[permission]]
+identifier = "deny-save-agenda-smtp-config"
+description = "Denies the save_agenda_smtp_config command without any pre-configured scope."
+commands.deny = ["save_agenda_smtp_config"]

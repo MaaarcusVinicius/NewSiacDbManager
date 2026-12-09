@@ -554,6 +554,23 @@ export interface AgendaAppointmentFilter {
 export interface AgendaPasswordStatus {
   defined: boolean;
   unlocked: boolean;
+  recoveryEmail: string | null;
+}
+
+export interface AgendaSmtpConfig {
+  host: string;
+  port: number;
+  username: string;
+  fromAddress: string;
+  hasPassword: boolean;
+}
+
+export interface AgendaSmtpConfigInput {
+  host: string;
+  port: number;
+  username: string;
+  fromAddress: string;
+  password?: string | null;
 }
 
 export function listAgendaClients(search?: string | null): Promise<AgendaClient[]> {
@@ -604,8 +621,14 @@ export function getAgendaPasswordStatus(): Promise<AgendaPasswordStatus> {
   return invokeBackend<AgendaPasswordStatus>("get_agenda_password_status");
 }
 
-export function setAgendaPassword(password: string): Promise<AgendaPasswordStatus> {
-  return invokeBackend<AgendaPasswordStatus>("set_agenda_password", { password });
+export function setAgendaPassword(
+  password: string,
+  recoveryEmail: string,
+): Promise<AgendaPasswordStatus> {
+  return invokeBackend<AgendaPasswordStatus>("set_agenda_password", {
+    password,
+    recoveryEmail,
+  });
 }
 
 export function verifyAgendaPassword(password: string): Promise<AgendaPasswordStatus> {
@@ -615,11 +638,31 @@ export function verifyAgendaPassword(password: string): Promise<AgendaPasswordSt
 export function changeAgendaPassword(
   currentPassword: string,
   newPassword: string,
+  recoveryEmail: string,
 ): Promise<AgendaPasswordStatus> {
   return invokeBackend<AgendaPasswordStatus>("change_agenda_password", {
     currentPassword,
     newPassword,
+    recoveryEmail,
   });
+}
+
+export function sendAgendaPasswordConfirmation(): Promise<string> {
+  return invokeBackend<string>("send_agenda_password_confirmation");
+}
+
+export function sendAgendaPasswordRecovery(): Promise<string> {
+  return invokeBackend<string>("send_agenda_password_recovery");
+}
+
+export function getAgendaSmtpConfig(): Promise<AgendaSmtpConfig> {
+  return invokeBackend<AgendaSmtpConfig>("get_agenda_smtp_config");
+}
+
+export function saveAgendaSmtpConfig(
+  input: AgendaSmtpConfigInput,
+): Promise<AgendaSmtpConfig> {
+  return invokeBackend<AgendaSmtpConfig>("save_agenda_smtp_config", { input });
 }
 
 export function removeAgendaPassword(

@@ -1,18 +1,58 @@
 import { useEffect, useId, useState } from "react";
 import type { FormEvent } from "react";
+import { AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { createAgendaAppointment } from "@/infrastructure/tauri/commands";
+import {
+  createAgendaAppointment,
+  listAgendaAppointments,
+} from "@/infrastructure/tauri/commands";
 import type {
+  AgendaAppointment,
   AgendaAppointmentKind,
   AgendaClient,
   AgendaProfessional,
 } from "@/infrastructure/tauri/commands";
 import { normalizeIpcError } from "@/infrastructure/tauri/errors";
 import { useToastStore } from "@/stores/toast-store";
+import {
+  findOverlapping,
+  formatDateTime,
+  intersectionInterval,
+} from "./form-models";
+
+function shockText(
+  candidate: { startsAt: string; endsAt: string },
+  appointment: AgendaAppointment,
+): string {
+  const shock = intersectionInterval(candidate, appointment);
+  if (!shock) {
+    return "";
+  }
+  const start = formatDateTime(shock.startsAt);
+  const end = formatDateTime(shock.endsAt);
+  const [startDate, startTime] = start.split(" ");
+  const [endDate, endTime] = end.split(" ");
+  return startDate === endDate
+    ? `${startTime}–${endTime}`
+    : `${start} até ${end}`;
+}
+
+function describeAppointment(appointment: AgendaAppointment): string {
+  const who =
+    appointment.kind === "personal"
+      ? (appointment.title ?? "Compromisso pessoal")
+      : (appointment.clientName ??
+        appointment.title ??
+        "Compromisso profissional");
+  const professional = appointment.professionalName
+    ? ` · ${appointment.professionalName}`
+    : "";
+  return `${who}${professional} (${formatDateTime(appointment.startsAt)} até ${formatDateTime(appointment.endsAt)})`;
+}
 
 interface NewAppointmentDialogProps {
   professionals: AgendaProfessional[];
@@ -49,6 +89,35 @@ export function NewAppointmentDialog({
   const [note, setNote] = useState("");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [existingAppointments, setExistingAppointments] = useState<
+    AgendaAppointment[]
+  >([]);
+
+  useEffect(() => {
+    let disposed = false;
+    void listAgendaAppointments({})
+      .then((appointments) => {
+        if (!disposed) {
+          setExistingAppointments(appointments);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      disposed = true;
+    };
+  }, []);
+
+  const overlapping = findOverlapping(
+    { startsAt, endsAt },
+    existingAppointments,
+  );
+  const hardConflict =
+    kind === "professional" &&
+    professionalId.length > 0 &&
+    overlapping.some(
+      (appointment) =>
+        appointment.professionalId === Number(professionalId),
+    );
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -67,6 +136,12 @@ export function NewAppointmentDialog({
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     setErrorMessage(null);
+    if (hardConflict) {
+      setErrorMessage(
+        "Este profissional já tem um compromisso nesse horário. Escolha outro horário.",
+      );
+      return;
+    }
     if (endsAt < startsAt) {
       setErrorMessage("O fim deve ser igual ou posterior ao início.");
       return;
@@ -214,6 +289,38 @@ export function NewAppointmentDialog({
             />
           </div>
 
+          {overlapping.length > 0 ? (
+            <div
+              aria-live="assertive"
+              className="space-y-1 text-sm text-warning"
+              role="alert"
+            >
+              <p className="flex items-center gap-2 font-medium">
+                <AlertTriangle aria-hidden="true" className="size-4 shrink-0" />
+                {hardConflict
+                  ? "Este profissional já tem um compromisso nesse horário."
+                  : "Atenção: este horário concorre com outro compromisso."}
+              </p>
+              <ul className="list-inside list-disc">
+                {overlapping.map((appointment) => (
+                  <li key={appointment.id}>
+                    {describeAppointment(appointment)} — choque{" "}
+                    <strong>
+                      {shockText({ startsAt, endsAt }, appointment)}
+                    </strong>
+                  </li>
+                ))}
+              </ul>
+              {!hardConflict ? (
+                <p>
+                  Se confirmar, os dois compromissos ficam sobrepostos na agenda.
+                </p>
+              ) : (
+                <p>Escolha outro horário ou outro profissional.</p>
+              )}
+            </div>
+          ) : null}
+
           {errorMessage ? (
             <p aria-live="assertive" className="text-sm text-destructive" role="alert">
               {errorMessage}
@@ -224,8 +331,14 @@ export function NewAppointmentDialog({
             <Button onClick={onClose} type="button" variant="outline">
               Cancelar
             </Button>
-            <Button disabled={isSaving} type="submit">
-              {isSaving ? "Criando…" : "Criar compromisso"}
+            <Button disabled={isSaving || hardConflict} type="submit">
+              {isSaving
+                ? "Criando…"
+                : hardConflict
+                  ? "Horário do profissional ocupado"
+                  : overlapping.length > 0
+                    ? "Criar mesmo assim"
+                    : "Criar compromisso"}
             </Button>
           </div>
         </form>

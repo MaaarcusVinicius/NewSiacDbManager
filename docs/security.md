@@ -116,8 +116,8 @@
 
 - Sem login de usuário e sem credencial master: o módulo usa uma **senha única** definida pelo operador, gravada somente como hash **argon2** na tabela local `agenda_access` (migration do Agenda). A senha/hash nunca é devolvida ao WebView; os commands só expõem `defined`/`unlocked`.
 - O gate é aplicado **no backend**: com senha definida e módulo bloqueado, os commands de dados retornam `AGENDA_LOCKED`. A tela de desbloqueio é apenas a UX correspondente.
-- Não há recuperação de senha pelo aplicativo: esquecê-la exige acesso ao arquivo SQLite local (fora do app) — risco avisado na tela de definição.
-- Todos os dados do módulo ficam no SQLite local; nenhum SQL, credencial ou dado de negócio sai em logs/auditoria. Exclusões exigem confirmação na UI, revalidação no service e auditoria prévia em `agenda-audit.jsonl` (alvo/resultado, sem valores).
+- Recuperação por e-mail: ao definir/alterar a senha, o e-mail de recuperação é obrigatório e um e-mail de confirmação **com a senha** é enviado; na tela de bloqueio, “Esqueci minha senha” reenvia a senha cadastrada ao mesmo e-mail. Para isso, além do hash argon2, a senha fica cifrada com **DPAPI** no SQLite local (só o perfil Windows atual descriptografa, apenas no backend, para montar o envio; nunca volta ao WebView nem entra em log/auditoria). O envio usa SMTP STARTTLS KingHost com configuração fixa no backend (mesma conta do legado, por decisão explícita do usuário em 2026-12-09): a credencial SMTP fica embutida no módulo de envio — extraível por quem obtém o binário/fonte; rotacioná-la no provedor exige nova versão do app. Ela nunca vai ao frontend nem a logs. Senha/e-mail de negócio não são registrados em logs.
+- Todos os dados do módulo ficam no SQLite local; nenhum SQL, credencial ou dado de negócio sai em logs/auditoria (exceto o corpo dos e-mails de senha/recuperação, destinados ao próprio e-mail de recuperação configurado). Exclusões exigem confirmação na UI, revalidação no service e auditoria prévia em `agenda-audit.jsonl` (alvo/resultado, sem valores).
 
 ## Fora do escopo atual
 

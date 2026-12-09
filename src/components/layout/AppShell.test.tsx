@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAgendaAccessStore } from "@/stores/agenda-access-store";
 import { useBackendActivityStore } from "@/stores/backend-activity-store";
 import { AppShell } from "./AppShell";
 
@@ -39,6 +40,11 @@ vi.mock("@/infrastructure/tauri/commands", () => ({
   cancelAllBackupRestoreJobs: backupCancelAllMock,
   hasActiveBackupRestoreJobs: backupHasActiveMock,
   listBackupRestoreJobs: backupListJobsMock,
+  getAgendaPasswordStatus: vi.fn(async () => ({
+    defined: false,
+    unlocked: true,
+    recoveryEmail: null,
+  })),
 }));
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: isTauriMock }));
 vi.mock("@tauri-apps/api/window", () => ({
@@ -116,6 +122,7 @@ async function requestWindowClose() {
 
 describe("AppShell", () => {
   beforeEach(() => {
+    useAgendaAccessStore.setState({ defined: null, unlocked: false });
     useBackendActivityStore.setState({ pendingCount: 0 });
     openUrlMock.mockReset().mockResolvedValue(undefined);
     destroyWindowMock.mockReset().mockResolvedValue(undefined);
@@ -142,6 +149,30 @@ describe("AppShell", () => {
 
     expect(shell).toHaveAttribute("aria-busy", "false");
     expect(shell).not.toHaveAttribute("inert");
+  });
+
+  it("shows the lock beside Agenda only when a password is defined", async () => {
+    render(
+      <AppShell activeView="overview" onNavigate={vi.fn()}>
+        <div />
+      </AppShell>,
+    );
+
+    // Sem senha definida (mock responde defined=false), nenhum cadeado.
+    await waitFor(() =>
+      expect(useAgendaAccessStore.getState().defined).toBe(false),
+    );
+    expect(
+      screen.queryByRole("img", { name: "Agenda protegida por senha" }),
+    ).not.toBeInTheDocument();
+
+    act(() => {
+      useAgendaAccessStore.setState({ defined: true, unlocked: true });
+    });
+
+    expect(
+      screen.getByRole("img", { name: "Agenda protegida por senha" }),
+    ).toBeInTheDocument();
   });
 
   it("renders DBA Oracle as a submenu under Conexão Oracle", () => {

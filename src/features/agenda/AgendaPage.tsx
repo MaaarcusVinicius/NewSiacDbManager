@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { KeyRound, Plus, Trash2 } from "lucide-react";
+import { AlertTriangle, KeyRound, Plus, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -29,7 +29,53 @@ import type {
 import { normalizeIpcError } from "@/infrastructure/tauri/errors";
 import { useToastStore } from "@/stores/toast-store";
 import { AgendaPasswordPanel } from "./AgendaPasswordPanel";
-import { formatDateTime } from "./form-models";
+import {
+  formatDateTime,
+  intersectionInterval,
+  overlappingMap,
+} from "./form-models";
+
+function appointmentLabel(appointment: AgendaAppointment): string {
+  if (appointment.kind === "personal") {
+    return appointment.title ?? "Pessoal";
+  }
+  const who =
+    appointment.clientName ?? appointment.title ?? "Profissional";
+  return appointment.professionalName
+    ? `${who} (${appointment.professionalName})`
+    : who;
+}
+
+/** Intervalo unificado de todos os choques de um compromisso, compacto. */
+function mergedShockLabel(
+  appointment: AgendaAppointment,
+  others: readonly AgendaAppointment[],
+): string {
+  let start: string | null = null;
+  let end: string | null = null;
+  for (const other of others) {
+    const shock = intersectionInterval(appointment, other);
+    if (!shock) {
+      continue;
+    }
+    if (start === null || shock.startsAt < start) {
+      start = shock.startsAt;
+    }
+    if (end === null || shock.endsAt > end) {
+      end = shock.endsAt;
+    }
+  }
+  if (start === null || end === null) {
+    return "";
+  }
+  const startText = formatDateTime(start);
+  const endText = formatDateTime(end);
+  const [startDate, startTime] = startText.split(" ");
+  const [endDate, endTime] = endText.split(" ");
+  return startDate === endDate
+    ? `${startTime}–${endTime}`
+    : `${startText} até ${endText}`;
+}
 import { NewAppointmentDialog } from "./NewAppointmentDialog";
 
 function todayDate(): string {
@@ -89,6 +135,8 @@ export function AgendaPage() {
       })
       .catch(() => undefined);
   }, []);
+
+  const overlapping = overlappingMap(appointments);
 
   const handleDelete = async () => {
     if (!deleteTarget) {
@@ -270,10 +318,27 @@ export function AgendaPage() {
                         {appointment.kind === "professional" ? "Profissional" : "Pessoal"}
                       </Badge>
                     </td>
-                    <td className="font-medium">
-                      {appointment.kind === "personal"
-                        ? (appointment.title ?? "—")
-                        : (appointment.clientName ?? appointment.title ?? "—")}
+                    <td>
+                      <span className="font-medium">
+                        {appointment.kind === "personal"
+                          ? (appointment.title ?? "—")
+                          : (appointment.clientName ?? appointment.title ?? "—")}
+                      </span>
+                      {overlapping.has(appointment.id) ? (
+                        <span
+                          className="mt-0.5 flex items-center gap-1 text-xs text-warning"
+                          title={`Concorre com: ${(overlapping.get(appointment.id) ?? [])
+                            .map((other) => appointmentLabel(other))
+                            .join(", ")}`}
+                        >
+                          <AlertTriangle aria-hidden="true" className="size-3 shrink-0" />
+                          concorrente ·{" "}
+                          {mergedShockLabel(
+                            appointment,
+                            overlapping.get(appointment.id) ?? [],
+                          )}
+                        </span>
+                      ) : null}
                     </td>
                     <td>{appointment.professionalName ?? "—"}</td>
                     <td>

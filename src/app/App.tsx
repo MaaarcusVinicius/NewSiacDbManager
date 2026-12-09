@@ -1,4 +1,5 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
+import { isAgendaView } from "@/app/routes";
 import { AppShell } from "@/components/layout/AppShell";
 import { BackendLoadingOverlay } from "@/components/ui/backend-loading-overlay";
 import { ToastViewport } from "@/components/ui/toast";
@@ -13,6 +14,7 @@ import { BackupRestorePage } from "@/features/backup-restore/BackupRestorePage";
 import { DiagnosticsPage } from "@/features/diagnostics/DiagnosticsPage";
 import { OracleProductsPage } from "@/features/oracle/OracleProductsPage";
 import { OverviewPage } from "@/features/overview/OverviewPage";
+import { useAgendaAccessStore } from "@/stores/agenda-access-store";
 import { useBackupRestoreStore } from "@/stores/backup-restore-store";
 import { useNavigationStore } from "@/stores/navigation-store";
 
@@ -24,6 +26,18 @@ export function App() {
   useEffect(() => {
     void beginBackupRestoreListening().catch(() => undefined);
   }, [beginBackupRestoreListening]);
+
+  // Sair da Agenda encerra a sessão do módulo: ao voltar para qualquer tela
+  // dela, o gate pede a senha novamente (decisão do usuário, 2026-12-09).
+  const lockAgendaAccess = useAgendaAccessStore((state) => state.lock);
+  const previousViewRef = useRef(activeView);
+  useEffect(() => {
+    const previousView = previousViewRef.current;
+    previousViewRef.current = activeView;
+    if (isAgendaView(previousView) && !isAgendaView(activeView)) {
+      void lockAgendaAccess().catch(() => undefined);
+    }
+  }, [activeView, lockAgendaAccess]);
 
   return (
     <>

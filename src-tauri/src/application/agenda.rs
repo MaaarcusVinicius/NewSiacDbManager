@@ -14,6 +14,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::domain::agenda::{AppointmentKind, normalize_datetime};
+use zeroize::Zeroizing;
+
+use super::agenda_email::{AgendaEmail, password_configured_email, password_recovery_email};
 
 pub const MIN_PASSWORD_LENGTH: usize = 4;
 
@@ -47,6 +50,37 @@ pub enum AgendaApplicationError {
     PasswordNotDefined,
     #[error("could not write agenda audit log")]
     AuditFailed,
+    #[error("email not configured: {0}")]
+    EmailNotConfigured(String),
+    #[error("could not send email: {0}")]
+    EmailFailed(String),
+    #[error("no recovery email defined")]
+    RecoveryEmailMissing,
+}
+
+/// Configuração SMTP resolvida (com a senha já descriptografada, só em
+/// memória do backend). Nunca serializar/logar a senha.
+pub struct ResolvedSmtpConfig {
+    pub host: String,
+    pub port: i64,
+    pub username: String,
+    pub from_address: String,
+    pub password: Zeroizing<String>,
+}
+
+/// Port de envio de e-mail (implementação SMTP fica na infraestrutura).
+pub trait AgendaMailer: Send + Sync {
+    fn send(
+        &self,
+        smtp: ResolvedSmtpConfig,
+        email: AgendaEmail,
+    ) -> impl Future<Output = std::result::Result<(), String>> + Send + '_;
+}
+
+/// Senha recuperável (e-mail + senha descriptografada só no backend).
+pub struct PasswordRecoveryRecord {
+    pub email: String,
+    pub password: Zeroizing<String>,
 }
 
 type Result<T> = std::result::Result<T, AgendaApplicationError>;
@@ -168,6 +202,29 @@ pub struct AppointmentFilter {
 pub struct AgendaPasswordStatus {
     pub defined: bool,
     pub unlocked: bool,
+    pub recovery_email: Option<String>,
+}
+
+/// Visão da configuração SMTP para a UI (nunca inclui a senha).
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmtpConfigView {
+    pub host: String,
+    pub port: i64,
+    pub username: String,
+    pub from_address: String,
+    pub has_password: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmtpConfigInput {
+    pub host: String,
+    pub port: i64,
+    pub username: String,
+    pub from_address: String,
+    /// `Some` não-vazio substitui a senha salva; `None`/vazio mantém a atual.
+    pub password: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -238,6 +295,40 @@ pub trait AgendaRepository: Send + Sync {
     fn clear_password_hash(
         &self,
     ) -> impl Future<Output = std::result::Result<(), AgendaRepositoryError>> + Send + '_;
+    /// Grava hash + e-mail de recuperação + senha cifrada com DPAPI
+    /// (a cifragem é responsabilidade do adapter).
+    fn set_password_storage(
+        &self,
+        hash: String,
+        recovery_email: String,
+        plaintext_password: String,
+    ) -> impl Future<Output = std::result::Result<(), AgendaRepositoryError>> + Send + '_;
+    fn clear_password_storage(
+        &self,
+    ) -> impl Future<Output = std::result::Result<(), AgendaRepositoryError>> + Send + '_;
+    fn recovery_email(
+        &self,
+    ) -> impl Future<Output = std::result::Result<Option<String>, AgendaRepositoryError>> + Send + '_;
+    /// E-mail + senha descriptografada (só no backend, p/ montar o envio).
+    fn password_recovery(
+        &self,
+    ) -> impl Future<
+        Output = std::result::Result<Option<PasswordRecoveryRecord>, AgendaRepositoryError>,
+    > + Send
+    + '_;
+    fn smtp_config_view(
+        &self,
+    ) -> impl Future<Output = std::result::Result<SmtpConfigView, AgendaRepositoryError>> + Send + '_;
+    fn save_smtp_config(
+        &self,
+        input: SmtpConfigInput,
+    ) -> impl Future<Output = std::result::Result<SmtpConfigView, AgendaRepositoryError>> + Send + '_;
+    /// Configuração resolvida com a senha SMTP descriptografada (só backend).
+    fn resolved_smtp_config(
+        &self,
+    ) -> impl Future<Output = std::result::Result<Option<ResolvedSmtpConfig>, AgendaRepositoryError>>
+    + Send
+    + '_;
 }
 
 // ---------------------------------------------------------------------------
@@ -276,19 +367,22 @@ fn optional_trimmed(value: &Option<String>) -> Option<String> {
 // Service
 // ---------------------------------------------------------------------------
 
-pub struct AgendaService<R> {
+pub struct AgendaService<R, M> {
     repository: R,
+    mailer: M,
     unlocked: Arc<AtomicBool>,
     audit_dir: Option<PathBuf>,
 }
 
-impl<R> AgendaService<R>
+impl<R, M> AgendaService<R, M>
 where
     R: AgendaRepository,
+    M: AgendaMailer,
 {
-    pub fn new(repository: R) -> Self {
+    pub fn new(repository: R, mailer: M) -> Self {
         Self {
             repository,
+            mailer,
             unlocked: Arc::new(AtomicBool::new(false)),
             audit_dir: None,
         }
@@ -539,24 +633,65 @@ where
 
     pub async fn password_status(&self) -> Result<AgendaPasswordStatus> {
         let defined = self.repository.password_hash().await.into_app()?.is_some();
+        let recovery_email = if defined {
+            self.repository.recovery_email().await.into_app()?
+        } else {
+            None
+        };
         Ok(AgendaPasswordStatus {
             defined,
             unlocked: !defined || self.unlocked.load(Ordering::SeqCst),
+            recovery_email,
         })
     }
 
-    pub async fn set_password(&self, password: String) -> Result<AgendaPasswordStatus> {
+    async fn send_email(&self, email: AgendaEmail) -> Result<()> {
+        let Some(smtp) = self.repository.resolved_smtp_config().await.into_app()? else {
+            return Err(AgendaApplicationError::EmailNotConfigured(
+                "Configure o servidor de e-mail (SMTP) no painel Senha da Agenda.".to_owned(),
+            ));
+        };
+        self.mailer
+            .send(smtp, email)
+            .await
+            .map_err(AgendaApplicationError::EmailFailed)
+    }
+
+    async fn send_configured_email(&self, recovery_email: &str, password: &str) -> Result<()> {
+        let email = password_configured_email(recovery_email, password);
+        self.send_email(email).await.map_err(|error| {
+            // A senha já foi gravada; o erro precisa dizer isso com clareza.
+            let detail = match error {
+                AgendaApplicationError::EmailNotConfigured(detail) => detail,
+                AgendaApplicationError::EmailFailed(detail) => detail,
+                other => return other,
+            };
+            AgendaApplicationError::EmailFailed(format!(
+                "Senha definida, mas o e-mail de confirmação não foi enviado: {detail}"
+            ))
+        })
+    }
+
+    pub async fn set_password(
+        &self,
+        password: String,
+        recovery_email: String,
+    ) -> Result<AgendaPasswordStatus> {
         validate_new_password(&password)?;
+        let recovery_email = validate_recovery_email(&recovery_email)?;
         if self.repository.password_hash().await.into_app()?.is_some() {
             return Err(AgendaApplicationError::PasswordAlreadyDefined);
         }
         let hash = hash_agenda_password(&password)?;
         self.repository
-            .set_password_hash(hash.clone())
+            .set_password_storage(hash, recovery_email.clone(), password.clone())
             .await
             .into_app()?;
         self.unlocked.store(true, Ordering::SeqCst);
-        self.password_status().await
+        let status = self.password_status().await?;
+        self.send_configured_email(&recovery_email, &password)
+            .await?;
+        Ok(status)
     }
 
     pub async fn verify_password(&self, password: String) -> Result<AgendaPasswordStatus> {
@@ -575,6 +710,7 @@ where
         &self,
         current: String,
         new_password: String,
+        recovery_email: String,
     ) -> Result<AgendaPasswordStatus> {
         let stored = self
             .repository
@@ -586,13 +722,17 @@ where
             return Err(AgendaApplicationError::InvalidPassword);
         }
         validate_new_password(&new_password)?;
+        let recovery_email = validate_recovery_email(&recovery_email)?;
         let hash = hash_agenda_password(&new_password)?;
         self.repository
-            .set_password_hash(hash.clone())
+            .set_password_storage(hash, recovery_email.clone(), new_password.clone())
             .await
             .into_app()?;
         self.unlocked.store(true, Ordering::SeqCst);
-        self.password_status().await
+        let status = self.password_status().await?;
+        self.send_configured_email(&recovery_email, &new_password)
+            .await?;
+        Ok(status)
     }
 
     pub async fn remove_password(&self, current: String) -> Result<AgendaPasswordStatus> {
@@ -605,9 +745,66 @@ where
         if !verify_agenda_password(&current, &stored) {
             return Err(AgendaApplicationError::InvalidPassword);
         }
-        self.repository.clear_password_hash().await.into_app()?;
+        self.repository.clear_password_storage().await.into_app()?;
         self.unlocked.store(true, Ordering::SeqCst);
         self.password_status().await
+    }
+
+    /// Reenvia o e-mail de confirmação (senha recém-definida) ao e-mail de
+    /// recuperação — usado quando o SMTP foi configurado depois da definição.
+    pub async fn send_password_confirmation(&self) -> Result<String> {
+        let Some(recovery) = self.repository.password_recovery().await.into_app()? else {
+            return Err(AgendaApplicationError::PasswordNotDefined);
+        };
+        let email = password_configured_email(&recovery.email, &recovery.password);
+        self.send_email(email).await?;
+        Ok(recovery.email)
+    }
+
+    /// Reenvia a senha cadastrada ao e-mail de recuperação. Retorna o destino.
+    pub async fn send_password_recovery(&self) -> Result<String> {
+        let Some(recovery) = self.repository.password_recovery().await.into_app()? else {
+            return Err(AgendaApplicationError::RecoveryEmailMissing);
+        };
+        let email = password_recovery_email(&recovery.email, &recovery.password);
+        self.send_email(email).await?;
+        Ok(recovery.email)
+    }
+
+    pub async fn smtp_config(&self) -> Result<SmtpConfigView> {
+        self.repository.smtp_config_view().await.into_app()
+    }
+
+    pub async fn save_smtp_config(&self, input: SmtpConfigInput) -> Result<SmtpConfigView> {
+        let host = input.host.trim().to_owned();
+        let username = input.username.trim().to_owned();
+        let from_address = input.from_address.trim().to_owned();
+        if host.is_empty() {
+            return Err(AgendaApplicationError::Validation(
+                "Informe o servidor SMTP.".to_owned(),
+            ));
+        }
+        if !(1..=65535).contains(&input.port) {
+            return Err(AgendaApplicationError::Validation(
+                "Informe uma porta SMTP válida (1–65535).".to_owned(),
+            ));
+        }
+        if username.is_empty() {
+            return Err(AgendaApplicationError::Validation(
+                "Informe o usuário SMTP.".to_owned(),
+            ));
+        }
+        validate_recovery_email(&from_address)?;
+        self.repository
+            .save_smtp_config(SmtpConfigInput {
+                host,
+                port: input.port,
+                username,
+                from_address,
+                password: input.password,
+            })
+            .await
+            .into_app()
     }
 
     pub fn lock(&self) {
@@ -618,6 +815,26 @@ where
 fn normalized_datetime(value: &str) -> Result<String> {
     normalize_datetime(value.trim())
         .ok_or_else(|| AgendaApplicationError::Validation(format!("Data/hora inválida: {value}")))
+}
+
+fn validate_recovery_email(email: &str) -> Result<String> {
+    let trimmed = email.trim();
+    let valid = !trimmed.is_empty()
+        && !trimmed.chars().any(char::is_whitespace)
+        && trimmed.matches('@').count() == 1
+        && trimmed
+            .split('@')
+            .next()
+            .is_some_and(|local| !local.is_empty())
+        && trimmed.rsplit('@').next().is_some_and(|domain| {
+            domain.contains('.') && !domain.starts_with('.') && !domain.ends_with('.')
+        });
+    if !valid {
+        return Err(AgendaApplicationError::Validation(
+            "Informe um e-mail de recuperação válido.".to_owned(),
+        ));
+    }
+    Ok(trimmed.to_owned())
 }
 
 fn validate_new_password(password: &str) -> Result<()> {
@@ -635,6 +852,8 @@ mod tests {
 
     struct FakeRepository {
         password_hash: std::sync::Mutex<Option<String>>,
+        recovery: std::sync::Mutex<Option<(String, String)>>,
+        smtp_password: std::sync::Mutex<Option<String>>,
         overlapping: i64,
     }
 
@@ -642,8 +861,27 @@ mod tests {
         fn new(overlapping: i64) -> Self {
             Self {
                 password_hash: std::sync::Mutex::new(None),
+                recovery: std::sync::Mutex::new(None),
+                // Fake com SMTP "pronto" p/ os testes de envio usarem o mailer.
+                smtp_password: std::sync::Mutex::new(Some("smtp-pass".to_owned())),
                 overlapping,
             }
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeMailer {
+        sent: std::sync::Mutex<Vec<AgendaEmail>>,
+    }
+
+    impl AgendaMailer for FakeMailer {
+        async fn send(
+            &self,
+            _smtp: ResolvedSmtpConfig,
+            email: AgendaEmail,
+        ) -> std::result::Result<(), String> {
+            self.sent.lock().expect("lock").push(email);
+            Ok(())
         }
     }
 
@@ -748,6 +986,80 @@ mod tests {
             *self.password_hash.lock().expect("lock") = None;
             Ok(())
         }
+        async fn set_password_storage(
+            &self,
+            hash: String,
+            recovery_email: String,
+            plaintext_password: String,
+        ) -> std::result::Result<(), AgendaRepositoryError> {
+            *self.password_hash.lock().expect("lock") = Some(hash);
+            *self.recovery.lock().expect("lock") = Some((recovery_email, plaintext_password));
+            Ok(())
+        }
+        async fn clear_password_storage(&self) -> std::result::Result<(), AgendaRepositoryError> {
+            *self.password_hash.lock().expect("lock") = None;
+            *self.recovery.lock().expect("lock") = None;
+            Ok(())
+        }
+        async fn recovery_email(
+            &self,
+        ) -> std::result::Result<Option<String>, AgendaRepositoryError> {
+            Ok(self
+                .recovery
+                .lock()
+                .expect("lock")
+                .as_ref()
+                .map(|(email, _)| email.clone()))
+        }
+        async fn password_recovery(
+            &self,
+        ) -> std::result::Result<Option<PasswordRecoveryRecord>, AgendaRepositoryError> {
+            Ok(self
+                .recovery
+                .lock()
+                .expect("lock")
+                .as_ref()
+                .map(|(email, password)| PasswordRecoveryRecord {
+                    email: email.clone(),
+                    password: Zeroizing::new(password.clone()),
+                }))
+        }
+        async fn smtp_config_view(
+            &self,
+        ) -> std::result::Result<SmtpConfigView, AgendaRepositoryError> {
+            Ok(SmtpConfigView {
+                host: "smtp.kinghost.net".to_owned(),
+                port: 587,
+                username: "cliente@siacsistemas.com.br".to_owned(),
+                from_address: "cliente@siacsistemas.com.br".to_owned(),
+                has_password: self.smtp_password.lock().expect("lock").is_some(),
+            })
+        }
+        async fn save_smtp_config(
+            &self,
+            input: SmtpConfigInput,
+        ) -> std::result::Result<SmtpConfigView, AgendaRepositoryError> {
+            if let Some(password) = input.password.filter(|p| !p.is_empty()) {
+                *self.smtp_password.lock().expect("lock") = Some(password);
+            }
+            self.smtp_config_view().await
+        }
+        async fn resolved_smtp_config(
+            &self,
+        ) -> std::result::Result<Option<ResolvedSmtpConfig>, AgendaRepositoryError> {
+            Ok(self
+                .smtp_password
+                .lock()
+                .expect("lock")
+                .clone()
+                .map(|password| ResolvedSmtpConfig {
+                    host: "smtp.kinghost.net".to_owned(),
+                    port: 587,
+                    username: "cliente@siacsistemas.com.br".to_owned(),
+                    from_address: "cliente@siacsistemas.com.br".to_owned(),
+                    password: Zeroizing::new(password),
+                }))
+        }
     }
 
     fn appointment_input(kind: &str) -> AppointmentInput {
@@ -764,7 +1076,7 @@ mod tests {
 
     #[tokio::test]
     async fn professional_conflict_is_rejected() {
-        let service = AgendaService::new(FakeRepository::new(1));
+        let service = AgendaService::new(FakeRepository::new(1), FakeMailer::default());
         let error = service
             .create_appointment(appointment_input("professional"))
             .await
@@ -774,7 +1086,7 @@ mod tests {
 
     #[tokio::test]
     async fn personal_appointment_drops_foreign_keys() {
-        let service = AgendaService::new(FakeRepository::new(9));
+        let service = AgendaService::new(FakeRepository::new(9), FakeMailer::default());
         let mut input = appointment_input("personal");
         input.title = Some("  Dentista  ".to_owned());
         let record = service
@@ -788,7 +1100,7 @@ mod tests {
 
     #[tokio::test]
     async fn end_before_start_is_rejected() {
-        let service = AgendaService::new(FakeRepository::new(0));
+        let service = AgendaService::new(FakeRepository::new(0), FakeMailer::default());
         let mut input = appointment_input("professional");
         input.ends_at = "2026-12-10T08:00".to_owned();
         let error = service
@@ -800,18 +1112,44 @@ mod tests {
 
     #[tokio::test]
     async fn password_lifecycle() {
-        let service = AgendaService::new(FakeRepository::new(0));
+        let (service, sent) = service_with_recording_mailer();
         assert!(!service.password_status().await.expect("status").defined);
 
         service
-            .set_password("segredo".to_owned())
+            .set_password("segredo".to_owned(), "user@example.com".to_owned())
             .await
             .expect("set");
+        {
+            let sent = sent.lock().expect("lock");
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].to, "user@example.com");
+            assert!(sent[0].text_body.contains("segredo"));
+            assert!(sent[0].html_body.contains("SIAC"));
+        }
+        let status = service.password_status().await.expect("status");
+        assert_eq!(status.recovery_email.as_deref(), Some("user@example.com"));
+
         service.lock();
         assert!(matches!(
             service.list_clients(None).await,
             Err(AgendaApplicationError::Locked)
         ));
+        // Recuperação reenvia a senha cadastrada ao e-mail.
+        let destination = service
+            .send_password_recovery()
+            .await
+            .expect("recovery email");
+        assert_eq!(destination, "user@example.com");
+        assert_eq!(sent.lock().expect("lock").len(), 2);
+
+        // Reenvio manual da confirmação (ex.: SMTP configurado depois).
+        let destination = service
+            .send_password_confirmation()
+            .await
+            .expect("confirmation resend");
+        assert_eq!(destination, "user@example.com");
+        assert_eq!(sent.lock().expect("lock").len(), 3);
+
         assert!(matches!(
             service.verify_password("errada".to_owned()).await,
             Err(AgendaApplicationError::InvalidPassword)
@@ -821,13 +1159,45 @@ mod tests {
             .await
             .expect("verify");
         service
-            .change_password("segredo".to_owned(), "nova-senha".to_owned())
+            .change_password(
+                "segredo".to_owned(),
+                "nova-senha".to_owned(),
+                "user@example.com".to_owned(),
+            )
             .await
             .expect("change");
+        assert_eq!(sent.lock().expect("lock").len(), 4);
         service
             .remove_password("nova-senha".to_owned())
             .await
             .expect("remove");
         assert!(!service.password_status().await.expect("status").defined);
+    }
+
+    fn service_with_recording_mailer() -> (
+        AgendaService<FakeRepository, RecordingMailer>,
+        std::sync::Arc<std::sync::Mutex<Vec<AgendaEmail>>>,
+    ) {
+        let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mailer = RecordingMailer {
+            sent: Arc::clone(&sent),
+        };
+        (AgendaService::new(FakeRepository::new(0), mailer), sent)
+    }
+
+    #[derive(Clone)]
+    struct RecordingMailer {
+        sent: Arc<std::sync::Mutex<Vec<AgendaEmail>>>,
+    }
+
+    impl AgendaMailer for RecordingMailer {
+        async fn send(
+            &self,
+            _smtp: ResolvedSmtpConfig,
+            email: AgendaEmail,
+        ) -> std::result::Result<(), String> {
+            self.sent.lock().expect("lock").push(email);
+            Ok(())
+        }
     }
 }

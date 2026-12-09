@@ -119,7 +119,7 @@ mod tests {
 
         assert_eq!(saved_connections_table_count, 1);
         assert_eq!(health.status, DatabaseStatus::Connected);
-        // 3 = fundação + conexões salvas + módulo Agenda (20261209000000_agenda.sql)
-        assert_eq!(health.schema_version, 3);
+        // 4 = fundação + conexões salvas + módulo Agenda + e-mail da Agenda
+        assert_eq!(health.schema_version, 4);
     }
 }

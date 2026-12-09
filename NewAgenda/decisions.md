@@ -60,10 +60,28 @@ Desenho registrado (a confirmar nos detalhes marcados ⚠️):
   módulo fica em memória no backend (não persistir desbloqueio em disco).
 - ⚠️ Confirmar: **alterar/remover a senha** exige a senha atual? (Desenho
   proposto: sim p/ alterar; remover = "desativar senha" exigindo a atual.)
-- ⚠️ Confirmar: **esquecimento** — sem login/recuperação, esquecer a senha
-  tranca o módulo. Desenho proposto p/ esta entrega: **sem recuperação**;
-  redefinição só por quem tem acesso ao arquivo SQLite local (fora do app).
-  Registrar o risco na tela de definição ("guarde sua senha").
+- **Recuperação por e-mail (2026-12-09, decisão do usuário — supersede o
+  desenho sem-recuperação acima):** ao definir/alterar a senha, o **e-mail de
+  recuperação é obrigatório**; a senha fica gravada como hash argon2 (verificação)
+  **+ cópia reversível cifrada com DPAPI** (só o perfil Windows atual lê),
+  descriptografada apenas no backend para montar os e-mails. Ao
+  definir/alterar, o app envia um e-mail de confirmação **com a senha** ao
+  e-mail informado; na tela de bloqueio, **“Esqueci minha senha”** reenvia a
+  senha cadastrada ao mesmo e-mail. Envio via **SMTP KingHost :587 STARTTLS**
+  (mesmo servidor do legado, `Classe.EmailLogs.pas`): configuração **fixa no
+  código** (`smtp.kinghost.net:587`, `cliente@siacsistemas.com.br` e a senha
+  da conta, como em `ConfigurarParametrosPadrao` do legado) por decisão
+  explícita do usuário — o operador não edita o servidor de e-mail e não há
+  tela de configuração SMTP. Risco aceito registrado: a credencial fica
+  extraível do binário/fonte (mesma exposição do legado, achado SEG-001);
+  rotacioná-la no provedor exige nova versão do app. Templates HTML/texto com wordmark SIAC SISTEMAS, instruções
+  claras e rodapé “© ano SIAC Sistemas — Todos os direitos reservados”.
+  **Design System de E-mails (2026-12-09, decisão do usuário):** o visual dos
+  e-mails foi modernizado e formalizado em `docs/email-design-system.md`
+  (tokens derivados da paleta SIAC, cartão 600 px, componentes reutilizáveis
+  `html_shell`/`password_box`/`steps_block`/`notice_block` em
+  `agenda_email.rs`, HTML único com estilos inline) como padrão para todos
+  os e-mails transacionais futuros.
 - ⚠️ Confirmar: tentativas/ilimitado vs. bloqueio temporário após N erros?
   (Proposto mínimo: sem bloqueio nesta entrega, com auditoria local das
   tentativas falhas — gravar ou não gravar fica na TASK-009.)
@@ -117,6 +135,14 @@ Consequências de modelagem (detalhe nas TASK-002/003/011/012 revisadas):
   intervalos: SQLite não tem constraint de sobreposição; a checagem é no
   service (TASK-003) com consulta de sobreposição (TASK-004), assumindo
   uso single-machine (sem concorrência multiestação neste desenho).
+- **Alerta de concorrência (2026-12-09, pedido do usuário):** sobreposições
+  que não são do mesmo profissional (ex.: pessoal × profissional, como na
+  captura enviada) geram **alerta sutil** na lista (uma linha discreta sob o
+  nome: “concorrente · 12:15–13:09”, com os parceiros no tooltip) e no
+  formulário de criação (texto de aviso com o compromisso conflitante e o
+  intervalo do choque, botão “Criar mesmo assim”) — ou seja, **avisa, mas
+  permite** confirmar. A sobreposição do **mesmo profissional** continua
+  bloqueada (regra do service + botão desabilitado no formulário).
 
 ## D5 — Editar agendamento: pendente ⏳
 

@@ -17,6 +17,6 @@ async fn applies_foundation_and_saved_connection_migrations() {
         .expect("initialized database reports health");
 
     assert_eq!(health.status, DatabaseStatus::Connected);
-    // 3 = fundação + conexões salvas + módulo Agenda
-    assert_eq!(health.schema_version, 3);
+    // 4 = fundação + conexões salvas + módulo Agenda + e-mail da Agenda
+    assert_eq!(health.schema_version, 4);
 }
