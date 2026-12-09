@@ -1,0 +1,439 @@
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  resetBackupRestoreStoreForTests,
+  useBackupRestoreStore,
+} from "@/stores/backup-restore-store";
+import { useOracleSessionStore } from "@/stores/oracle-session-store";
+import { jobCanBeCancelled, jobOccupiesSlot } from "./job-state";
+import { BackupRestorePage } from "./BackupRestorePage";
+
+const commandsMock = vi.hoisted(() => ({
+  listSchemas: vi.fn(async () => ["SIAC"]),
+  listDirectories: vi.fn(async () => []),
+  getCapabilities: vi.fn(async () => ({
+    tools: [
+      { name: "exp.exe", available: true, path: "C:/oracle/exp.exe" },
+      { name: "imp.exe", available: true, path: "C:/oracle/imp.exe" },
+      { name: "expdp.exe", available: true, path: "C:/oracle/expdp.exe" },
+      { name: "impdp.exe", available: true, path: "C:/oracle/impdp.exe" },
+    ],
+  })),
+  listJobs: vi.fn(async () => []),
+  startJob: vi.fn(),
+  cancelJob: vi.fn(),
+  preview: vi.fn(async () => String.raw`C:\oracle\bin\exp.exe USERID=SIAC@//192.168.0.10:1521/ORCL`),
+}));
+
+vi.mock("@tauri-apps/plugin-dialog", () => ({
+  open: vi.fn(),
+  save: vi.fn(),
+}));
+
+beforeAll(() => {
+  Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
+    configurable: true,
+    value(this: HTMLDialogElement) {
+      this.setAttribute("open", "");
+    },
+  });
+  Object.defineProperty(HTMLDialogElement.prototype, "close", {
+    configurable: true,
+    value(this: HTMLDialogElement) {
+      this.removeAttribute("open");
+    },
+  });
+});
+
+afterAll(() => {
+  delete (HTMLDialogElement.prototype as Partial<HTMLDialogElement>).showModal;
+  delete (HTMLDialogElement.prototype as Partial<HTMLDialogElement>).close;
+});
+
+vi.mock("@/infrastructure/tauri/commands", () => ({
+  listBackupRestoreSchemas: commandsMock.listSchemas,
+  listBackupRestoreDirectories: commandsMock.listDirectories,
+  getBackupRestoreCapabilities: commandsMock.getCapabilities,
+  listBackupRestoreJobs: commandsMock.listJobs,
+  startBackupRestoreJob: commandsMock.startJob,
+  cancelBackupRestoreJob: commandsMock.cancelJob,
+  previewBackupRestoreCommand: commandsMock.preview,
+}));
+
+const connection = {
+  serverVersion: "19.3.0.0.0",
+  username: "SIAC",
+  serverIp: "192.168.0.10",
+  port: 1521,
+  service: "ORCL",
+  connectionGeneration: 7,
+};
+
+const snapshot = {
+  jobId: "br-1",
+  operation: "import" as const,
+  mode: "classic" as const,
+  schema: "SIAC",
+  targetLabel: "*",
+  connection: {
+    generation: 7,
+    username: "SIAC",
+    serverIp: "192.168.0.10",
+    service: "ORCL",
+    port: 1521,
+  },
+  state: "running" as const,
+  sequence: 1,
+  stage: "running",
+  safeOutput: null,
+  diagnostic: null,
+  startedAtUnixMs: 100,
+  finishedAtUnixMs: null,
+};
+
+beforeAll(() => {
+  Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
+    configurable: true,
+    value(this: HTMLDialogElement) {
+      this.setAttribute("open", "");
+    },
+  });
+  Object.defineProperty(HTMLDialogElement.prototype, "close", {
+    configurable: true,
+    value(this: HTMLDialogElement) {
+      this.removeAttribute("open");
+    },
+  });
+});
+
+function connectOracle() {
+  useOracleSessionStore.setState({ connection });
+}
+
+describe("job slot semantics", () => {
+  it("outcome_unconfirmed keeps occupying a slot like the backend registry", () => {
+    expect(jobOccupiesSlot("outcome_unconfirmed")).toBe(true);
+    expect(jobOccupiesSlot("starting")).toBe(true);
+    expect(jobOccupiesSlot("running")).toBe(true);
+    expect(jobOccupiesSlot("cancellation_requested")).toBe(true);
+  });
+
+  it("confirmed terminal states free the slot", () => {
+    expect(jobOccupiesSlot("success")).toBe(false);
+    expect(jobOccupiesSlot("completed_with_warnings")).toBe(false);
+    expect(jobOccupiesSlot("failed")).toBe(false);
+    expect(jobOccupiesSlot("cancelled_confirmed")).toBe(false);
+  });
+
+  it("an unconfirmed job whose process already ended cannot be cancelled again", () => {
+    expect(jobCanBeCancelled("outcome_unconfirmed")).toBe(false);
+    expect(jobCanBeCancelled("running")).toBe(true);
+    expect(jobCanBeCancelled("starting")).toBe(true);
+    expect(jobCanBeCancelled("success")).toBe(false);
+  });
+});
+
+describe("BackupRestorePage", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetBackupRestoreStoreForTests();
+    useOracleSessionStore.setState({
+      connection: null,
+      connectionRevision: 0,
+      products: [],
+      productsLoaded: false,
+    });
+    commandsMock.listSchemas.mockResolvedValue(["SIAC"]);
+    commandsMock.listDirectories.mockResolvedValue([]);
+    commandsMock.listJobs.mockResolvedValue([]);
+    commandsMock.preview.mockResolvedValue(
+      String.raw`C:\oracle\bin\exp.exe USERID=SIAC@//192.168.0.10:1521/ORCL`,
+    );
+    commandsMock.getCapabilities.mockResolvedValue({
+      tools: [
+        { name: "exp.exe", available: true, path: "C:/oracle/exp.exe" },
+        { name: "imp.exe", available: true, path: "C:/oracle/imp.exe" },
+        { name: "expdp.exe", available: true, path: "C:/oracle/expdp.exe" },
+        { name: "impdp.exe", available: true, path: "C:/oracle/impdp.exe" },
+      ],
+    });
+  });
+
+  it("shows the connection-required guidance when disconnected", () => {
+    render(<BackupRestorePage />);
+    expect(screen.getByText(/Conexão necessária/)).toBeInTheDocument();
+  });
+
+  it("keeps detected utilities collapsed by default until expanded", async () => {
+    const user = userEvent.setup();
+    render(<BackupRestorePage />);
+    expect(await screen.findByText("4 de 4 disponíveis")).toBeInTheDocument();
+    const toggle = screen.getByRole("button", {
+      name: "Utilitários detectados",
+    });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("exp.exe")).not.toBeInTheDocument();
+
+    await user.click(toggle);
+
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(await screen.findByText("exp.exe")).toBeInTheDocument();
+  });
+
+  it("classic import hides REPLACE and warns about IGNORE, Data Pump shows REPLACE", async () => {
+    const user = userEvent.setup();
+    connectOracle();
+    render(<BackupRestorePage />);
+    await user.click(screen.getByRole("button", { name: "Utilitários detectados" }));
+    await screen.findByText("exp.exe");
+
+    await user.click(screen.getByRole("button", { name: /Restaurar/ }));
+
+    expect(screen.queryByText(/Permitir substituir/)).not.toBeInTheDocument();
+    expect(screen.getByText(/IGNORE=YES/)).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText("Modo"), "data_pump");
+
+    expect(screen.getByText(/Permitir substituir/)).toBeInTheDocument();
+  });
+
+  it("conflict dialog retries with forceOverlap after explicit confirmation", async () => {
+    const user = userEvent.setup();
+    connectOracle();
+    commandsMock.startJob
+      .mockRejectedValueOnce({
+        code: "BACKUP_RESTORE_IMPORT_CONFLICT",
+        detail: "backup-restore-3",
+      })
+      .mockResolvedValueOnce({ jobId: "br-1", snapshot });
+    render(<BackupRestorePage />);
+    await user.click(screen.getByRole("button", { name: "Utilitários detectados" }));
+    await screen.findByText("exp.exe");
+
+    await user.click(screen.getByRole("button", { name: /Restaurar/ }));
+    fireEvent.change(
+      screen.getByPlaceholderText(String.raw`C:\backups\schema.dmp`),
+      { target: { value: String.raw`C:\backups\schema.dmp` } },
+    );
+    fireEvent.change(
+      screen.getByPlaceholderText(String.raw`C:\backups\schema_import.log`),
+      { target: { value: String.raw`C:\backups\schema_import.log` } },
+    );
+    const passwordInput = document.querySelector<HTMLInputElement>(
+      'input[type="password"]',
+    );
+    expect(passwordInput).not.toBeNull();
+    fireEvent.change(passwordInput!, { target: { value: "secret" } });
+
+    await user.click(
+      screen.getByRole("button", { name: /Iniciar restauração/ }),
+    );
+
+    expect(
+      await screen.findByText(/O seguinte comando será executado/),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Confirmar" }));
+
+    expect(
+      await screen.findByText(/Sobreposição com importação ativa/),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/backup-restore-3/)).toBeInTheDocument();
+    expect(commandsMock.startJob.mock.calls[0]?.[0]?.forceOverlap).toBe(false);
+    // Typed lowercase "secret" must be uppercased by the password field.
+    expect(commandsMock.startJob.mock.calls[0]?.[0]?.password).toBe("SECRET");
+
+    await user.click(
+      screen.getByRole("button", { name: /Iniciar mesmo assim/ }),
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.queryByText(/Sobreposição com importação ativa/),
+      ).not.toBeInTheDocument();
+    });
+    expect(commandsMock.startJob.mock.calls[1]?.[0]?.forceOverlap).toBe(true);
+  });
+
+  it("shows the backend command preview and only starts after confirmation", async () => {
+    const user = userEvent.setup();
+    connectOracle();
+    commandsMock.startJob.mockResolvedValue({ jobId: "br-1", snapshot });
+    render(<BackupRestorePage />);
+    await user.click(screen.getByRole("button", { name: "Utilitários detectados" }));
+    await screen.findByText("exp.exe");
+
+    fireEvent.change(screen.getByPlaceholderText(String.raw`C:\backups\schema.dmp`), {
+      target: { value: String.raw`D:\Backup\backup.dmp` },
+    });
+    const passwordInput = document.querySelector<HTMLInputElement>(
+      'input[type="password"]',
+    );
+    expect(passwordInput).not.toBeNull();
+    fireEvent.change(passwordInput!, { target: { value: "secret" } });
+
+    await user.click(screen.getByRole("button", { name: /Iniciar exportação/ }));
+
+    expect(await screen.findByText(/USERID=SIAC@/)).toBeInTheDocument();
+    expect(commandsMock.preview).toHaveBeenCalledTimes(1);
+    expect(commandsMock.startJob).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Cancelar" }));
+    await waitFor(() => {
+      expect(screen.queryByText(/USERID=SIAC@/)).not.toBeInTheDocument();
+    });
+    expect(commandsMock.startJob).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: /Iniciar exportação/ }));
+    expect(await screen.findByText(/USERID=SIAC@/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Confirmar" }));
+
+    await waitFor(() => {
+      expect(commandsMock.startJob).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("mirrors the dump path into the log path until the user customizes the log", async () => {
+    const user = userEvent.setup();
+    connectOracle();
+    render(<BackupRestorePage />);
+    await user.click(screen.getByRole("button", { name: "Utilitários detectados" }));
+    await screen.findByText("exp.exe");
+
+    const dumpInput = screen.getByPlaceholderText(String.raw`C:\backups\schema.dmp`);
+    const logInput = screen.getByPlaceholderText(String.raw`C:\backups\schema.log`) as HTMLInputElement;
+
+    fireEvent.change(dumpInput, { target: { value: String.raw`D:\Backup\backup.dmp` } });
+    expect(logInput.value).toBe(String.raw`D:\Backup\backup.log`);
+
+    fireEvent.change(logInput, { target: { value: String.raw`E:\Logs\custom.log` } });
+    fireEvent.change(dumpInput, { target: { value: String.raw`F:\Other\winner.dmp` } });
+    expect(logInput.value).toBe(String.raw`E:\Logs\custom.log`);
+
+    fireEvent.change(logInput, { target: { value: "" } });
+    fireEvent.change(dumpInput, { target: { value: String.raw`G:\Again\again.dmp` } });
+    expect(logInput.value).toBe(String.raw`G:\Again\again.log`);
+  });
+
+  it("mirrors the picked dump path into the log path in the file picker flow", async () => {
+    const user = userEvent.setup();
+    connectOracle();
+    vi.mocked(saveDialog).mockResolvedValue(String.raw`D:\Backup\backup.dmp`);
+    render(<BackupRestorePage />);
+    await user.click(screen.getByRole("button", { name: "Utilitários detectados" }));
+    await screen.findByText("exp.exe");
+
+    await user.click(
+      screen.getByRole("button", { name: /Selecionar arquivo de dump para exportação/ }),
+    );
+
+    await waitFor(() => {
+      expect(
+        (screen.getByPlaceholderText(String.raw`C:\backups\schema.log`) as HTMLInputElement).value,
+      ).toBe(String.raw`D:\Backup\backup.log`);
+    });
+  });
+
+  it("mirrors the dump path into the log path on the restore form too", async () => {
+    const user = userEvent.setup();
+    connectOracle();
+    render(<BackupRestorePage />);
+    await user.click(screen.getByRole("button", { name: "Utilitários detectados" }));
+    await screen.findByText("exp.exe");
+    await user.click(screen.getByRole("button", { name: /Restaurar/ }));
+
+    fireEvent.change(screen.getByPlaceholderText(String.raw`C:\backups\schema.dmp`), {
+      target: { value: String.raw`D:\Backup\restore.dmp` },
+    });
+
+    expect(
+      (screen.getByPlaceholderText(String.raw`C:\backups\schema_import.log`) as HTMLInputElement).value,
+    ).toBe(String.raw`D:\Backup\restore.log`);
+  });
+
+  it("mirrors the picked dump path into the log path on restore and preserves a manual log", async () => {
+    const user = userEvent.setup();
+    connectOracle();
+    vi.mocked(openDialog).mockResolvedValue(String.raw`D:\BACKUP\PAP_ALIANCA\ALIANCA-04-12-2026.DMP`);
+    render(<BackupRestorePage />);
+    await user.click(screen.getByRole("button", { name: "Utilitários detectados" }));
+    await screen.findByText("exp.exe");
+    await user.click(screen.getByRole("button", { name: /Restaurar/ }));
+
+    await user.click(
+      screen.getByRole("button", { name: /Selecionar arquivo de dump para restauração/ }),
+    );
+
+    const logInput = screen.getByPlaceholderText(
+      String.raw`C:\backups\schema_import.log`,
+    ) as HTMLInputElement;
+    await waitFor(() => {
+      expect(logInput.value).toBe(String.raw`D:\BACKUP\PAP_ALIANCA\ALIANCA-04-12-2026.log`);
+    });
+
+    fireEvent.change(logInput, { target: { value: String.raw`E:\Logs\import_custom.log` } });
+    fireEvent.change(screen.getByPlaceholderText(String.raw`C:\backups\schema.dmp`), {
+      target: { value: String.raw`F:\Other\other.dmp` },
+    });
+    expect(logInput.value).toBe(String.raw`E:\Logs\import_custom.log`);
+  });
+
+  it("opens a wide log window for a job from its card", async () => {
+    const user = userEvent.setup();
+    connectOracle();
+    useBackupRestoreStore.setState({
+      jobsById: {
+        "br-5": {
+          ...snapshot,
+          jobId: "br-5",
+          safeOutput: "full import log line\nsecond line",
+          diagnostic: {
+            code: "ORA-01017",
+            message: "ORA-01017: invalid username/password",
+          },
+        },
+      },
+      jobOrder: ["br-5"],
+      hydrated: true,
+    });
+    render(<BackupRestorePage />);
+    await user.click(screen.getByRole("button", { name: "Utilitários detectados" }));
+    await screen.findByText("exp.exe");
+
+    await user.click(screen.getByRole("button", { name: /Ver log/ }));
+
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/full import log line/)).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/ORA-01017: invalid username\/password/),
+    ).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole("button", { name: "Fechar" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+  });
+
+  it("renders an unconfirmed job without a cancel button and counting the slot", async () => {
+    const user = userEvent.setup();
+    connectOracle();
+    useBackupRestoreStore.setState({
+      jobsById: {
+        "br-9": { ...snapshot, jobId: "br-9", state: "outcome_unconfirmed" },
+      },
+      jobOrder: ["br-9"],
+      hydrated: true,
+    });
+    render(<BackupRestorePage />);
+    await user.click(screen.getByRole("button", { name: "Utilitários detectados" }));
+    await screen.findByText("exp.exe");
+
+    expect(screen.getAllByText(/Resultado não confirmado/).length).toBeGreaterThan(0);
+    expect(screen.getByText(/continua ocupando uma das 2 vagas/)).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Cancelar/ }),
+    ).not.toBeInTheDocument();
+    expect(document.body.textContent).toContain("Jobs ativos: 1/2");
+  });
+});

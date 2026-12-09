@@ -1,6 +1,8 @@
 import type { LucideIcon } from "lucide-react";
 import {
   Activity,
+  ArchiveRestore,
+  CalendarDays,
   Database,
   LayoutDashboard,
   Palette,
@@ -16,6 +18,12 @@ export const appRoutes = [
     icon: LayoutDashboard,
   },
   {
+    id: "agenda",
+    label: "Agenda",
+    eyebrow: "Workspace",
+    icon: CalendarDays,
+  },
+  {
     id: "oracle",
     label: "Conexão Oracle",
     eyebrow: "Dados",
@@ -27,6 +35,12 @@ export const appRoutes = [
     eyebrow: "Dados / Oracle",
     icon: ShieldCheck,
     parentId: "oracle",
+  },
+  {
+    id: "backup-restore",
+    label: "Backup e Restauração",
+    eyebrow: "Dados / Oracle",
+    icon: ArchiveRestore,
   },
   {
     id: "oracle-info",

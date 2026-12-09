@@ -47,8 +47,10 @@ Para criar o instalador NSIS, execute `npm run tauri:build`.
 
 ## Escopo funcional atual
 
-- Navegação entre Visão geral, Conexão Oracle (com submenu DBA Oracle),
+- Navegação entre Visão geral, Agenda, Conexão Oracle (com submenu DBA Oracle),
   Diagnóstico técnico e Aparência.
+- Agenda: rota própria com página inicial em estado vazio, aguardando a
+  definição dos compromissos e rotinas que serão cadastrados.
 - A Home mostra o estado da sessão e uma grade read-only de empresas Oracle
   (cadastros, funcionários, financeiro, produtos e estoque).
 - Aparência: 44 temas (SIAC + presets do tweakcn), modo claro/escuro e fonte

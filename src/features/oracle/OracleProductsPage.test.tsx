@@ -384,6 +384,12 @@ describe("OracleProductsPage", () => {
     await user.click(screen.getByRole("button", { name: "Consultar produtos ativos" }));
     expect(await screen.findByText("Produto de teste")).toBeInTheDocument();
 
+    expect(screen.getByRole("button", { name: "Desconectar" })).toHaveClass(
+      "bg-destructive",
+      "text-destructive-foreground",
+      "border-destructive",
+      "font-semibold",
+    );
     await user.click(screen.getByRole("button", { name: "Desconectar" }));
 
     expect(await screen.findByText("Desconectado")).toBeInTheDocument();

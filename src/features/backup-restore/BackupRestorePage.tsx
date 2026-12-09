@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArchiveRestore, FolderOpen, FolderInput, Loader2, Play, ShieldAlert } from "lucide-react";
+import { ArchiveRestore, ChevronRight, FolderOpen, FolderInput, Loader2, Play, ShieldAlert } from "lucide-react";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -49,6 +49,7 @@ export function BackupRestorePage() {
   const cancelJob = useBackupRestoreStore((s) => s.cancelJob);
 
   const [tab, setTab] = useState<Tab>("export");
+  const [showUtilities, setShowUtilities] = useState(false);
   const [schemas, setSchemas] = useState<string[]>([]);
   const [directories, setDirectories] = useState<OracleDirectoryOption[]>([]);
   const [loadingMeta, setLoadingMeta] = useState(false);
@@ -217,7 +218,7 @@ export function BackupRestorePage() {
     setExportError(null);
     const cap = capabilityForMode(capabilities, exportMode, "export");
     if (!cap?.available) { setExportError("Utilitário Oracle indisponível nesta máquina."); return false; }
-    if (cap.promptPocStatus !== "verified") { setExportError("POC de prompt de credencial não verificada para este utilitário. Execução bloqueada por segurança."); return false; }
+
     if (!exportSchema.trim()) { setExportError("Selecione o schema."); return false; }
     if (!exportPassword) { setExportError("Informe a senha do banco para esta operação."); return false; }
     if (activeCount >= 2) { setExportError("Limite de 2 jobs ativos atingido."); return false; }
@@ -296,7 +297,7 @@ export function BackupRestorePage() {
     setImportError(null);
     const cap = capabilityForMode(capabilities, importMode, "import");
     if (!cap?.available) { setImportError("Utilitário Oracle indisponível nesta máquina."); return false; }
-    if (cap.promptPocStatus !== "verified") { setImportError("POC de prompt de credencial não verificada para este utilitário. Execução bloqueada por segurança."); return false; }
+
     if (!importSourceSchema.trim() || !importDestSchema.trim()) { setImportError("Informe schema de origem e destino."); return false; }
     if (!importPassword) { setImportError("Informe a senha do banco para esta operação."); return false; }
     if (activeCount >= 2) { setImportError("Limite de 2 jobs ativos atingido."); return false; }
@@ -386,28 +387,52 @@ export function BackupRestorePage() {
         </Card>
       ) : null}
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Utilitários detectados</CardTitle>
-          <CardDescription>Detecção local por PATH/ORACLE_HOME. A execução só é liberada após POC real do prompt de credencial.</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <DataGrid aria-label="Utilitários Oracle detectados" className="min-w-[640px]">
-            <thead><tr><th scope="col">Utilitário</th><th scope="col">Disponível</th><th scope="col">POC credencial</th><th scope="col">Caminho</th></tr></thead>
-            <tbody>
-              {(capabilities?.tools ?? []).map((tool) => (
-                <tr key={tool.name}>
-                  <td className="font-medium">{tool.name}</td>
-                  <td>{tool.available ? <Badge>Sim</Badge> : <Badge variant="secondary">Não</Badge>}</td>
-                  <td>{tool.promptPocStatus === "verified" ? <Badge>Verificada</Badge> : <Badge variant="destructive">Não verificada</Badge>}</td>
-                  <td className="max-w-[520px] truncate text-xs text-muted-foreground" title={tool.path ?? ""}>{tool.path ?? "—"}</td>
-                </tr>
-              ))}
-              {!capabilities ? <tr><td colSpan={4} className="text-muted-foreground">Carregando capacidades...</td></tr> : null}
-            </tbody>
-          </DataGrid>
-        </CardContent>
-      </Card>
+      <div>
+        <div className="flex items-center justify-between gap-3 px-1">
+          <button
+            aria-controls="backup-restore-utilities"
+            aria-expanded={showUtilities}
+            className="inline-flex items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-1 text-xs font-medium text-muted-foreground transition hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            onClick={() => setShowUtilities((value) => !value)}
+            type="button"
+          >
+            <ChevronRight
+              aria-hidden="true"
+              className={`size-3.5 transition-transform motion-reduce:transition-none ${showUtilities ? "rotate-90" : ""}`}
+            />
+            Utilitários detectados
+          </button>
+          <span className="text-xs text-muted-foreground">
+            {capabilities
+              ? `${capabilities.tools.filter((tool) => tool.available).length} de ${capabilities.tools.length} disponíveis`
+              : "Verificando utilitários…"}
+          </span>
+        </div>
+        {showUtilities ? (
+          <div id="backup-restore-utilities">
+            <Card className="mt-2">
+              <CardContent>
+                <p className="mb-3 text-xs text-muted-foreground">
+                  Detecção local por PATH. A senha é enviada somente após o prompt exato do utilitário e nunca registrada.
+                </p>
+                <DataGrid aria-label="Utilitários Oracle detectados" className="min-w-[640px]">
+                  <thead><tr><th scope="col">Utilitário</th><th scope="col">Disponível</th><th scope="col">Caminho</th></tr></thead>
+                  <tbody>
+                    {(capabilities?.tools ?? []).map((tool) => (
+                      <tr key={tool.name}>
+                        <td className="font-medium">{tool.name}</td>
+                        <td>{tool.available ? <Badge>Sim</Badge> : <Badge variant="secondary">Não</Badge>}</td>
+                        <td className="max-w-[520px] truncate text-xs text-muted-foreground" title={tool.path ?? ""}>{tool.path ?? "—"}</td>
+                      </tr>
+                    ))}
+                    {!capabilities ? <tr><td colSpan={3} className="text-muted-foreground">Carregando capacidades...</td></tr> : null}
+                  </tbody>
+                </DataGrid>
+              </CardContent>
+            </Card>
+          </div>
+        ) : null}
+      </div>
 
       <div className="flex gap-2">
         <Button variant={tab === "export" ? "default" : "outline"} onClick={() => setTab("export")}><ArchiveRestore className="size-4" /> Exportar</Button>
@@ -497,8 +522,8 @@ export function BackupRestorePage() {
             </div>
 
             <div className="grid gap-4 md:grid-cols-2">
-              <label className="space-y-1 text-sm">Senha Oracle (não será salva)
-                <input type="password" className="w-full rounded-[var(--radius-control)] border border-input bg-background px-3 py-2" value={exportPassword} onChange={(e) => setExportPassword(e.target.value)} autoComplete="off" />
+              <label className="space-y-1 text-sm">Senha Oracle (caixa alta — não será salva)
+                <input type="password" className="w-full rounded-[var(--radius-control)] border border-input bg-background px-3 py-2" value={exportPassword} onChange={(e) => setExportPassword(e.target.value.toUpperCase())} autoComplete="off" />
               </label>
             </div>
 
@@ -507,7 +532,7 @@ export function BackupRestorePage() {
               <Button onClick={() => void handleExportClick()} disabled={!connection || exportBusy || loadingMeta}>
                 {exportBusy ? <Loader2 className="size-4 animate-spin motion-reduce:animate-none" /> : <Play className="size-4" />} Iniciar exportação
               </Button>
-              <p className="text-xs text-muted-foreground">Pre-flight: ferramenta disponível + POC verificada + conexão ativa + confirmação de sobrescrita.</p>
+              <p className="text-xs text-muted-foreground">Pre-flight: ferramenta disponível + conexão ativa + confirmação de sobrescrita.</p>
             </div>
             <BackupRestoreCommandConfirmation
               preview={exportPreview}
@@ -618,8 +643,8 @@ export function BackupRestorePage() {
             </div>
 
             <div className="grid gap-4 md:grid-cols-2">
-              <label className="space-y-1 text-sm">Senha Oracle (não será salva)
-                <input type="password" className="w-full rounded-[var(--radius-control)] border border-input bg-background px-3 py-2" value={importPassword} onChange={(e) => setImportPassword(e.target.value)} autoComplete="off" />
+              <label className="space-y-1 text-sm">Senha Oracle (caixa alta — não será salva)
+                <input type="password" className="w-full rounded-[var(--radius-control)] border border-input bg-background px-3 py-2" value={importPassword} onChange={(e) => setImportPassword(e.target.value.toUpperCase())} autoComplete="off" />
               </label>
             </div>
 

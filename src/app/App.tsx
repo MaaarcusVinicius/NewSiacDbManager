@@ -1,17 +1,26 @@
+import { useEffect } from "react";
 import { AppShell } from "@/components/layout/AppShell";
 import { BackendLoadingOverlay } from "@/components/ui/backend-loading-overlay";
 import { ToastViewport } from "@/components/ui/toast";
+import { AgendaPage } from "@/features/agenda/AgendaPage";
 import { AppearancePage } from "@/features/appearance/AppearancePage";
 import { DbaUsersPage } from "@/features/dba/DbaUsersPage";
 import { OracleInfoPage } from "@/features/dba/OracleInfoPage";
+import { BackupRestorePage } from "@/features/backup-restore/BackupRestorePage";
 import { DiagnosticsPage } from "@/features/diagnostics/DiagnosticsPage";
 import { OracleProductsPage } from "@/features/oracle/OracleProductsPage";
 import { OverviewPage } from "@/features/overview/OverviewPage";
+import { useBackupRestoreStore } from "@/stores/backup-restore-store";
 import { useNavigationStore } from "@/stores/navigation-store";
 
 export function App() {
   const activeView = useNavigationStore((state) => state.activeView);
   const navigateTo = useNavigationStore((state) => state.navigateTo);
+  const beginBackupRestoreListening = useBackupRestoreStore((state) => state.beginListening);
+
+  useEffect(() => {
+    void beginBackupRestoreListening().catch(() => undefined);
+  }, [beginBackupRestoreListening]);
 
   return (
     <>
@@ -22,10 +31,14 @@ export function App() {
           <OracleProductsPage />
         ) : activeView === "oracle-dba" ? (
           <DbaUsersPage />
+        ) : activeView === "backup-restore" ? (
+          <BackupRestorePage />
         ) : activeView === "oracle-info" ? (
           <OracleInfoPage />
         ) : activeView === "appearance" ? (
           <AppearancePage />
+        ) : activeView === "agenda" ? (
+          <AgendaPage />
         ) : (
           <OverviewPage onNavigate={navigateTo} />
         )}

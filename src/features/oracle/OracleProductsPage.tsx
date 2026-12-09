@@ -373,10 +373,11 @@ export function OracleProductsPage() {
             <div className="flex flex-wrap gap-2 md:col-span-2 xl:col-span-3">
               {connected ? (
                 <Button
+                  className="border-destructive bg-destructive font-semibold text-destructive-foreground shadow-sm hover:bg-destructive/90 dark:bg-destructive dark:hover:bg-destructive/90"
                   onClick={() => void handleDisconnect()}
                   size="sm"
                   type="button"
-                  variant="outline"
+                  variant="destructive"
                 >
                   <Unplug aria-hidden="true" />
                   Desconectar
