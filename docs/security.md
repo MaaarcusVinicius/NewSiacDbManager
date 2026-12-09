@@ -40,6 +40,12 @@
   ou WAL.
 - A consulta de produtos é fixa, read-only e limitada a 50 resultados; os valores
   são bindados quando há parâmetros.
+- A consulta financeira da empresa selecionada (`get_company_financial_movements`)
+  é um `SELECT` fixo no Rust sobre `FINANCEIRO`/`CADASTROS`, somente leitura,
+  com a empresa bindada e teto de 200 linhas; o frontend envia só o
+  identificador da empresa (validado no backend contra vazio, espaços,
+  controles e tamanho) — nenhum SQL, filtro ou identificador dinâmico vem do
+  WebView, e nenhuma escrita financeira foi portada.
 - As consultas DBA são fixas no Rust: `DBA_USERS`/`DBA_SEGMENTS` para usuários,
   `V$SESSION` para sessões, `V$VERSION`/`GLOBAL_NAME`/`V$INSTANCE` para
   informações da instância, `V$PARAMETER`/`GV$DATABASE`/`DBA_DIRECTORIES`/
@@ -121,10 +127,11 @@
 
 ## Fora do escopo atual
 
-Autenticação SIAC/SOAP, execução de SQL/DDL arbitrário, exportação/importação de
-dumps e as demais operações destrutivas do legado não foram portadas. A criação
-de usuário via template fixo, `DROP USER ... CASCADE` e KILL de sessão são
-exceções deliberadas, com os controles descritos acima.
+Autenticação SIAC/SOAP, execução de SQL/DDL arbitrário e as demais operações
+destrutivas do legado não foram portadas (exportação/importação de dumps vive
+no módulo Backup e Restauração, com os controles da seção própria acima). A
+criação de usuário via template fixo, `DROP USER ... CASCADE` e KILL de sessão
+são exceções deliberadas, com os controles descritos acima.
 
 ## Riscos e pendências
 

@@ -1,15 +1,15 @@
 use std::{
     future::Future,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
 };
 
 use new_siac_db_manager_lib::application::oracle::{
-    ActiveProduct, CompanySummary, OracleApplicationError, OracleConnectionInfo, OracleCredentials,
-    OracleRepository, OracleRepositoryError, OracleService, OracleSessionSnapshot,
-    OracleSessionSnapshotError, validate_session_snapshot,
+    ActiveProduct, CompanyFinancialMovement, CompanySummary, OracleApplicationError,
+    OracleConnectionInfo, OracleCredentials, OracleRepository, OracleRepositoryError,
+    OracleService, OracleSessionSnapshot, OracleSessionSnapshotError, validate_session_snapshot,
 };
 
 fn session_snapshot_fixture() -> OracleSessionSnapshot {
@@ -28,7 +28,9 @@ struct FakeOracleRepository {
     connect_result: Result<OracleConnectionInfo, OracleRepositoryError>,
     products_result: Result<Vec<ActiveProduct>, OracleRepositoryError>,
     companies_result: Result<Vec<CompanySummary>, OracleRepositoryError>,
+    financial_movements_result: Result<Vec<CompanyFinancialMovement>, OracleRepositoryError>,
     connect_calls: Arc<AtomicUsize>,
+    financial_company_ids: Arc<Mutex<Vec<String>>>,
 }
 
 impl OracleRepository for FakeOracleRepository {
@@ -71,10 +73,49 @@ impl OracleRepository for FakeOracleRepository {
         let result = self.companies_result.clone();
         async move { result }
     }
+
+    fn list_company_financial_movements(
+        &self,
+        company_id: String,
+    ) -> impl Future<Output = Result<Vec<CompanyFinancialMovement>, OracleRepositoryError>> + Send + '_
+    {
+        let result = self.financial_movements_result.clone();
+        let company_ids = Arc::clone(&self.financial_company_ids);
+        async move {
+            company_ids
+                .lock()
+                .expect("financial company ids lock")
+                .push(company_id);
+            result
+        }
+    }
 }
 
-fn service() -> (OracleService<FakeOracleRepository>, Arc<AtomicUsize>) {
+fn financial_movement_fixture() -> CompanyFinancialMovement {
+    CompanyFinancialMovement {
+        company_id: Some("TEST-COMPANY-001".to_owned()),
+        account_type: Some("CR".to_owned()),
+        document_type: Some("NF".to_owned()),
+        registration_id: Some("42".to_owned()),
+        client_name: Some("CLIENTE FICTICIO".to_owned()),
+        document_id: Some("DOC-1".to_owned()),
+        order_id: Some("7".to_owned()),
+        title_value: Some("1250.50".to_owned()),
+        status: Some("A".to_owned()),
+        registration_date: Some("01/12/2026".to_owned()),
+        issue_date: Some("02/12/2026".to_owned()),
+        due_date: Some("10/01/2027".to_owned()),
+        settlement_date: None,
+    }
+}
+
+fn service() -> (
+    OracleService<FakeOracleRepository>,
+    Arc<AtomicUsize>,
+    Arc<Mutex<Vec<String>>>,
+) {
     let connect_calls = Arc::new(AtomicUsize::new(0));
+    let financial_company_ids = Arc::new(Mutex::new(Vec::new()));
     let repository = FakeOracleRepository {
         connect_result: Ok(OracleConnectionInfo {
             username: "ADMIN".to_owned(),
@@ -101,15 +142,21 @@ fn service() -> (OracleService<FakeOracleRepository>, Arc<AtomicUsize>) {
             product_count: Some("5".to_owned()),
             stock_quantity: Some("6.0000".to_owned()),
         }]),
+        financial_movements_result: Ok(vec![financial_movement_fixture()]),
         connect_calls: Arc::clone(&connect_calls),
+        financial_company_ids: Arc::clone(&financial_company_ids),
     };
 
-    (OracleService::new(repository), connect_calls)
+    (
+        OracleService::new(repository),
+        connect_calls,
+        financial_company_ids,
+    )
 }
 
 #[tokio::test]
 async fn rejects_incomplete_connection_details_before_opening_a_session() {
-    let (service, connect_calls) = service();
+    let (service, connect_calls, _) = service();
     let credentials = OracleCredentials::new(
         " ".to_owned(),
         "temporary-test-secret".to_owned(),
@@ -127,7 +174,7 @@ async fn rejects_incomplete_connection_details_before_opening_a_session() {
 
 #[tokio::test]
 async fn rejects_invalid_server_ip_before_opening_a_session() {
-    let (service, connect_calls) = service();
+    let (service, connect_calls, _) = service();
     let credentials = OracleCredentials::new(
         "ADMIN".to_owned(),
         "temporary-test-secret".to_owned(),
@@ -145,7 +192,7 @@ async fn rejects_invalid_server_ip_before_opening_a_session() {
 
 #[tokio::test]
 async fn connects_and_returns_only_non_secret_server_metadata() {
-    let (service, connect_calls) = service();
+    let (service, connect_calls, _) = service();
     let credentials = OracleCredentials::new(
         "ADMIN".to_owned(),
         "temporary-test-secret".to_owned(),
@@ -170,7 +217,7 @@ async fn connects_and_returns_only_non_secret_server_metadata() {
 
 #[tokio::test]
 async fn returns_typed_active_products_with_decimal_values_as_strings() {
-    let (service, _) = service();
+    let (service, _, _) = service();
 
     let result = service.list_active_products().await;
 
@@ -187,7 +234,7 @@ async fn returns_typed_active_products_with_decimal_values_as_strings() {
 
 #[tokio::test]
 async fn returns_company_summary_with_counts_and_stock_values_as_strings() {
-    let (service, _) = service();
+    let (service, _, _) = service();
 
     let result = service.list_companies().await;
 
@@ -213,7 +260,9 @@ async fn maps_a_missing_oracle_session_to_a_typed_application_error() {
         connect_result: Err(OracleRepositoryError::Unavailable),
         products_result: Err(OracleRepositoryError::NotConnected),
         companies_result: Err(OracleRepositoryError::NotConnected),
+        financial_movements_result: Err(OracleRepositoryError::NotConnected),
         connect_calls: Arc::new(AtomicUsize::new(0)),
+        financial_company_ids: Arc::new(Mutex::new(Vec::new())),
     };
     let service = OracleService::new(repository);
 
@@ -228,11 +277,54 @@ async fn maps_a_missing_oracle_session_for_companies_to_a_typed_error() {
         connect_result: Err(OracleRepositoryError::Unavailable),
         products_result: Err(OracleRepositoryError::NotConnected),
         companies_result: Err(OracleRepositoryError::NotConnected),
+        financial_movements_result: Err(OracleRepositoryError::NotConnected),
         connect_calls: Arc::new(AtomicUsize::new(0)),
+        financial_company_ids: Arc::new(Mutex::new(Vec::new())),
     };
     let service = OracleService::new(repository);
 
     let result = service.list_companies().await;
 
     assert!(matches!(result, Err(OracleApplicationError::NotConnected)));
+}
+
+#[tokio::test]
+async fn returns_financial_movements_for_the_trimmed_company_id() {
+    let (service, _, financial_company_ids) = service();
+
+    let result = service
+        .list_company_financial_movements("  TEST-COMPANY-001  ".to_owned())
+        .await;
+
+    assert_eq!(
+        result.expect("financial movements are returned"),
+        vec![financial_movement_fixture()]
+    );
+    assert_eq!(
+        financial_company_ids
+            .lock()
+            .expect("financial company ids lock")
+            .as_slice(),
+        ["TEST-COMPANY-001"]
+    );
+}
+
+#[tokio::test]
+async fn rejects_a_blank_company_id_before_calling_the_repository() {
+    let (service, _, financial_company_ids) = service();
+
+    let result = service
+        .list_company_financial_movements("   ".to_owned())
+        .await;
+
+    assert!(matches!(
+        result,
+        Err(OracleApplicationError::InvalidCompanyId)
+    ));
+    assert!(
+        financial_company_ids
+            .lock()
+            .expect("financial company ids lock")
+            .is_empty()
+    );
 }

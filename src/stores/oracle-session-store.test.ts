@@ -8,6 +8,7 @@ import type {
   OracleConnectionRequest,
   OracleConnectionResponse,
 } from "@/infrastructure/tauri/commands";
+import { useCompanySelectionStore } from "./company-selection-store";
 import { useOracleSessionStore } from "./oracle-session-store";
 
 const oracleInfoStore = vi.hoisted(() => ({
@@ -55,11 +56,19 @@ describe("OracleSessionStore", () => {
       products: [],
       productsLoaded: false,
     });
+    useCompanySelectionStore.setState({ selectedCompany: null });
   });
 
   it("preserves metadata from a manual connection and increments the local revision", async () => {
     vi.mocked(connectOracle).mockResolvedValue(manualConnection);
     useOracleSessionStore.setState({ connectionRevision: 5 });
+    useCompanySelectionStore.setState({
+      selectedCompany: {
+        companyId: "01.368.970/0001-07",
+        legalName: "SIAC SISTEMAS LTDA",
+        tradeName: null,
+      },
+    });
 
     await useOracleSessionStore.getState().connect({
       username: "ADMIN",
@@ -67,6 +76,7 @@ describe("OracleSessionStore", () => {
     } as OracleConnectionRequest);
 
     expect(useOracleSessionStore.getState().connection).toEqual(manualConnection);
+    expect(useCompanySelectionStore.getState().selectedCompany).toBeNull();
     expect(useOracleSessionStore.getState().connectionRevision).toBe(6);
     expect(oracleInfoStore.reset).toHaveBeenCalled();
     expect(oracleInfoStore.loadAll).not.toHaveBeenCalled();
@@ -90,10 +100,18 @@ describe("OracleSessionStore", () => {
       connection: manualConnection,
       connectionRevision: 11,
     });
+    useCompanySelectionStore.setState({
+      selectedCompany: {
+        companyId: "01.368.970/0001-07",
+        legalName: "SIAC SISTEMAS LTDA",
+        tradeName: null,
+      },
+    });
 
     await useOracleSessionStore.getState().disconnect();
 
     expect(useOracleSessionStore.getState().connection).toBeNull();
+    expect(useCompanySelectionStore.getState().selectedCompany).toBeNull();
     expect(useOracleSessionStore.getState().connectionRevision).toBe(12);
   });
 });

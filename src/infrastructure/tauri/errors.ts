@@ -27,6 +27,8 @@ const SAFE_MESSAGES: Record<string, string> = {
   DATABASE_UNAVAILABLE: "A base local não está disponível. Tente novamente.",
   ORACLE_INVALID_CONNECTION: "Informe o usuário, a senha e o endereço Oracle.",
   ORACLE_UNAVAILABLE: "Não foi possível conectar ao Oracle. Confira os dados e tente novamente.",
+  ORACLE_INVALID_COMPANY_ID:
+    "Selecione uma empresa válida antes de consultar o movimento financeiro.",
   ORACLE_NOT_CONNECTED: "Conecte-se ao Oracle antes de consultar produtos.",
   ORACLE_QUERY_FAILED: "A consulta somente leitura ao Oracle falhou. Consulte os logs locais.",
   DBA_NOT_CONNECTED: "Conecte-se ao Oracle antes de consultar usuários.",

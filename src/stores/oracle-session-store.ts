@@ -10,6 +10,7 @@ import type {
   OracleConnectionRequest,
   OracleConnectionResponse,
 } from "@/infrastructure/tauri/commands";
+import { useCompanySelectionStore } from "@/stores/company-selection-store";
 import { useOracleInfoStore } from "@/stores/oracle-info-store";
 
 interface OracleSessionState {
@@ -30,6 +31,7 @@ export const useOracleSessionStore = create<OracleSessionState>((set) => ({
   productsLoaded: false,
   connect: async (request) => {
     const connection = await connectOracle(request);
+    useCompanySelectionStore.getState().clearSelection();
     useOracleInfoStore.getState().reset();
     set((state) => ({
       connection,
@@ -42,6 +44,7 @@ export const useOracleSessionStore = create<OracleSessionState>((set) => ({
   },
   connectSaved: async (id) => {
     const connection = await connectSavedOracleConnection(id);
+    useCompanySelectionStore.getState().clearSelection();
     useOracleInfoStore.getState().reset();
     set((state) => ({
       connection,
@@ -52,6 +55,7 @@ export const useOracleSessionStore = create<OracleSessionState>((set) => ({
   },
   disconnect: async () => {
     await disconnectOracle();
+    useCompanySelectionStore.getState().clearSelection();
     useOracleInfoStore.getState().reset();
     set((state) => ({
       connection: null,

@@ -19,9 +19,16 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import type { AppView } from "@/app/routes";
-import { getCompanies } from "@/infrastructure/tauri/commands";
-import type { CompanySummary } from "@/infrastructure/tauri/commands";
+import {
+  getCompanies,
+  getCompanyFinancialMovements,
+} from "@/infrastructure/tauri/commands";
+import type {
+  CompanyFinancialMovement,
+  CompanySummary,
+} from "@/infrastructure/tauri/commands";
 import { normalizeIpcError } from "@/infrastructure/tauri/errors";
+import { useCompanySelectionStore } from "@/stores/company-selection-store";
 import { useOracleSessionStore } from "@/stores/oracle-session-store";
 
 interface OverviewPageProps {
@@ -60,6 +67,17 @@ function displayActiveStatus(value: string | null) {
 }
 
 function CompanyRow({ company }: { company: CompanySummary }) {
+  const selectedCompany = useCompanySelectionStore(
+    (state) => state.selectedCompany,
+  );
+  const selectCompany = useCompanySelectionStore(
+    (state) => state.selectCompany,
+  );
+  const trimmedCompanyId = company.companyId?.trim() || null;
+  const isSelected =
+    trimmedCompanyId !== null &&
+    selectedCompany?.companyId === trimmedCompanyId;
+
   return (
     <tr className="transition-colors hover:bg-muted/50">
       <td className="technical-label whitespace-nowrap text-xs">
@@ -98,7 +116,219 @@ function CompanyRow({ company }: { company: CompanySummary }) {
       <td className="technical-label text-right text-sm tabular-nums">
         {displayValue(company.stockQuantity)}
       </td>
+      <td>
+        {isSelected ? (
+          <Badge variant="secondary">Selecionada</Badge>
+        ) : (
+          <Button
+            aria-label={`Selecionar empresa ${displayValue(company.legalName ?? company.tradeName ?? company.companyId)}`}
+            disabled={trimmedCompanyId === null}
+            onClick={() => selectCompany(company)}
+            size="sm"
+            variant="outline"
+          >
+            Selecionar
+          </Button>
+        )}
+      </td>
     </tr>
+  );
+}
+
+function FinancialMovementRow({
+  movement,
+}: {
+  movement: CompanyFinancialMovement;
+}) {
+  return (
+    <tr className="transition-colors hover:bg-muted/50">
+      <td className="technical-label whitespace-nowrap text-xs">
+        {displayValue(movement.accountType)}
+      </td>
+      <td className="technical-label whitespace-nowrap text-xs">
+        {displayValue(movement.documentType)}
+      </td>
+      <td className="min-w-44 text-sm">{displayValue(movement.clientName)}</td>
+      <td className="technical-label whitespace-nowrap text-xs tabular-nums">
+        {displayValue(movement.documentId)}
+      </td>
+      <td className="technical-label whitespace-nowrap text-xs tabular-nums">
+        {displayValue(movement.orderId)}
+      </td>
+      <td className="technical-label text-right text-sm tabular-nums">
+        {displayValue(movement.titleValue)}
+      </td>
+      <td className="technical-label whitespace-nowrap text-xs">
+        {displayValue(movement.status)}
+      </td>
+      <td className="technical-label whitespace-nowrap text-xs">
+        {displayValue(movement.registrationDate)}
+      </td>
+      <td className="technical-label whitespace-nowrap text-xs">
+        {displayValue(movement.issueDate)}
+      </td>
+      <td className="technical-label whitespace-nowrap text-xs">
+        {displayValue(movement.dueDate)}
+      </td>
+      <td className="technical-label whitespace-nowrap text-xs">
+        {displayValue(movement.settlementDate)}
+      </td>
+    </tr>
+  );
+}
+
+function FinancialMovementsPanel() {
+  const connection = useOracleSessionStore((state) => state.connection);
+  const connectionRevision = useOracleSessionStore(
+    (state) => state.connectionRevision,
+  );
+  const selectedCompany = useCompanySelectionStore(
+    (state) => state.selectedCompany,
+  );
+  const clearSelection = useCompanySelectionStore(
+    (state) => state.clearSelection,
+  );
+  const selectedCompanyId = selectedCompany?.companyId ?? null;
+
+  const movementsQuery = useQuery({
+    queryKey: [
+      "company-financial-movements",
+      connectionRevision,
+      selectedCompanyId,
+    ],
+    queryFn: () => getCompanyFinancialMovements(selectedCompanyId ?? ""),
+    enabled: connection !== null && selectedCompanyId !== null,
+    retry: false,
+    staleTime: 30_000,
+  });
+
+  const movements = movementsQuery.data ?? [];
+  const selectedLabel =
+    selectedCompany?.legalName ??
+    selectedCompany?.tradeName ??
+    selectedCompanyId ??
+    "—";
+
+  return (
+    <Card className="overflow-hidden">
+      <CardHeader className="flex flex-row flex-wrap items-end justify-between gap-4 border-b border-border/70">
+        <div className="space-y-1">
+          <p className="technical-label text-[9px] tracking-[0.2em] text-muted-foreground uppercase">
+            Base Oracle / Financeiro
+          </p>
+          <CardTitle className="text-xl">
+            Movimento financeiro da empresa selecionada
+          </CardTitle>
+          <CardDescription>
+            {selectedCompany
+              ? `${selectedLabel} · somente leitura — primeiros 200 títulos por vencimento.`
+              : "Somente leitura. Selecione uma empresa na grade acima para consultar os títulos."}
+          </CardDescription>
+        </div>
+        <div className="flex items-center gap-2">
+          {movementsQuery.isSuccess ? (
+            <Badge variant="secondary">
+              {movements.length}{" "}
+              {movements.length === 1 ? "título" : "títulos"}
+            </Badge>
+          ) : null}
+          {selectedCompany ? (
+            <>
+              <Button
+                disabled={movementsQuery.isFetching}
+                onClick={() => void movementsQuery.refetch()}
+                size="sm"
+                variant="outline"
+              >
+                <RefreshCw
+                  aria-hidden="true"
+                  className={movementsQuery.isFetching ? "animate-spin motion-reduce:animate-none" : ""}
+                />
+                Atualizar títulos
+              </Button>
+              <Button
+                onClick={clearSelection}
+                size="sm"
+                variant="ghost"
+              >
+                Limpar seleção
+              </Button>
+            </>
+          ) : null}
+        </div>
+      </CardHeader>
+
+      {!selectedCompany ? (
+        <p className="p-6 text-sm text-muted-foreground sm:p-8" role="status">
+          Nenhuma empresa selecionada. Use “Selecionar” em uma linha da grade
+          de empresas para consultar o movimento financeiro dela.
+        </p>
+      ) : movementsQuery.isPending ? (
+        <p className="p-8 text-sm text-muted-foreground" role="status">
+          Carregando movimento financeiro da empresa selecionada…
+        </p>
+      ) : movementsQuery.isError ? (
+        <div
+          aria-live="assertive"
+          className="flex flex-col items-start gap-3 p-6 sm:flex-row sm:items-center sm:justify-between sm:p-8"
+          role="alert"
+        >
+          <p className="text-sm text-destructive">
+            {normalizeIpcError(movementsQuery.error)}
+          </p>
+          <Button
+            onClick={() => void movementsQuery.refetch()}
+            size="sm"
+            variant="outline"
+          >
+            Tentar novamente
+          </Button>
+        </div>
+      ) : movements.length === 0 ? (
+        <p className="p-8 text-sm text-muted-foreground" role="status">
+          Nenhum título financeiro encontrado para a empresa selecionada.
+        </p>
+      ) : (
+        <DataGrid
+          aria-label="Movimento financeiro da empresa selecionada"
+          className="min-w-[1180px]"
+        >
+          <thead>
+            <tr>
+              {[
+                "Tipo",
+                "Tipo doc.",
+                "Cliente",
+                "Documento",
+                "Pedido",
+                "Valor título",
+                "Status",
+                "Cadastro",
+                "Emissão",
+                "Vencimento",
+                "Baixa",
+              ].map((label) => (
+                <th
+                  className={`technical-label whitespace-nowrap text-[10px] font-semibold tracking-wide text-muted-foreground uppercase ${label === "Valor título" ? "text-right" : ""}`}
+                  key={label}
+                  scope="col"
+                >
+                  {label}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {movements.map((movement, index) => (
+              <FinancialMovementRow
+                key={`${movement.documentId ?? "titulo"}-${movement.dueDate ?? ""}-${index}`}
+                movement={movement}
+              />
+            ))}
+          </tbody>
+        </DataGrid>
+      )}
+    </Card>
   );
 }
 
@@ -276,7 +506,7 @@ export function OverviewPage({ onNavigate }: OverviewPageProps) {
           ) : (
           <DataGrid
             aria-label="Empresas Oracle"
-            className="min-w-[1060px]"
+            className="min-w-[1180px]"
           >
               <thead>
                 <tr>
@@ -334,6 +564,12 @@ export function OverviewPage({ onNavigate }: OverviewPageProps) {
                   >
                     Qtd. estoque
                   </th>
+                  <th
+                    className="technical-label whitespace-nowrap text-[10px] font-semibold tracking-wide text-muted-foreground uppercase"
+                    scope="col"
+                  >
+                    Seleção
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -347,6 +583,8 @@ export function OverviewPage({ onNavigate }: OverviewPageProps) {
           </DataGrid>
         )}
       </Card>
+
+      <FinancialMovementsPanel />
 
       <section aria-labelledby="planned-goals-title" className="space-y-3">
         <div className="flex flex-wrap items-end justify-between gap-2">

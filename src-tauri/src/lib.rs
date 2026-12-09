@@ -18,8 +18,9 @@ use application::diagnostics::{
     ApplicationError, DiagnosticsRepository, DiagnosticsService, RuntimeMetadata,
 };
 use application::oracle::{
-    ActiveProduct, CompanySummary, OracleApplicationError, OracleConnectionInfo, OracleCredentials,
-    OracleDiagnostic, OracleRepositoryError, OracleService, OracleSessionSnapshotError,
+    ActiveProduct, CompanyFinancialMovement, CompanySummary, OracleApplicationError,
+    OracleConnectionInfo, OracleCredentials, OracleDiagnostic, OracleRepositoryError,
+    OracleService, OracleSessionSnapshotError,
 };
 use application::oracle_info::{
     OracleDatafile, OracleInfoApplicationError, OracleInfoService, OracleInstanceInfo,
@@ -187,6 +188,7 @@ impl From<OracleApplicationError> for IpcError {
             OracleApplicationError::InvalidConnectionDetails => {
                 Self::new("ORACLE_INVALID_CONNECTION")
             }
+            OracleApplicationError::InvalidCompanyId => Self::new("ORACLE_INVALID_COMPANY_ID"),
             OracleApplicationError::Unavailable => Self::new("ORACLE_UNAVAILABLE"),
             OracleApplicationError::UnavailableWithDiagnostic(diagnostic) => {
                 Self::with_oracle_error("ORACLE_UNAVAILABLE", diagnostic)
@@ -723,6 +725,18 @@ async fn get_companies(state: State<'_, AppState>) -> Result<Vec<CompanySummary>
     state.oracle.list_companies().await.map_err(IpcError::from)
 }
 
+#[tauri::command]
+async fn get_company_financial_movements(
+    company_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<CompanyFinancialMovement>, IpcError> {
+    state
+        .oracle
+        .list_company_financial_movements(company_id)
+        .await
+        .map_err(IpcError::from)
+}
+
 // ---------------------------------------------------------------------------
 // Módulo Agenda (SQLite local — NewAgenda/decisions.md D1/D2/D4)
 // ---------------------------------------------------------------------------
@@ -1038,6 +1052,7 @@ pub fn run() {
             delete_saved_oracle_connection,
             get_diagnostics,
             get_companies,
+            get_company_financial_movements,
             get_backup_restore_capabilities,
             list_backup_restore_schemas,
             list_backup_restore_tables,

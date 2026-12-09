@@ -3,6 +3,8 @@
 > **Estado em 09/12/2026:** conexão Oracle, conexões salvas DPAPI, prévia de
 > produtos, consultas DBA read-only de instância/tablespaces/arquivos e módulo
 > DBA com consulta, criação e exclusão protegida de usuários foram implementados.
+> A Home permite selecionar uma empresa da sessão e consultar, somente
+> leitura, os primeiros 200 títulos financeiros dela por vencimento.
 > Consultas e DDL são fixos no Rust; criação e exclusão validam identificadores,
 > exigem confirmação e registram auditoria. O **módulo Agenda** (clientes,
 > profissionais e compromissos no SQLite local, com senha única do módulo) foi
@@ -21,9 +23,11 @@ cifradas por DPAPI, conexão Oracle, prévia de produtos e um módulo DBA. O mó
 DBA lê usuários/sessões e informações de instância, tablespaces e arquivos de
 dados. Implementa `CREATE USER` com o template fixo embutido no executável e
 `DROP USER ... CASCADE` como operações de escrita protegidas por controles. A
-Home consulta e exibe um resumo somente leitura das empresas Oracle. Não
-implementa autenticação SOAP, backup/importação ou os fluxos de limpeza de
-movimentações e ajuste financeiro do SiacDBManager legado.
+Home consulta e exibe um resumo somente leitura das empresas Oracle e, para a
+empresa selecionada, a prévia somente leitura dos títulos financeiros. Não
+implementa autenticação SOAP nem os fluxos de escrita de limpeza de
+movimentações e ajuste financeiro do SiacDBManager legado (backup/restauração
+Oracle está descrito na seção própria abaixo).
 
 ## Camadas
 
@@ -49,9 +53,12 @@ React (Presentation)
 - `src/stores/`: estado efêmero da interface via Zustand.
 - O shell desktop limita-se à altura da janela; sidebar, cabeçalho e rodapé
   permanecem estáticos enquanto a área principal rola nativamente.
-- A Home mostra a conexão Oracle e o resumo de empresas; limpeza de movimentos,
-  preservação cadastral e ajuste financeiro são apresentados como objetivos
-  planejados, não como operações disponíveis.
+- A Home mostra a conexão Oracle e o resumo de empresas, com seleção explícita
+  de uma empresa da sessão (`company-selection-store`, somente em memória e
+  limpa a cada conectar/desconectar). Com uma empresa selecionada, o painel
+  financeiro consulta os títulos dela em modo somente leitura; limpeza de
+  movimentos, preservação cadastral e ajuste financeiro (escrita) seguem
+  apresentados como objetivos planejados, não como operações disponíveis.
 - O submenu DBA Oracle mantém a tela atual de usuários e sessões. O submenu
   irmão Informações Oracle organiza instância, parâmetros, tablespaces e arquivos
   de dados em abas. Após conexão direta ou salva, as quatro consultas são
@@ -112,7 +119,12 @@ além de exclusões de usuários e encerramentos de sessões, no diretório de l
    50 linhas; nenhum SQL vem do frontend.
 4. A Home chama `get_companies` somente com sessão Oracle ativa; o adapter executa
    o `SELECT` fixo de `EMPRESAS` e contagens relacionadas, retornando um DTO
-   tipado e sem persistir os resultados.
+   tipado e sem persistir os resultados. A linha selecionada vira o contexto
+   explícito da sessão no frontend; com ela, `get_company_financial_movements`
+   recebe somente o `companyId` (validado no Rust: não vazio, sem espaços ou
+   controles, até 64 caracteres) e executa o `SELECT` fixo sobre
+   `FINANCEIRO`/`CADASTROS` com a empresa e o teto de 200 linhas bindados,
+   ordenado por vencimento — nenhuma escrita e nenhum SQL vindo do WebView.
 5. O submenu `DBA Oracle` chama `get_dba_users`; o backend consulta usuários e
    sessões com SQL fixo e devolve DTOs tipados. O olho expande o array
    `activeSessions` no frontend, sem nova chamada Oracle.
@@ -186,6 +198,11 @@ além de exclusões de usuários e encerramentos de sessões, no diretório de l
   `RAZAO_SOCIAL` e retorna identificador, status, nomes, contagens e soma de
   estoque como strings. A soma de estoque é truncada a quatro casas; não há
   `INSERT`, `UPDATE` ou SQL recebido do frontend.
+- `get_company_financial_movements` usa `SELECT` fixo somente leitura sobre
+  `FINANCEIRO` com `LEFT JOIN` em `CADASTROS`, empresa bindada (`:1`), teto de
+  200 linhas (`:2`) e ordenação por `DT_VENCTO`; datas e valor do título são
+  formatados no SQL e serializados como strings. A seleção da empresa vive só
+  na memória do frontend e é limpa a cada conectar/desconectar Oracle.
 - A grade DBA usa `DEFAULT_TABLESPACE = 'DADOS'`, agrega `DBA_SEGMENTS` por
   `OWNER` e limita usuários/sessões a 1.000 linhas; datas e números são
   serializados como strings.
@@ -194,9 +211,8 @@ além de exclusões de usuários e encerramentos de sessões, no diretório de l
   DDL, a execução não começa, e uma falha de registro entre etapas impede a
   próxima instrução.
 - Não usar o plugin SQL do Tauri, pois ele daria acesso direto ao banco pelo
-  frontend e contornaria a Application Layer.
-- Backup/restauração de dados de negócio fica para uma etapa posterior, quando
-  houver schema funcional aprovado.
+  frontend e contornaria a Application Layer. Backup/restauração Oracle usa
+  jobs próprios (seção abaixo), sem acesso SQL pelo WebView.
 
 ## Erros e logs
 

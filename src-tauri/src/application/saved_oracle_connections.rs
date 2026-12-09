@@ -287,7 +287,8 @@ fn map_protection_error(error: CredentialProtectionError) -> SavedOracleConnecti
 
 fn map_oracle_connection_error(error: OracleApplicationError) -> SavedOracleConnectionsError {
     match error {
-        OracleApplicationError::InvalidConnectionDetails => {
+        OracleApplicationError::InvalidConnectionDetails
+        | OracleApplicationError::InvalidCompanyId => {
             SavedOracleConnectionsError::InvalidConnectionDetails
         }
         OracleApplicationError::Unavailable

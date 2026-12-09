@@ -208,6 +208,31 @@ export function getCompanies(): Promise<CompanySummary[]> {
   return invokeBackend<CompanySummary[]>("get_companies");
 }
 
+export interface CompanyFinancialMovement {
+  companyId: string | null;
+  accountType: string | null;
+  documentType: string | null;
+  registrationId: string | null;
+  clientName: string | null;
+  documentId: string | null;
+  orderId: string | null;
+  titleValue: string | null;
+  status: string | null;
+  registrationDate: string | null;
+  issueDate: string | null;
+  dueDate: string | null;
+  settlementDate: string | null;
+}
+
+export function getCompanyFinancialMovements(
+  companyId: string,
+): Promise<CompanyFinancialMovement[]> {
+  return invokeBackend<CompanyFinancialMovement[]>(
+    "get_company_financial_movements",
+    { companyId },
+  );
+}
+
 export function getDbaUsers(): Promise<DbaUser[]> {
   return invokeBackend<DbaUser[]>("get_dba_users");
 }

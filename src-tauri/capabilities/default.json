@@ -21,6 +21,7 @@
     "allow-delete-saved-oracle-connection",
     "allow-get-diagnostics",
     "allow-get-companies",
+    "allow-get-company-financial-movements",
     "allow-get-backup-restore-capabilities",
     "allow-list-backup-restore-schemas",
     "allow-list-backup-restore-tables",

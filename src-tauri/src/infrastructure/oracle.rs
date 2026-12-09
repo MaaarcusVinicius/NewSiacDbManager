@@ -19,9 +19,9 @@ use crate::application::dba::{
     normalize_username,
 };
 use crate::application::oracle::{
-    ActiveProduct, CompanySummary, OracleConnectionInfo, OracleCredentials, OracleDiagnostic,
-    OracleRepository, OracleRepositoryError, OracleSessionSnapshot, OracleSessionSnapshotError,
-    validate_session_snapshot,
+    ActiveProduct, CompanyFinancialMovement, CompanySummary, OracleConnectionInfo,
+    OracleCredentials, OracleDiagnostic, OracleRepository, OracleRepositoryError,
+    OracleSessionSnapshot, OracleSessionSnapshotError, validate_session_snapshot,
 };
 use crate::application::oracle_info::{
     OracleDatafile, OracleInfoRepository, OracleInfoRepositoryError, OracleInstanceInfo,
@@ -29,6 +29,7 @@ use crate::application::oracle_info::{
 };
 
 const ACTIVE_PRODUCTS_PREVIEW_LIMIT: i32 = 50;
+const COMPANY_FINANCIAL_MOVEMENTS_LIMIT: i32 = 200;
 const DBA_USERS_LIMIT: i32 = 1000;
 const DBA_SESSIONS_LIMIT: i32 = 1000;
 const ORACLE_PORT: u16 = 1521;
@@ -230,6 +231,38 @@ SELECT EMPRESA_ID, RAZAO_SOCIAL, FANTASIA, E.ATIVO,
       (SELECT NVL(TRUNC(SUM(ESTOQUE_ATUAL),4),0) FROM ESTOQUES ET WHERE 1=1 AND ET.EMPRESA_ID = E.EMPRESA_ID AND ET.ESTOQUE_ATUAL >0) QTD_ESTOQUE_EMPRESA
 FROM EMPRESAS E
 ORDER BY RAZAO_SOCIAL
+"#;
+
+// Read-only preview of FINANCEIRO for one company. Column set and ordering
+// follow the legacy CarregarMovimentoFinanceiro (Classe.MovimentoFinanceiro.pas),
+// with the legacy `(+)` outer join written as LEFT JOIN, the company bound
+// as :1 and a hard row cap as :2 so no unbounded scan reaches the WebView.
+const COMPANY_FINANCIAL_MOVEMENTS_SQL: &str = r#"
+SELECT EMPRESA_ID, TIPO_CONTA, TIPO_DOC, CADASTRO_ID, CLIENTE,
+       DOCUMENTO_ID, PEDIDO_ID, VLR_TITULO, STATUS,
+       DT_CADASTRAMENTO, DT_EMISSAO, DT_VENCTO, DT_BAIXA
+  FROM (
+        SELECT TO_CHAR(F.EMPRESA_ID) AS EMPRESA_ID,
+               F.TIPO_CONTA,
+               F.TIPO_DOC,
+               TO_CHAR(F.CADASTRO_ID) AS CADASTRO_ID,
+               NVL(NVL(C.FANTASIA, C.RAZAO_SOCIAL), 'CADASTRO NÃO ENCONTRADO') AS CLIENTE,
+               TO_CHAR(F.DOCUMENTO_ID) AS DOCUMENTO_ID,
+               TO_CHAR(F.PEDIDO_ID) AS PEDIDO_ID,
+               TO_CHAR(F.VLR_TITULO, 'FM9999999999999990D00', 'NLS_NUMERIC_CHARACTERS=''.,''') AS VLR_TITULO,
+               F.STATUS,
+               TO_CHAR(TRUNC(F.DT_CADASTRAMENTO), 'DD/MM/YYYY') AS DT_CADASTRAMENTO,
+               TO_CHAR(TRUNC(F.DT_EMISSAO), 'DD/MM/YYYY') AS DT_EMISSAO,
+               TO_CHAR(TRUNC(F.DT_VENCTO), 'DD/MM/YYYY') AS DT_VENCTO,
+               TO_CHAR(TRUNC(F.DT_BAIXA), 'DD/MM/YYYY') AS DT_BAIXA
+          FROM FINANCEIRO F
+          LEFT JOIN CADASTROS C
+            ON C.CADASTRO_ID = F.CADASTRO_ID
+           AND C.COMPL_CADASTRO_ID = F.COMPL_CADASTRO_ID
+         WHERE F.EMPRESA_ID = :1
+         ORDER BY F.DT_VENCTO
+       )
+ WHERE ROWNUM <= :2
 "#;
 
 const DBA_USERS_SQL: &str = r#"
@@ -536,6 +569,22 @@ type DbaUserRow = (
 );
 
 type CompanySummaryRow = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+type CompanyFinancialMovementRow = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
     Option<String>,
     Option<String>,
     Option<String>,
@@ -1028,6 +1077,84 @@ impl OracleRepository for OracleProductRepository {
                     financial_count,
                     product_count,
                     stock_quantity,
+                })
+            })
+            .collect()
+        })
+        .await
+        .map_err(|_| OracleRepositoryError::QueryFailed)?
+    }
+
+    async fn list_company_financial_movements(
+        &self,
+        company_id: String,
+    ) -> Result<Vec<CompanyFinancialMovement>, OracleRepositoryError> {
+        let pool = self
+            .pool
+            .read()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or(OracleRepositoryError::NotConnected)?;
+
+        tokio::task::spawn_blocking(move || {
+            let connection = pool.get().map_err(|error| {
+                OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(&error))
+            })?;
+            connection
+                .set_call_timeout(Some(Duration::from_secs(30)))
+                .map_err(|error| {
+                    OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                        &error,
+                    ))
+                })?;
+
+            let rows = connection
+                .query_as::<CompanyFinancialMovementRow>(
+                    COMPANY_FINANCIAL_MOVEMENTS_SQL,
+                    &[&company_id, &COMPANY_FINANCIAL_MOVEMENTS_LIMIT],
+                )
+                .map_err(|error| {
+                    OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                        &error,
+                    ))
+                })?;
+
+            rows.map(|row| {
+                let (
+                    company_id,
+                    account_type,
+                    document_type,
+                    registration_id,
+                    client_name,
+                    document_id,
+                    order_id,
+                    title_value,
+                    status,
+                    registration_date,
+                    issue_date,
+                    due_date,
+                    settlement_date,
+                ) = row.map_err(|error| {
+                    OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                        &error,
+                    ))
+                })?;
+
+                Ok(CompanyFinancialMovement {
+                    company_id,
+                    account_type,
+                    document_type,
+                    registration_id,
+                    client_name,
+                    document_id,
+                    order_id,
+                    title_value,
+                    status,
+                    registration_date,
+                    issue_date,
+                    due_date,
+                    settlement_date,
                 })
             })
             .collect()
@@ -1652,13 +1779,14 @@ impl OracleInfoRepository for OracleProductRepository {
 #[cfg(test)]
 mod tests {
     use super::{
-        COMPANIES_SQL, DBA_SESSION_TO_KILL_SQL, DBA_USERS_SQL, ORACLE_DATAFILES_SQL,
-        ORACLE_INSTANCE_INFO_SQL, ORACLE_PARAMETERS_SQL, ORACLE_POOL_GET_MODE,
-        ORACLE_POOL_MAX_CONNECTIONS, ORACLE_TABLESPACE_SUMMARY_SQL, OracleProductRepository,
-        clear_active_session, create_user_statements, disconnect_session_sql, drop_user_sql,
-        ensure_not_current_session, kill_session_sql, make_connection_snapshot,
-        next_oracle_generation, oracle_connect_string, oracle_error_diagnostic,
-        replace_active_session, split_sql_statements, validate_live_session,
+        COMPANIES_SQL, COMPANY_FINANCIAL_MOVEMENTS_SQL, DBA_SESSION_TO_KILL_SQL, DBA_USERS_SQL,
+        ORACLE_DATAFILES_SQL, ORACLE_INSTANCE_INFO_SQL, ORACLE_PARAMETERS_SQL,
+        ORACLE_POOL_GET_MODE, ORACLE_POOL_MAX_CONNECTIONS, ORACLE_TABLESPACE_SUMMARY_SQL,
+        OracleProductRepository, clear_active_session, create_user_statements,
+        disconnect_session_sql, drop_user_sql, ensure_not_current_session, kill_session_sql,
+        make_connection_snapshot, next_oracle_generation, oracle_connect_string,
+        oracle_error_diagnostic, replace_active_session, split_sql_statements,
+        validate_live_session,
     };
     use crate::application::dba::DbaRepositoryError;
     use crate::application::oracle::{
@@ -1822,6 +1950,28 @@ mod tests {
         assert!(!normalized.contains("UPDATE "));
         assert!(!normalized.contains("DELETE "));
         assert!(!normalized.contains("DROP "));
+    }
+
+    #[test]
+    fn company_financial_movements_query_is_read_only_bounded_and_scoped_by_company() {
+        let normalized = COMPANY_FINANCIAL_MOVEMENTS_SQL.to_ascii_uppercase();
+
+        for expected in [
+            "FROM FINANCEIRO F",
+            "LEFT JOIN CADASTROS C",
+            "WHERE F.EMPRESA_ID = :1",
+            "ORDER BY F.DT_VENCTO",
+            "ROWNUM <= :2",
+            "CADASTRO NÃO ENCONTRADO",
+        ] {
+            assert!(normalized.contains(expected), "query is missing {expected}");
+        }
+
+        assert!(!normalized.contains("INSERT "));
+        assert!(!normalized.contains("UPDATE "));
+        assert!(!normalized.contains("DELETE "));
+        assert!(!normalized.contains("DROP "));
+        assert!(!normalized.contains("TRUNCATE "));
     }
 
     #[test]

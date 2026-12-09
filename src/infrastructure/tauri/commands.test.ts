@@ -4,6 +4,7 @@ import {
   createOracleUser,
   connectSavedOracleConnection,
   deleteSavedOracleConnection,
+  getCompanyFinancialMovements,
   getOracleDatafiles,
   getOracleInstanceInfo,
   getOracleParameters,
@@ -272,5 +273,15 @@ describe("backend command error notifications", () => {
 
     expect(useToastStore.getState().toasts).toHaveLength(0);
     expect(useBackendActivityStore.getState().pendingCount).toBe(0);
+  });
+
+  it("requests financial movements by company id only", async () => {
+    vi.mocked(invoke).mockResolvedValue([]);
+
+    await getCompanyFinancialMovements("01.368.970/0001-07");
+
+    expect(invoke).toHaveBeenCalledWith("get_company_financial_movements", {
+      companyId: "01.368.970/0001-07",
+    });
   });
 });

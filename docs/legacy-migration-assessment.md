@@ -157,6 +157,14 @@ As entradas e a rastreabilidade estão em
 `DOCUMENTACAO_OKF/13-MATRIZ-DE-RASTREABILIDADE/MATRIZ-FUNCIONALIDADES.md:16-35`.
 As rotinas destrutivas não devem ser copiadas literalmente.
 
+> **Atualização 2026-12-09:** a 000003 foi concluída como seleção explícita da
+> empresa em memória (sem o estado global legado), e a parte de **consulta** da
+> 000014 foi implementada somente leitura por empresa selecionada
+> (`get_company_financial_movements`, primeiros 200 títulos por vencimento).
+> Seguem faltantes as partes de escrita da 000014 e as demais funcionalidades
+> destrutivas. Registro da entrega em
+> `docs/plans/2026-12-09-company-selection-financial-readonly.md`.
+
 ## 6. Classes e métodos por responsabilidade
 
 | Unit/classe | Métodos representativos | Papel atual | Destino conceitual |

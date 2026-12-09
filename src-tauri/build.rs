@@ -18,6 +18,7 @@ fn main() {
             "delete_saved_oracle_connection",
             "get_diagnostics",
             "get_companies",
+            "get_company_financial_movements",
             "get_backup_restore_capabilities",
             "list_backup_restore_schemas",
             "list_backup_restore_tables",

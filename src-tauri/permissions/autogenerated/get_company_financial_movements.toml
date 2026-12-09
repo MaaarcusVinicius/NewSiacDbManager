@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-company-financial-movements"
+description = "Enables the get_company_financial_movements command without any pre-configured scope."
+commands.allow = ["get_company_financial_movements"]
+
+[[permission]]
+identifier = "deny-get-company-financial-movements"
+description = "Denies the get_company_financial_movements command without any pre-configured scope."
+commands.deny = ["get_company_financial_movements"]

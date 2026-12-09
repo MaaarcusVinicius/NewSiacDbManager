@@ -109,6 +109,43 @@ pub struct CompanySummary {
     pub stock_quantity: Option<String>,
 }
 
+/// Read-only preview row of `FINANCEIRO` for one selected company.
+/// Dates and the title value are serialized as strings (formatted in SQL)
+/// to preserve the same representation shown by the adapter.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanyFinancialMovement {
+    pub company_id: Option<String>,
+    pub account_type: Option<String>,
+    pub document_type: Option<String>,
+    pub registration_id: Option<String>,
+    pub client_name: Option<String>,
+    pub document_id: Option<String>,
+    pub order_id: Option<String>,
+    pub title_value: Option<String>,
+    pub status: Option<String>,
+    pub registration_date: Option<String>,
+    pub issue_date: Option<String>,
+    pub due_date: Option<String>,
+    pub settlement_date: Option<String>,
+}
+
+/// The frontend sends only the selected company identifier; the adapter
+/// binds it to a fixed query. Reject blank/oversized/control-bearing values
+/// at the application boundary before any Oracle call.
+pub fn normalize_company_id(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > 64
+        || trimmed
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum OracleRepositoryError {
     #[error("Oracle is unavailable")]
@@ -127,6 +164,8 @@ pub enum OracleRepositoryError {
 pub enum OracleApplicationError {
     #[error("connection details are incomplete")]
     InvalidConnectionDetails,
+    #[error("company identifier is invalid")]
+    InvalidCompanyId,
     #[error("Oracle is unavailable")]
     Unavailable,
     #[error("Oracle is unavailable")]
@@ -159,6 +198,11 @@ pub trait OracleRepository: Send + Sync {
     fn list_companies(
         &self,
     ) -> impl Future<Output = Result<Vec<CompanySummary>, OracleRepositoryError>> + Send + '_;
+
+    fn list_company_financial_movements(
+        &self,
+        company_id: String,
+    ) -> impl Future<Output = Result<Vec<CompanyFinancialMovement>, OracleRepositoryError>> + Send + '_;
 }
 
 #[derive(Clone)]
@@ -215,6 +259,19 @@ where
             .await
             .map_err(map_repository_error)
     }
+
+    pub async fn list_company_financial_movements(
+        &self,
+        company_id: String,
+    ) -> Result<Vec<CompanyFinancialMovement>, OracleApplicationError> {
+        let company_id =
+            normalize_company_id(&company_id).ok_or(OracleApplicationError::InvalidCompanyId)?;
+
+        self.repository
+            .list_company_financial_movements(company_id)
+            .await
+            .map_err(map_repository_error)
+    }
 }
 
 fn map_repository_error(error: OracleRepositoryError) -> OracleApplicationError {
@@ -235,7 +292,8 @@ fn map_repository_error(error: OracleRepositoryError) -> OracleApplicationError 
 mod tests {
     use super::{
         OracleApplicationError, OracleDiagnostic, OracleRepositoryError, OracleSessionSnapshot,
-        OracleSessionSnapshotError, map_repository_error, validate_session_snapshot,
+        OracleSessionSnapshotError, map_repository_error, normalize_company_id,
+        validate_session_snapshot,
     };
 
     fn snapshot(generation: u64) -> OracleSessionSnapshot {
@@ -298,6 +356,23 @@ mod tests {
         let diagnostic = OracleDiagnostic::new(None, &original_message);
 
         assert_eq!(diagnostic.message, original_message);
+    }
+
+    #[test]
+    fn company_id_is_trimmed_and_rejects_blank_control_or_oversized_values() {
+        assert_eq!(
+            normalize_company_id(" 01.368.970/0001-07 "),
+            Some("01.368.970/0001-07".to_owned())
+        );
+        assert_eq!(normalize_company_id(""), None);
+        assert_eq!(normalize_company_id("   "), None);
+        assert_eq!(normalize_company_id("EMPRESA\n001"), None);
+        assert_eq!(normalize_company_id("EMPRESA 001"), None);
+        assert_eq!(normalize_company_id(&"x".repeat(65)), None);
+        assert_eq!(
+            normalize_company_id(&"x".repeat(64)).map(|value| value.len()),
+            Some(64)
+        );
     }
 
     #[test]
