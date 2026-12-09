@@ -107,7 +107,7 @@ const SAFE_MESSAGES: Record<string, string> = {
   AGENDA_LOCKED:
     "A Agenda está bloqueada. Informe a senha para continuar.",
   AGENDA_INVALID_PASSWORD:
-    "Senha incorreta.",
+    "Senha incorreta. Confira a senha da Agenda digitada e tente novamente — ela é a mesma definida no primeiro acesso e, sem ela, não há recuperação pelo aplicativo.",
   AGENDA_PASSWORD_ALREADY_DEFINED:
     "A senha da Agenda já está definida. Use alterar senha.",
   AGENDA_PASSWORD_NOT_DEFINED:
@@ -115,6 +115,14 @@ const SAFE_MESSAGES: Record<string, string> = {
   AGENDA_AUDIT_FAILED:
     "Não foi possível registrar a auditoria da exclusão. Nada foi excluído.",
 };
+
+export function getIpcErrorCode(error: unknown): string | null {
+  if (typeof error === "object" && error !== null && "code" in error) {
+    const code = (error as IpcError).code;
+    return typeof code === "string" ? code : null;
+  }
+  return null;
+}
 
 export function normalizeIpcError(error: unknown): string {
   if (typeof error === "object" && error !== null && "code" in error) {

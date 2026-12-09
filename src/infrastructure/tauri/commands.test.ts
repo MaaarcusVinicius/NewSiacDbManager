@@ -12,6 +12,7 @@ import {
   listSavedOracleConnections,
   saveOracleConnection,
   startBackupRestoreJob,
+  verifyAgendaPassword,
 } from "./commands";
 import { useToastStore } from "@/stores/toast-store";
 import { useBackendActivityStore } from "@/stores/backend-activity-store";
@@ -259,6 +260,17 @@ describe("backend command error notifications", () => {
         fadeOutDuration: 5_000,
       },
     ]);
+    expect(useBackendActivityStore.getState().pendingCount).toBe(0);
+  });
+
+  it("rejects a wrong Agenda password without a technical toast", async () => {
+    useToastStore.setState({ toasts: [] });
+    const error = { code: "AGENDA_INVALID_PASSWORD" };
+    vi.mocked(invoke).mockRejectedValue(error);
+
+    await expect(verifyAgendaPassword("wrong-password")).rejects.toBe(error);
+
+    expect(useToastStore.getState().toasts).toHaveLength(0);
     expect(useBackendActivityStore.getState().pendingCount).toBe(0);
   });
 });

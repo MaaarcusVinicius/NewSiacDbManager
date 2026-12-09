@@ -1,7 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useBackendActivityStore } from "@/stores/backend-activity-store";
 import { useToastStore } from "@/stores/toast-store";
-import { formatIpcErrorDetails, normalizeIpcError } from "./errors";
+import {
+  formatIpcErrorDetails,
+  getIpcErrorCode,
+  normalizeIpcError,
+} from "./errors";
 
 async function invokeBackend<T>(
   command: string,
@@ -14,14 +18,18 @@ async function invokeBackend<T>(
       ? await invoke<T>(command)
       : await invoke<T>(command, args);
   } catch (error) {
-    useToastStore.getState().showToast({
-      title: "Falha na operação",
-      description: normalizeIpcError(error),
-      details: formatIpcErrorDetails(command, error),
-      variant: "destructive",
-      duration: 10_000,
-      fadeOutDuration: 5_000,
-    });
+    // Senha errada da Agenda é erro de digitação explicado inline por quem
+    // chama (gate/painel de senha); sem toast nem diagnóstico técnico aqui.
+    if (getIpcErrorCode(error) !== "AGENDA_INVALID_PASSWORD") {
+      useToastStore.getState().showToast({
+        title: "Falha na operação",
+        description: normalizeIpcError(error),
+        details: formatIpcErrorDetails(command, error),
+        variant: "destructive",
+        duration: 10_000,
+        fadeOutDuration: 5_000,
+      });
+    }
     throw error;
   } finally {
     finishCommand();

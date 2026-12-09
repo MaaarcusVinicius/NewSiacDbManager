@@ -25,6 +25,19 @@ describe("normalizeIpcError", () => {
     expect(message).not.toContain("secret value");
   });
 
+  it("explains a wrong Agenda password without mentioning the backend", () => {
+    const message = normalizeIpcError({
+      code: "AGENDA_INVALID_PASSWORD",
+      message: "verify_agenda_password backend detail",
+    });
+
+    expect(message).toContain("Senha incorreta.");
+    expect(message).toContain("Confira a senha da Agenda digitada");
+    expect(message).toContain("não há recuperação pelo aplicativo");
+    expect(message.toLowerCase()).not.toContain("backend");
+    expect(message).not.toContain("verify_agenda_password");
+  });
+
   it("maps DBA errors to safe messages", () => {
     expect(normalizeIpcError({ code: "DBA_ACTIVE_SESSIONS" })).toBe(
       "O usuário possui sessões ativas. Encerre-as antes de excluir.",

@@ -125,7 +125,7 @@ export function AgendaPasswordPanel() {
             />
           </div>
           {errorMessage ? (
-            <p aria-live="assertive" className="text-sm text-destructive sm:col-span-2" role="alert">
+            <p aria-live="assertive" className="text-sm font-medium text-destructive sm:col-span-2" role="alert">
               {errorMessage}
             </p>
           ) : null}

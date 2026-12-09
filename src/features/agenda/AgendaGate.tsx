@@ -92,7 +92,7 @@ export function AgendaGate({ children }: PropsWithChildren) {
               />
             </div>
             {errorMessage ? (
-              <p aria-live="assertive" className="text-sm text-destructive" role="alert">
+              <p aria-live="assertive" className="text-sm font-medium text-destructive" role="alert">
                 {errorMessage}
               </p>
             ) : null}
