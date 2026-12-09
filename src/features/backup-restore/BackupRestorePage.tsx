@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import { ArchiveRestore, ChevronDown, ChevronRight, Flag, FolderOpen, FolderInput, Loader2, Play, Settings2, ShieldAlert } from "lucide-react";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { Badge } from "@/components/ui/badge";
@@ -29,6 +36,23 @@ import { deriveLogPathFromDumpPath } from "./log-path-model";
 import { buildTableFilter } from "./table-filter-model";
 
 type Tab = "export" | "import";
+
+const TABLES_PANEL_DEFAULT_HEIGHT = 288;
+const TABLES_PANEL_MIN_HEIGHT = 120;
+
+function tablesPanelMaxHeight() {
+  return Math.max(
+    TABLES_PANEL_DEFAULT_HEIGHT,
+    typeof window === "undefined" ? 640 : Math.floor(window.innerHeight * 0.7),
+  );
+}
+
+function clampTablesPanelHeight(height: number) {
+  return Math.min(
+    tablesPanelMaxHeight(),
+    Math.max(TABLES_PANEL_MIN_HEIGHT, Math.round(height)),
+  );
+}
 
 function capabilityForMode(capabilities: BackupRestoreCapabilities | null, mode: BackupRestoreMode, operation: "export" | "import") {
   const name = mode === "classic" ? (operation === "export" ? "exp.exe" : "imp.exe") : operation === "export" ? "expdp.exe" : "impdp.exe";
@@ -82,6 +106,9 @@ export function BackupRestorePage() {
   const [tablesError, setTablesError] = useState<string | null>(null);
   const [tableSearch, setTableSearch] = useState("");
   const [selectedTables, setSelectedTables] = useState<string[]>([]);
+  const [tablesPanelHeight, setTablesPanelHeight] = useState(
+    TABLES_PANEL_DEFAULT_HEIGHT,
+  );
   const tableAnchorRef = useRef<string | null>(null);
   const [advConstraints, setAdvConstraints] = useState(true);
   const [advGrants, setAdvGrants] = useState(true);
@@ -188,6 +215,55 @@ export function BackupRestorePage() {
   }, [availableTables, tableSearch]);
 
   const selectedTableSet = useMemo(() => new Set(selectedTables), [selectedTables]);
+
+  const allTablesSelected =
+    availableTables.length > 0 &&
+    availableTables.every((table) => selectedTableSet.has(table));
+
+  function handleSelectAllTablesToggle() {
+    if (allTablesSelected) {
+      setSelectedTables([]);
+      tableAnchorRef.current = null;
+    } else {
+      setSelectedTables([...availableTables]);
+    }
+  }
+
+  function handleTablesPanelResizeStart(event: ReactPointerEvent<HTMLDivElement>) {
+    event.preventDefault();
+    const startY = event.clientY;
+    const startHeight = tablesPanelHeight;
+    const handleMove = (moveEvent: PointerEvent) => {
+      setTablesPanelHeight(
+        clampTablesPanelHeight(startHeight + moveEvent.clientY - startY),
+      );
+    };
+    const handleEnd = () => {
+      window.removeEventListener("pointermove", handleMove);
+      window.removeEventListener("pointerup", handleEnd);
+    };
+    window.addEventListener("pointermove", handleMove);
+    window.addEventListener("pointerup", handleEnd);
+  }
+
+  function handleTablesPanelResizeKeyDown(
+    event: ReactKeyboardEvent<HTMLDivElement>,
+  ) {
+    const step = event.shiftKey ? 48 : 16;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      setTablesPanelHeight((height) => clampTablesPanelHeight(height + step));
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      setTablesPanelHeight((height) => clampTablesPanelHeight(height - step));
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      setTablesPanelHeight(TABLES_PANEL_MIN_HEIGHT);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      setTablesPanelHeight(tablesPanelMaxHeight());
+    }
+  }
 
   function handleTableRowClick(tableName: string, event: { shiftKey: boolean }) {
     const anchor = tableAnchorRef.current;
@@ -594,15 +670,25 @@ export function BackupRestorePage() {
                       onChange={(e) => setTableSearch(e.target.value)}
                       placeholder="Buscar tabela..."
                     />
-                    <Button type="button" variant="outline" size="sm" onClick={() => setSelectedTables(filteredTables)}>
-                      Selecionar todas
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={availableTables.length === 0}
+                      onClick={handleSelectAllTablesToggle}
+                    >
+                      {allTablesSelected ? "Desmarcar todas" : "Selecionar todas"}
                     </Button>
                     <Button type="button" variant="outline" size="sm" onClick={() => { setSelectedTables([]); tableAnchorRef.current = null; }}>
                       Limpar seleção
                     </Button>
                   </div>
                   {tablesError ? <p className="text-sm text-destructive">{tablesError}</p> : null}
-                  <div className="max-h-72 overflow-auto rounded-[var(--radius-surface)] border">
+                  <div className="relative">
+                    <div
+                      className="overflow-auto rounded-[var(--radius-surface)] border"
+                      style={{ height: tablesPanelHeight }}
+                    >
                     <DataGrid aria-label="Tabelas do schema para exportação">
                       <thead>
                         <tr>
@@ -641,6 +727,28 @@ export function BackupRestorePage() {
                         ) : null}
                       </tbody>
                     </DataGrid>
+                    </div>
+                    <div
+                      aria-label="Redimensionar altura da lista de tabelas"
+                      aria-orientation="horizontal"
+                      aria-valuemax={tablesPanelMaxHeight()}
+                      aria-valuemin={TABLES_PANEL_MIN_HEIGHT}
+                      aria-valuenow={tablesPanelHeight}
+                      className="absolute inset-x-0 -bottom-2 z-10 flex h-4 cursor-ns-resize touch-none items-center justify-center select-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                      onDoubleClick={() =>
+                        setTablesPanelHeight(TABLES_PANEL_DEFAULT_HEIGHT)
+                      }
+                      onKeyDown={handleTablesPanelResizeKeyDown}
+                      onPointerDown={handleTablesPanelResizeStart}
+                      role="separator"
+                      tabIndex={0}
+                      title="Arraste para ajustar a altura da lista"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="h-1 w-16 rounded-full bg-muted-foreground/50"
+                      />
+                    </div>
                   </div>
                   <p className="text-xs text-muted-foreground">
                     Clique no nome da tabela para marcar/desmarcar · Ctrl+clique alterna a seleção · Shift+clique marca o intervalo a partir da última tabela clicada.

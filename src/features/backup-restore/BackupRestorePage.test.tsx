@@ -340,6 +340,47 @@ describe("BackupRestorePage", () => {
     expect(previewRequest.request.compression).toBe("zip");
   });
 
+  it("select-all toggles to deselect-all and the table list can be resized", async () => {
+    const user = userEvent.setup();
+    connectOracle();
+    commandsMock.listTables.mockResolvedValue([
+      "CLIENTES",
+      "EMPRESAS",
+      "PEDIDOS",
+    ]);
+    render(<BackupRestorePage />);
+    await user.click(
+      screen.getByRole("button", { name: "Utilitários detectados" }),
+    );
+    await screen.findByText("exp.exe");
+
+    await user.click(screen.getByRole("button", { name: /Avançado Export/ }));
+    await screen.findByText("EMPRESAS");
+
+    await user.click(screen.getByRole("button", { name: "Selecionar todas" }));
+    expect(screen.getByText(/3 selecionada\(s\)/)).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Desmarcar todas" }),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Desmarcar todas" }));
+    expect(screen.getByText(/0 selecionada\(s\)/)).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Selecionar todas" }),
+    ).toBeInTheDocument();
+
+    const resizeHandle = screen.getByRole("separator", {
+      name: /Redimensionar altura/,
+    });
+    expect(resizeHandle).toHaveAttribute("aria-valuenow", "288");
+    fireEvent.keyDown(resizeHandle, { key: "ArrowDown" });
+    expect(resizeHandle).toHaveAttribute("aria-valuenow", "304");
+    fireEvent.pointerDown(resizeHandle, { clientY: 100 });
+    fireEvent.pointerMove(window, { clientY: 180 });
+    fireEvent.pointerUp(window);
+    expect(resizeHandle).toHaveAttribute("aria-valuenow", "384");
+  });
+
   it("shows the backend command preview and only starts after confirmation", async () => {
     const user = userEvent.setup();
     connectOracle();
