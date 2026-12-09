@@ -1,4 +1,3 @@
-import { useEffect } from "react";
 import { RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -17,13 +16,12 @@ export function TablespacesTab() {
   const errorMessage = useOracleInfoStore(
     (state) => state.tablespaces.errorMessage,
   );
+  const isLoaded = useOracleInfoStore(
+    (state) => state.tablespaces.isLoaded,
+  );
   const loadTablespaces = useOracleInfoStore(
     (state) => state.loadTablespaces,
   );
-
-  useEffect(() => {
-    void loadTablespaces();
-  }, [loadTablespaces]);
 
   return (
     <section
@@ -54,7 +52,7 @@ export function TablespacesTab() {
             aria-hidden="true"
             className={isLoading ? "animate-spin motion-reduce:animate-none" : undefined}
           />
-          Atualizar
+          {isLoaded ? "Atualizar" : "Carregar"}
         </Button>
       </header>
 
@@ -70,7 +68,13 @@ export function TablespacesTab() {
         </p>
       ) : null}
 
-      {!isLoading && !errorMessage && tablespaces.length === 0 ? (
+      {!isLoaded && !isLoading ? (
+        <p aria-live="polite" className="text-sm text-muted-foreground" role="status">
+          As informações ainda não foram carregadas. Clique em &ldquo;Carregar&rdquo; ou em &ldquo;Carregar todas as opções&rdquo;.
+        </p>
+      ) : null}
+
+      {isLoaded && !isLoading && !errorMessage && tablespaces.length === 0 ? (
         <p aria-live="polite" className="text-sm text-muted-foreground" role="status">
           Nenhum tablespace foi encontrado.
         </p>

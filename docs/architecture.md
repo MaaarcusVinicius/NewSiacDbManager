@@ -1,10 +1,13 @@
 # Arquitetura
 
-> **Estado em 07/12/2026:** conexão Oracle, conexões salvas DPAPI, prévia de
+> **Estado em 09/12/2026:** conexão Oracle, conexões salvas DPAPI, prévia de
 > produtos, consultas DBA read-only de instância/tablespaces/arquivos e módulo
 > DBA com consulta, criação e exclusão protegida de usuários foram implementados.
 > Consultas e DDL são fixos no Rust; criação e exclusão validam identificadores,
-> exigem confirmação e registram auditoria. Outros fluxos de escrita seguem fora
+> exigem confirmação e registram auditoria. O **módulo Agenda** (clientes,
+> profissionais e compromissos no SQLite local, com senha única do módulo) foi
+> implementado a partir da engenharia reversa em `NewAgenda/` — ver a seção
+> "Módulo Agenda (SQLite local)" abaixo. Outros fluxos de escrita seguem fora
 > do escopo.
 
 ## Objetivo e limite da primeira entrega
@@ -215,10 +218,20 @@ registrados.
 - A página `Backup e Restauração` (abas Exportar/Restaurar) usa comandos Tauri nomeados; o React nunca envia SQL e nunca acessa Oracle diretamente.
 - Jobs são gerenciados no app (máx. 2 ativos), com ID, snapshot da conexão (`generation/username/serverIp/service/port`), estado auditável e eventos `backup-restore://job-event`.
 - Ferramentas suportadas: `exp/imp` (clássico, arquivos locais) e `expdp/impdp` (Data Pump, `DIRECTORY` Oracle no servidor, sem transferência automática).
+- Export avançado: lista de tabelas do schema (`DBA_TABLES` com bind, teto de 5000) com seleção por clique/Ctrl/Shift, toggles de Constraints/Grants/Indexes/Triggers, `Statistics` (None/Estimate/Compute) mapeados no builder e compactação local pós-exportação somente no modo clássico (`.ZIP` via crate `zip`), com `progressPercent` nos eventos/snapshot do job durante a compactação.
 - O backend valida o request, resolve o endpoint pela sessão ativa (geração esperada), constrói argumentos tipados sem shell e executa o binário diretamente.
 - A listagem de schemas usa consulta fixa no Rust; a listagem de diretórios usa `DBA_DIRECTORIES` (não afirma permissão de filesystem).
 - Saída/erros exibidos são redigidos; progresso é por etapa (sem porcentagem fictícia). Resultado incerto permanece explícito.
 
+## Módulo Agenda (SQLite local)
+
+Engenharia reversa e decisões em `NewAgenda/decisions.md`; telas sob o item **Agenda** da sidebar (`agenda` → Agendamentos, `agenda-clients` → Clientes, `agenda-professionals` → Profissionais).
+
+- Todos os dados do módulo ficam no **SQLite local** (migration `20261209000000_agenda.sql`: `agenda_clients`, `agenda_professionals`, `agenda_appointments`, `agenda_access`); nenhum banco externo é acessado pelo módulo.
+- Camadas: `domain/agenda.rs` (tipo de compromisso e datetimes livres) → `application/agenda.rs` (service com validações, sobreposição por profissional, senha do módulo) → `infrastructure/agenda.rs` (SQL fixo bindado no pool SQLite) → commands nomeados em `lib.rs` (15 commands: CRUD de clientes/profissionais, compromissos e senha) com permissões espelhadas em `capabilities/default.json` e no manifesto de `build.rs`.
+- Compromissos têm horário livre (início/fim) e tipo `professional`|`personal` na mesma consulta; profissionais não se sobrepõem no mesmo intervalo (checagem no service), pessoais são livres. **Sem edição** de compromisso e **sem relatórios** nesta entrega (decisões D5/D3 registradas).
+- **Senha do módulo (D2.1):** sem login de usuário. Hash argon2 na tabela `agenda_access`; o desbloqueio é uma flag em memória no backend e os commands de dados retornam `AGENDA_LOCKED` enquanto bloqueado. A senha/hash nunca trafega de volta ao React.
+- Exclusões de clientes/profissionais/compromissos exigem confirmação na UI, revalidação no service e auditoria prévia em `agenda-audit.jsonl` (sem valores sensíveis); falha de auditoria bloqueia a exclusão.
 
 ## Decisões
 
@@ -228,6 +241,7 @@ registrados.
 | SQLx acessível somente pelo Rust | Preserva o limite de segurança e a Application Layer. |
 | SQLite no app-local-data | Sobrevive à atualização e não exige permissão de escrita na instalação. |
 | Primeira migration sem tabelas de negócio | Evita inventar schema sem requisitos. |
+| Módulo Agenda no SQLite local com senha única do módulo | Decisão do usuário (D1/D2.1 em `NewAgenda/decisions.md`): sem servidor de banco e sem login de usuário; hash argon2 e gate no backend substituem a autenticação da origem Delphi. |
 | Commands Oracle nomeados, sem SQL do WebView | O frontend só envia dados tipados; operações destrutivas são revalidadas e auditadas no backend. |
 | Driver `oracle` 0.6.3 via ODPI-C + Oracle Net timeouts | Easy Connect usa `connect_timeout`/`transport_connect_timeout`; runtime exige Oracle Client 19c+ no `PATH`. |
 | Selenium com `tauri-driver` para E2E nativo | Usa o WebDriver oficial do Tauri, evita expor APIs de teste no aplicativo e mantém Vitest para testes rápidos de UI. |

@@ -64,6 +64,10 @@ fn oracle_connect_string(server_ip: &str) -> String {
     )
 }
 
+// Pre-existing: `try_update` is stable since 1.95 while the crate declares
+// MSRV 1.94, and current toolchains deprecate the older `fetch_update` name.
+// Lint is allowed at this single site until the MSRV policy is revisited.
+#[allow(clippy::incompatible_msrv)]
 fn next_oracle_generation() -> Result<u64, OracleRepositoryError> {
     ORACLE_SESSION_GENERATION
         .try_update(Ordering::SeqCst, Ordering::SeqCst, |generation| {
@@ -246,6 +250,32 @@ SELECT USERNAME, DT_CRIACAO, ULTIMO_LOGIN, DIAS_SEM_LOGIN, TAMANHO_GB
      ORDER BY C.USERNAME
   )
  WHERE ROWNUM <= :1
+"#;
+
+const BACKUP_RESTORE_SCHEMAS_SQL: &str = r#"
+SELECT C.USERNAME
+  FROM DBA_USERS C
+ WHERE C.DEFAULT_TABLESPACE NOT IN ('SYSTEM', 'SYSAUX')
+   AND C.USER_ID BETWEEN 100 AND 700
+ ORDER BY C.USERNAME
+"#;
+
+const BACKUP_RESTORE_TABLES_SQL: &str = r#"
+SELECT TABLE_NAME FROM (
+  SELECT TABLE_NAME
+    FROM DBA_TABLES
+   WHERE OWNER = :1
+   ORDER BY TABLE_NAME
+)
+ WHERE ROWNUM <= 5000
+"#;
+
+const BACKUP_RESTORE_DIRECTORIES_SQL: &str = r#"
+SELECT DIRECTORY_NAME, DIRECTORY_PATH
+  FROM DBA_DIRECTORIES
+ WHERE DIRECTORY_NAME = 'DATA_PUMP_DIR'
+    OR DIRECTORY_NAME LIKE '%PUMP%'
+ ORDER BY DIRECTORY_NAME
 "#;
 
 const DBA_SESSIONS_SQL: &str = r#"
@@ -582,6 +612,10 @@ impl OracleProductRepository {
         self
     }
 
+    pub fn audit_dir(&self) -> Option<PathBuf> {
+        self.audit_dir.clone()
+    }
+
     fn append_audit(&self, action: &str, target: &str, sids: &[u32], outcome: &str) {
         let Some(audit_dir) = &self.audit_dir else {
             return;
@@ -612,6 +646,145 @@ impl OracleProductRepository {
         if let Err(error) = write {
             tracing::warn!(%error, "Could not append the DBA audit entry");
         }
+    }
+
+    pub async fn list_backup_restore_schemas(&self) -> Result<Vec<String>, OracleRepositoryError> {
+        let pool = self
+            .pool
+            .read()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or(OracleRepositoryError::NotConnected)?;
+
+        tokio::task::spawn_blocking(move || {
+            let connection = pool.get().map_err(|error| {
+                OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(&error))
+            })?;
+            connection
+                .set_call_timeout(Some(ORACLE_OPERATION_TIMEOUT))
+                .map_err(|error| {
+                    OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                        &error,
+                    ))
+                })?;
+
+            let rows = connection
+                .query_as::<(String,)>(BACKUP_RESTORE_SCHEMAS_SQL, &[])
+                .map_err(|error| {
+                    OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                        &error,
+                    ))
+                })?;
+
+            rows.map(|row| {
+                row.map(|(username,)| username).map_err(|error| {
+                    OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                        &error,
+                    ))
+                })
+            })
+            .collect()
+        })
+        .await
+        .map_err(|_| OracleRepositoryError::QueryFailed)?
+    }
+
+    pub async fn list_backup_restore_tables(
+        &self,
+        schema: &str,
+    ) -> Result<Vec<String>, OracleRepositoryError> {
+        let pool = self
+            .pool
+            .read()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or(OracleRepositoryError::NotConnected)?;
+        let schema = schema.to_owned();
+
+        tokio::task::spawn_blocking(move || {
+            let connection = pool.get().map_err(|error| {
+                OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(&error))
+            })?;
+            connection
+                .set_call_timeout(Some(ORACLE_OPERATION_TIMEOUT))
+                .map_err(|error| {
+                    OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                        &error,
+                    ))
+                })?;
+
+            let rows = connection
+                .query_as::<(String,)>(BACKUP_RESTORE_TABLES_SQL, &[&schema])
+                .map_err(|error| {
+                    OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                        &error,
+                    ))
+                })?;
+
+            rows.map(|row| {
+                row.map(|(table_name,)| table_name).map_err(|error| {
+                    OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                        &error,
+                    ))
+                })
+            })
+            .collect()
+        })
+        .await
+        .map_err(|_| OracleRepositoryError::QueryFailed)?
+    }
+
+    pub async fn list_backup_restore_directories(
+        &self,
+    ) -> Result<Vec<crate::application::backup_restore::OracleDirectoryOption>, OracleRepositoryError>
+    {
+        let pool = self
+            .pool
+            .read()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or(OracleRepositoryError::NotConnected)?;
+
+        tokio::task::spawn_blocking(move || {
+            let connection = pool.get().map_err(|error| {
+                OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(&error))
+            })?;
+            connection
+                .set_call_timeout(Some(ORACLE_OPERATION_TIMEOUT))
+                .map_err(|error| {
+                    OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                        &error,
+                    ))
+                })?;
+
+            let rows = connection
+                .query_as::<(String, String)>(BACKUP_RESTORE_DIRECTORIES_SQL, &[])
+                .map_err(|error| {
+                    OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                        &error,
+                    ))
+                })?;
+
+            rows.map(|row| {
+                row.map(|(directory_name, directory_path)| {
+                    crate::application::backup_restore::OracleDirectoryOption {
+                        directory_name,
+                        directory_path,
+                    }
+                })
+                .map_err(|error| {
+                    OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                        &error,
+                    ))
+                })
+            })
+            .collect()
+        })
+        .await
+        .map_err(|_| OracleRepositoryError::QueryFailed)?
     }
 
     fn append_user_creation_audit(

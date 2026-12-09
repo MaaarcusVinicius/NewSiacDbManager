@@ -68,6 +68,8 @@ describe("OracleSessionStore", () => {
 
     expect(useOracleSessionStore.getState().connection).toEqual(manualConnection);
     expect(useOracleSessionStore.getState().connectionRevision).toBe(6);
+    expect(oracleInfoStore.reset).toHaveBeenCalled();
+    expect(oracleInfoStore.loadAll).not.toHaveBeenCalled();
   });
 
   it("preserves metadata from a saved connection and increments the local revision", async () => {
@@ -78,6 +80,8 @@ describe("OracleSessionStore", () => {
 
     expect(useOracleSessionStore.getState().connection).toEqual(savedConnection);
     expect(useOracleSessionStore.getState().connectionRevision).toBe(9);
+    expect(oracleInfoStore.reset).toHaveBeenCalled();
+    expect(oracleInfoStore.loadAll).not.toHaveBeenCalled();
   });
 
   it("clears the connection and increments the local revision after disconnect", async () => {

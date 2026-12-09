@@ -12,3 +12,29 @@ export function listenBackendReady(
     handler(payload);
   });
 }
+export interface BackupRestoreJobEventPayload {
+  jobId: string;
+  sequence: number;
+  timestampUnixMs: number;
+  stage: string;
+  state:
+    | "starting"
+    | "running"
+    | "cancellation_requested"
+    | "success"
+    | "completed_with_warnings"
+    | "failed"
+    | "cancelled_confirmed"
+    | "outcome_unconfirmed";
+  safeOutput?: string | null;
+  diagnostic?: { code?: string | null; message: string } | null;
+  progressPercent?: number | null;
+}
+
+export function listenBackupRestoreJobEvent(
+  handler: (payload: BackupRestoreJobEventPayload) => void,
+): Promise<() => void> {
+  return listen<BackupRestoreJobEventPayload>("backup-restore://job-event", ({ payload }) => {
+    handler(payload);
+  });
+}

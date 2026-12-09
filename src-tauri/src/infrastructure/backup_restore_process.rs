@@ -16,6 +16,9 @@ const ORACLE_EXECUTABLES: [&str; 4] = ["exp.exe", "imp.exe", "expdp.exe", "impdp
 const MAX_INTERACTIVE_PASSWORD_BYTES: usize = 4096;
 const MAX_PROMPT_LINE_BYTES: usize = 1024;
 pub const MAX_OUTPUT_PREVIEW_BYTES: usize = 256 * 1024;
+/// Upper bound for each on-disk redacted transcript stream. Output beyond the
+/// cap is surfaced via `transcript_complete = false`, never as a runtime error.
+pub(crate) const MAX_TRANSCRIPT_BYTES: usize = 10 * 1024 * 1024;
 const OUTPUT_EVENT_CHANNEL_CAPACITY: usize = 16;
 const TRANSCRIPT_CREATE_RETRIES: usize = 16;
 
@@ -55,45 +58,12 @@ impl OracleUtilityKind {
     }
 }
 
-/// Credential-prompt behavior is a backend-only capability gate, not a request value.
-///
-/// The real POC for `exp`, `imp`, `expdp`, `impdp` and their supported client versions
-/// is NOT VERIFIED in this build. Fake-child tests inject `Verified` only into isolated
-/// test fixtures; they never elevate discovered production availability.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum CredentialPromptPocStatus {
-    #[default]
-    NotVerified,
-    Verified,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OracleToolAvailability {
     pub kind: OracleUtilityKind,
     pub name: &'static str,
     pub available: bool,
     pub path: Option<PathBuf>,
-    credential_prompt_poc_status: CredentialPromptPocStatus,
-}
-
-impl OracleToolAvailability {
-    /// Read-only status for capability/UI presentation; it is not deserializable from React.
-    pub fn credential_prompt_poc_status(&self) -> CredentialPromptPocStatus {
-        self.credential_prompt_poc_status
-    }
-
-    /// Elevate only after a separately authorized real credential-prompt POC succeeds for
-    /// this exact discovered utility and client version. Never call this based on fake-child
-    /// tests. Discovery is in-memory and resets to `NotVerified`; this build has no call sites.
-    #[allow(dead_code)]
-    pub(crate) fn mark_prompt_poc_verified_after_authorized_real_poc(&mut self) -> bool {
-        if !self.available || self.path.is_none() {
-            return false;
-        }
-
-        self.credential_prompt_poc_status = CredentialPromptPocStatus::Verified;
-        true
-    }
 }
 
 pub fn discover_oracle_tools() -> [OracleToolAvailability; 4] {
@@ -120,7 +90,6 @@ fn discover_oracle_tools_from_paths(
             name,
             available: executable_path.is_some(),
             path: executable_path,
-            credential_prompt_poc_status: CredentialPromptPocStatus::NotVerified,
         }
     })
 }
@@ -164,6 +133,9 @@ pub struct BackupRestoreProcessConfig {
 pub struct BackupRestoreProcessRequest {
     command: BackupRestoreCommand,
     password: BackupRestoreProcessPassword,
+    /// Connection username (not secret). Data Pump utilities ask `Username:` before
+    /// `Password:` (UDE/UDI-00002 flow), so the runner must answer that prompt too.
+    username: String,
     config: BackupRestoreProcessConfig,
     tool_availability: OracleToolAvailability,
     /// Backend-owned local directory (Task6 supplies `app_log_dir`); never accept this from React.
@@ -174,6 +146,7 @@ impl BackupRestoreProcessRequest {
     pub fn new(
         command: BackupRestoreCommand,
         password: BackupRestoreProcessPassword,
+        username: String,
         config: BackupRestoreProcessConfig,
         tool_availability: &OracleToolAvailability,
         transcript_directory: &Path,
@@ -181,6 +154,7 @@ impl BackupRestoreProcessRequest {
         Self {
             command,
             password,
+            username,
             config,
             tool_availability: tool_availability.clone(),
             transcript_directory: transcript_directory.to_path_buf(),
@@ -358,6 +332,8 @@ pub enum BackupRestoreProcessError {
     UtilityPathNotAbsolute,
     #[error("backup/restore password is invalid for an interactive prompt")]
     InvalidPassword,
+    #[error("backup/restore username is invalid for an interactive prompt")]
+    InvalidUsername,
     #[error("backup/restore command invocation contains the supplied password")]
     PasswordIncludedInArguments,
     #[error("backup/restore process timeouts must be greater than zero")]
@@ -366,8 +342,6 @@ pub enum BackupRestoreProcessError {
     InvalidTranscriptDirectory,
     #[error("could not create redacted process transcript")]
     CreateTranscript(#[source] io::Error),
-    #[error("credential-prompt POC has not been verified for this Oracle utility")]
-    PromptNotVerified,
     #[error("the command executable does not match an available Oracle utility")]
     ToolAvailabilityMismatch,
     #[error("backup/restore process was cancelled before it started")]
@@ -394,11 +368,6 @@ impl BackupRestoreProcessRunner {
         start_control: Arc<BackupRestoreProcessControl>,
         event_handler: BackupRestoreProcessEventHandler,
     ) -> Result<BackupRestoreProcessResult, BackupRestoreProcessError> {
-        if request.tool_availability.credential_prompt_poc_status
-            != CredentialPromptPocStatus::Verified
-        {
-            return Err(BackupRestoreProcessError::PromptNotVerified);
-        }
         validate_process_request(&request)?;
         if start_control.is_cancel_requested() {
             return Err(BackupRestoreProcessError::CancelledBeforeStart);
@@ -436,6 +405,16 @@ fn validate_process_request(
             .any(|character| matches!(character, '\0' | '\r' | '\n'))
     {
         return Err(BackupRestoreProcessError::InvalidPassword);
+    }
+
+    if request.username.is_empty()
+        || request.username.len() > 128
+        || request
+            .username
+            .chars()
+            .any(|character| matches!(character, '\0' | '\r' | '\n'))
+    {
+        return Err(BackupRestoreProcessError::InvalidUsername);
     }
 
     if !request.command.executable.is_absolute() {
@@ -529,6 +508,7 @@ mod windows_runner {
     const NO_NEWLINE_PROMPT_QUIET_PERIOD: Duration = Duration::from_millis(200);
 
     enum ReaderMessage {
+        UsernamePromptDetected,
         PasswordPromptDetected,
         PasswordPromptCandidate {
             token: u64,
@@ -817,6 +797,9 @@ mod windows_runner {
         }
     }
 
+    /// Minimum matching secret-prefix length worth masking; see `redact`.
+    const MIN_REDACTED_PREFIX_LEN: usize = 4;
+
     struct StreamingRedactor {
         secret: Arc<Zeroizing<String>>,
         pending: Zeroizing<Vec<u8>>,
@@ -861,14 +844,24 @@ mod windows_runner {
                         && matched_prefix_len < secret.len()
                         && !flush
                     {
+                        // Tail may still grow into a full secret (or a long
+                        // prefix) with the next read; hold it as pending.
                         self.pending.extend_from_slice(remaining);
                         break;
                     }
 
-                    // Mask the longest matching secret prefix at this position, then
-                    // continue with any non-secret bytes following that prefix.
-                    safe.extend_from_slice(b"[REDACTED]");
-                    index += matched_prefix_len;
+                    // Mask only meaningful secret prefixes. A real echo of
+                    // the password shares a long prefix (or the whole secret,
+                    // handled above), while a 1-3 char coincidence is almost
+                    // always unrelated output (e.g. the "M" in EMPRESAS when
+                    // the password starts with "M") and must not be mangled.
+                    if matched_prefix_len >= MIN_REDACTED_PREFIX_LEN {
+                        safe.extend_from_slice(b"[REDACTED]");
+                        index += matched_prefix_len;
+                    } else {
+                        safe.push(combined[index]);
+                        index += 1;
+                    }
                 } else {
                     safe.push(combined[index]);
                     index += 1;
@@ -882,8 +875,12 @@ mod windows_runner {
     enum CredentialPromptState {
         SearchingBanner,
         AwaitingPromptLine,
+        AwaitingUsernameLine,
         Candidate(u64),
         CandidateAfterCarriageReturn(u64),
+        // Password was already confirmed/sent; only watching for an
+        // authentication-failure `Username:` re-prompt.
+        PostPassword,
         Closed,
     }
 
@@ -893,31 +890,92 @@ mod windows_runner {
         Candidate(u64),
         CandidateInvalidated(u64),
         Confirmed,
+        UsernameDetected,
     }
 
     struct CredentialPromptDetector {
         expected_banner: &'static [u8],
+        is_data_pump: bool,
+        // Shared across the stdout/stderr readers: real utilities print the
+        // banner (and `Username:`) to stderr and `Password: ` to stdout, so
+        // neither stream alone contains the full prompt sequence.
+        banner_seen: Arc<AtomicBool>,
+        password_prompt_early: Arc<AtomicBool>,
+        username_prompt_early: Arc<AtomicBool>,
+        username_answered: Arc<AtomicBool>,
+        password_confirmed: Arc<AtomicBool>,
         state: CredentialPromptState,
         line: Zeroizing<Vec<u8>>,
         line_overflow: bool,
     }
 
     impl CredentialPromptDetector {
-        fn new(expected_banner: &'static [u8]) -> Self {
+        fn new(
+            expected_banner: &'static [u8],
+            is_data_pump: bool,
+            banner_seen: Arc<AtomicBool>,
+            password_prompt_early: Arc<AtomicBool>,
+            username_prompt_early: Arc<AtomicBool>,
+            username_answered: Arc<AtomicBool>,
+            password_confirmed: Arc<AtomicBool>,
+        ) -> Self {
             Self {
                 expected_banner,
+                is_data_pump,
+                banner_seen,
+                password_prompt_early,
+                username_prompt_early,
+                username_answered,
+                password_confirmed,
                 state: CredentialPromptState::SearchingBanner,
                 line: Zeroizing::new(Vec::new()),
                 line_overflow: false,
             }
         }
 
+        fn awaiting_after_banner(&self) -> CredentialPromptState {
+            if self.is_data_pump {
+                CredentialPromptState::AwaitingUsernameLine
+            } else {
+                CredentialPromptState::AwaitingPromptLine
+            }
+        }
+
         fn feed(&mut self, bytes: &[u8]) -> PromptObservation {
+            if self.state == CredentialPromptState::SearchingBanner
+                && self.banner_seen.load(Ordering::Acquire)
+            {
+                // The stdout detector may first see output after the stderr
+                // detector already answered `Username:`; then the next
+                // expected prompt here is the password, not the username.
+                self.state = if self.is_data_pump && self.username_answered.load(Ordering::Acquire)
+                {
+                    CredentialPromptState::AwaitingPromptLine
+                } else {
+                    self.awaiting_after_banner()
+                };
+            }
+            if self.state == CredentialPromptState::AwaitingUsernameLine
+                && self.username_answered.load(Ordering::Acquire)
+            {
+                self.state = CredentialPromptState::AwaitingPromptLine;
+            }
+            if self.password_confirmed.load(Ordering::Acquire)
+                && matches!(
+                    self.state,
+                    CredentialPromptState::AwaitingPromptLine
+                        | CredentialPromptState::AwaitingUsernameLine
+                        | CredentialPromptState::SearchingBanner
+                )
+            {
+                self.state = CredentialPromptState::PostPassword;
+            }
+
             for byte in bytes {
                 match self.state {
                     CredentialPromptState::Candidate(token) => {
                         if *byte == b'\n' {
-                            self.state = CredentialPromptState::Closed;
+                            self.state = CredentialPromptState::PostPassword;
                             self.line.zeroize();
                             self.line.clear();
                             return PromptObservation::Confirmed;
@@ -925,7 +983,7 @@ mod windows_runner {
                         if *byte == b'\r' {
                             self.state = CredentialPromptState::CandidateAfterCarriageReturn(token);
                         } else {
-                            self.state = CredentialPromptState::Closed;
+                            self.state = CredentialPromptState::PostPassword;
                             self.line.zeroize();
                             self.line.clear();
                             return PromptObservation::CandidateInvalidated(token);
@@ -933,7 +991,7 @@ mod windows_runner {
                         continue;
                     }
                     CredentialPromptState::CandidateAfterCarriageReturn(token) => {
-                        self.state = CredentialPromptState::Closed;
+                        self.state = CredentialPromptState::PostPassword;
                         self.line.zeroize();
                         self.line.clear();
                         return if *byte == b'\n' {
@@ -944,30 +1002,87 @@ mod windows_runner {
                     }
                     CredentialPromptState::Closed => return PromptObservation::None,
                     CredentialPromptState::SearchingBanner
-                    | CredentialPromptState::AwaitingPromptLine => {}
+                    | CredentialPromptState::AwaitingPromptLine
+                    | CredentialPromptState::AwaitingUsernameLine
+                    | CredentialPromptState::PostPassword => {}
                 }
 
                 if *byte == b'\n' {
                     if self.line.last() == Some(&b'\r') {
                         self.line.pop();
                     }
-                    let recognized = self.process_line();
+                    let observation = self.process_line();
                     self.line.zeroize();
                     self.line.clear();
                     self.line_overflow = false;
-                    if recognized {
-                        return PromptObservation::Confirmed;
+                    if !matches!(observation, PromptObservation::None) {
+                        return observation;
                     }
                 } else if !self.line_overflow {
                     if self.line.len() == super::MAX_PROMPT_LINE_BYTES {
                         self.line_overflow = true;
-                        if self.state == CredentialPromptState::AwaitingPromptLine {
+                        if matches!(
+                            self.state,
+                            CredentialPromptState::AwaitingPromptLine
+                                | CredentialPromptState::AwaitingUsernameLine
+                        ) {
                             self.state = CredentialPromptState::Closed;
                         }
                     } else {
                         self.line.push(*byte);
                     }
                 }
+            }
+
+            if self.state == CredentialPromptState::AwaitingUsernameLine
+                && self.username_prompt_early.swap(false, Ordering::AcqRel)
+            {
+                self.state = CredentialPromptState::AwaitingPromptLine;
+                self.line.zeroize();
+                self.line.clear();
+                return PromptObservation::UsernameDetected;
+            }
+
+            if self.state == CredentialPromptState::AwaitingPromptLine
+                && self.password_prompt_early.swap(false, Ordering::AcqRel)
+            {
+                self.state = CredentialPromptState::PostPassword;
+                self.line.zeroize();
+                self.line.clear();
+                return PromptObservation::Confirmed;
+            }
+
+            if self.state == CredentialPromptState::SearchingBanner {
+                if matches_exact_password_prompt(&self.line) {
+                    self.password_prompt_early.store(true, Ordering::Release);
+                    self.line.zeroize();
+                    self.line.clear();
+                } else if self.is_data_pump && matches_exact_username_prompt(&self.line) {
+                    self.username_prompt_early.store(true, Ordering::Release);
+                    self.line.zeroize();
+                    self.line.clear();
+                }
+                return PromptObservation::None;
+            }
+
+            if self.state == CredentialPromptState::PostPassword
+                && matches_exact_username_prompt(&self.line)
+            {
+                self.line.zeroize();
+                self.line.clear();
+                return PromptObservation::UsernameDetected;
+            }
+
+            if self.state == CredentialPromptState::AwaitingUsernameLine
+                && matches_exact_username_prompt(&self.line)
+            {
+                // Real Data Pump prompts `Username: ` with no newline before
+                // `Password: `. The username is not secret, so transition
+                // immediately instead of using the password candidate machinery.
+                self.state = CredentialPromptState::AwaitingPromptLine;
+                self.line.zeroize();
+                self.line.clear();
+                return PromptObservation::UsernameDetected;
             }
 
             if self.state == CredentialPromptState::AwaitingPromptLine
@@ -982,31 +1097,56 @@ mod windows_runner {
             PromptObservation::None
         }
 
-        fn process_line(&mut self) -> bool {
+        fn process_line(&mut self) -> PromptObservation {
             if self.line_overflow || self.state == CredentialPromptState::Closed {
-                return false;
+                return PromptObservation::None;
             }
 
             match self.state {
                 CredentialPromptState::SearchingBanner => {
                     if line_starts_with_release_banner(&self.line, self.expected_banner) {
-                        self.state = CredentialPromptState::AwaitingPromptLine;
+                        self.banner_seen.store(true, Ordering::Release);
+                        self.state = self.awaiting_after_banner();
+                    } else if matches_exact_password_prompt(&self.line) {
+                        self.password_prompt_early.store(true, Ordering::Release);
+                    } else if self.is_data_pump && matches_exact_username_prompt(&self.line) {
+                        self.username_prompt_early.store(true, Ordering::Release);
                     }
                 }
                 CredentialPromptState::AwaitingPromptLine => {
                     if matches_exact_password_prompt(&self.line) {
-                        self.state = CredentialPromptState::Closed;
-                        return true;
+                        self.state = CredentialPromptState::PostPassword;
+                        return PromptObservation::Confirmed;
                     }
-                    // A banner opens exactly one line of authentication context.
-                    self.state = CredentialPromptState::Closed;
+                    if !is_banner_follow_line(&self.line) {
+                        // Only the known banner-follow lines (`Version`,
+                        // `Copyright`, blank) may precede the prompt; any
+                        // other line closes the authentication context.
+                        self.state = CredentialPromptState::Closed;
+                    }
+                }
+                CredentialPromptState::AwaitingUsernameLine => {
+                    if matches_exact_username_prompt(&self.line) {
+                        self.state = CredentialPromptState::AwaitingPromptLine;
+                        return PromptObservation::UsernameDetected;
+                    }
+                    if !is_banner_follow_line(&self.line)
+                        && !is_datapump_pre_username_line(&self.line)
+                    {
+                        self.state = CredentialPromptState::Closed;
+                    }
+                }
+                CredentialPromptState::PostPassword => {
+                    if matches_exact_username_prompt(&self.line) {
+                        return PromptObservation::UsernameDetected;
+                    }
                 }
                 CredentialPromptState::Candidate(_)
                 | CredentialPromptState::CandidateAfterCarriageReturn(_) => {}
                 CredentialPromptState::Closed => {}
             }
 
-            false
+            PromptObservation::None
         }
     }
 
@@ -1016,8 +1156,26 @@ mod windows_runner {
     }
 
     fn matches_exact_password_prompt(line: &[u8]) -> bool {
-        // Explicitly supported prompt line variants only; do not match substrings.
-        line == b"Password:" || line == b"Enter password:"
+        // Explicitly supported prompt variants only; do not match substrings.
+        // Real utilities emit `Password: ` (trailing space, no newline) on a pipe.
+        matches!(
+            line,
+            b"Password:" | b"Password: " | b"Enter password:" | b"Enter password: "
+        )
+    }
+
+    fn matches_exact_username_prompt(line: &[u8]) -> bool {
+        matches!(line, b"Username:" | b"Username: ")
+    }
+
+    fn is_banner_follow_line(line: &[u8]) -> bool {
+        line.is_empty() || line.starts_with(b"Version ") || line.starts_with(b"Copyright ")
+    }
+
+    fn is_datapump_pre_username_line(line: &[u8]) -> bool {
+        // Data Pump 19c answers the empty-password attempt first, then asks
+        // `Username: `: `UDE-00002:` (expdp) / `UDI-00002:` (impdp).
+        line.starts_with(b"UDE-00002:") || line.starts_with(b"UDI-00002:")
     }
 
     pub(super) fn run(
@@ -1092,6 +1250,14 @@ mod windows_runner {
         let secret = Arc::new(request.password.0);
         let mut password_writer = None;
         let prompt_seen = Arc::new(AtomicBool::new(false));
+        let username_prompt_seen = Arc::new(AtomicBool::new(false));
+        let banner_seen = Arc::new(AtomicBool::new(false));
+        let password_prompt_early = Arc::new(AtomicBool::new(false));
+        let username_prompt_early = Arc::new(AtomicBool::new(false));
+        let is_data_pump = matches!(
+            request.tool_availability.kind,
+            super::OracleUtilityKind::Expdp | super::OracleUtilityKind::Impdp
+        );
         let (control_sender, control_receiver) = mpsc::channel();
         let (event_sender, event_receiver) =
             mpsc::sync_channel(super::OUTPUT_EVENT_CHANNEL_CAPACITY);
@@ -1107,8 +1273,13 @@ mod windows_runner {
             stdout,
             BackupRestoreProcessStream::Stdout,
             expected_banner,
+            is_data_pump,
             Arc::clone(&secret),
             Arc::clone(&prompt_seen),
+            Arc::clone(&username_prompt_seen),
+            Arc::clone(&banner_seen),
+            Arc::clone(&password_prompt_early),
+            Arc::clone(&username_prompt_early),
             stdout_transcript,
             control_sender.clone(),
             event_sender.clone(),
@@ -1118,8 +1289,13 @@ mod windows_runner {
             stderr,
             BackupRestoreProcessStream::Stderr,
             expected_banner,
+            is_data_pump,
             Arc::clone(&secret),
             Arc::clone(&prompt_seen),
+            Arc::clone(&username_prompt_seen),
+            Arc::clone(&banner_seen),
+            Arc::clone(&password_prompt_early),
+            Arc::clone(&username_prompt_early),
             stderr_transcript,
             control_sender.clone(),
             event_sender.clone(),
@@ -1135,6 +1311,8 @@ mod windows_runner {
 
         let started_at = Instant::now();
         let mut password_sent = false;
+        let mut username_sent = false;
+        let mut username_write_pending = false;
         let mut pending_prompt: Option<PendingPromptCandidate> = None;
         let mut stop_reason = None;
         let mut runtime_error = None;
@@ -1229,6 +1407,44 @@ mod windows_runner {
                 }
             }
 
+            if username_write_pending && stop_reason.is_none() {
+                username_write_pending = false;
+                if start_control.is_cancel_requested() {
+                    stop_reason = Some(BackupRestoreProcessStopReason::CallerRequestedLocalStop);
+                } else if password_sent || prompt_seen.load(Ordering::Acquire) {
+                    // A fresh `Username:` prompt after the password was sent is
+                    // the utilities' authentication-failure loop (real exp/imp
+                    // behave this way): fail fast instead of hanging until the
+                    // execution timeout; the ORA diagnostic stays in transcripts.
+                    stop_reason = Some(BackupRestoreProcessStopReason::RunnerFailure);
+                } else if username_sent {
+                    // Duplicate pre-password prompt; already answered.
+                } else if started_at.elapsed() >= request.config.execution_timeout {
+                    stop_reason = Some(BackupRestoreProcessStopReason::ExecutionTimeout);
+                } else if started_at.elapsed() >= request.config.password_prompt_timeout {
+                    stop_reason = Some(BackupRestoreProcessStopReason::PasswordPromptTimeout);
+                } else if let Some(stdin_handle) = stdin.as_mut() {
+                    // Short non-secret line while the utility is blocked reading
+                    // the `Username:` prompt; the password path stays threaded.
+                    match write_username(stdin_handle, &request.username) {
+                        Ok(()) => username_sent = true,
+                        Err(error) => {
+                            runtime_error =
+                                Some(BackupRestoreProcessRuntimeError::PasswordPipeWriteFailed(
+                                    error.kind(),
+                                ));
+                            stop_reason = Some(BackupRestoreProcessStopReason::RunnerFailure);
+                        }
+                    }
+                } else {
+                    runtime_error =
+                        Some(BackupRestoreProcessRuntimeError::PasswordPipeWriteFailed(
+                            io::ErrorKind::BrokenPipe,
+                        ));
+                    stop_reason = Some(BackupRestoreProcessStopReason::RunnerFailure);
+                }
+            }
+
             if stop_reason.is_some() {
                 break;
             }
@@ -1246,28 +1462,100 @@ mod windows_runner {
                 break;
             }
 
-            if let Some(candidate) = pending_prompt {
-                if stop_reason.is_none()
-                    && !password_sent
-                    && candidate.observed_at.elapsed() >= NO_NEWLINE_PROMPT_QUIET_PERIOD
-                {
-                    // Drain already-queued control messages so an invalidation that raced
-                    // with the quiet period is not missed before we send the password.
-                    let mut invalidated_token = None;
-                    let mut saw_confirmed_newline = false;
-                    loop {
-                        match control_receiver.try_recv() {
-                            Ok(ReaderMessage::PasswordPromptCandidateInvalidated {
-                                token, ..
-                            }) if token == candidate.token => {
-                                invalidated_token = Some(token);
+            if let Some(candidate) = pending_prompt
+                && stop_reason.is_none()
+                && !password_sent
+                && candidate.observed_at.elapsed() >= NO_NEWLINE_PROMPT_QUIET_PERIOD
+            {
+                // Drain already-queued control messages so an invalidation that raced
+                // with the quiet period is not missed before we send the password.
+                let mut invalidated_token = None;
+                let mut saw_confirmed_newline = false;
+                loop {
+                    match control_receiver.try_recv() {
+                        Ok(ReaderMessage::PasswordPromptCandidateInvalidated { token, .. })
+                            if token == candidate.token =>
+                        {
+                            invalidated_token = Some(token);
+                            break;
+                        }
+                        Ok(ReaderMessage::PasswordPromptDetected) => {
+                            saw_confirmed_newline = true;
+                            break;
+                        }
+                        Ok(ReaderMessage::ReadFailed(stream, kind)) => {
+                            runtime_error =
+                                Some(BackupRestoreProcessRuntimeError::OutputReadFailed {
+                                    stream,
+                                    kind,
+                                });
+                            stop_reason = Some(BackupRestoreProcessStopReason::RunnerFailure);
+                            break;
+                        }
+                        Ok(ReaderMessage::TranscriptWriteFailed { stream, kind }) => {
+                            runtime_error =
+                                Some(BackupRestoreProcessRuntimeError::TranscriptWriteFailed {
+                                    stream,
+                                    kind,
+                                });
+                            stop_reason = Some(BackupRestoreProcessStopReason::RunnerFailure);
+                            break;
+                        }
+                        Ok(ReaderMessage::Finished(finished)) => {
+                            record_finished_stream(finished, &mut output);
+                            finished_streams += 1;
+                        }
+                        Ok(ReaderMessage::UsernamePromptDetected) => {
+                            username_write_pending = true;
+                        }
+                        Ok(ReaderMessage::PasswordPromptCandidate { .. })
+                        | Ok(ReaderMessage::PasswordPromptCandidateInvalidated { .. }) => {}
+                        Err(mpsc::TryRecvError::Empty) | Err(mpsc::TryRecvError::Disconnected) => {
+                            break;
+                        }
+                    }
+                }
+
+                if invalidated_token.is_some() {
+                    pending_prompt = None;
+                } else if saw_confirmed_newline {
+                    prompt_seen.store(true, Ordering::Release);
+                    pending_prompt = None;
+                    emit_event(
+                        &event_sender,
+                        &events_lost,
+                        BackupRestoreProcessEventKind::PasswordPromptDetected,
+                    );
+                    maybe_queue_password(
+                        &mut stdin,
+                        &mut password_writer,
+                        password_sent,
+                        &mut runtime_error,
+                        &mut stop_reason,
+                        &start_control,
+                        started_at,
+                        &request.config,
+                        &secret,
+                    );
+                } else if stop_reason.is_none() {
+                    // No invalidation/newline/diagnostic arrived during the quiet period.
+                    // Mark as seen so readers ignore any late duplicate candidate, then do
+                    // one final drain for a race that landed just before this point.
+                    prompt_seen.store(true, Ordering::Release);
+                    let mut raced_invalidation = false;
+                    while let Ok(message) = control_receiver.try_recv() {
+                        match message {
+                            ReaderMessage::PasswordPromptCandidateInvalidated { token, .. }
+                                if token == candidate.token =>
+                            {
+                                raced_invalidation = true;
                                 break;
                             }
-                            Ok(ReaderMessage::PasswordPromptDetected) => {
-                                saw_confirmed_newline = true;
+                            ReaderMessage::PasswordPromptDetected => {
+                                raced_invalidation = false;
                                 break;
                             }
-                            Ok(ReaderMessage::ReadFailed(stream, kind)) => {
+                            ReaderMessage::ReadFailed(stream, kind) => {
                                 runtime_error =
                                     Some(BackupRestoreProcessRuntimeError::OutputReadFailed {
                                         stream,
@@ -1276,7 +1564,7 @@ mod windows_runner {
                                 stop_reason = Some(BackupRestoreProcessStopReason::RunnerFailure);
                                 break;
                             }
-                            Ok(ReaderMessage::TranscriptWriteFailed { stream, kind }) => {
+                            ReaderMessage::TranscriptWriteFailed { stream, kind } => {
                                 runtime_error =
                                     Some(BackupRestoreProcessRuntimeError::TranscriptWriteFailed {
                                         stream,
@@ -1285,21 +1573,20 @@ mod windows_runner {
                                 stop_reason = Some(BackupRestoreProcessStopReason::RunnerFailure);
                                 break;
                             }
-                            Ok(ReaderMessage::Finished(finished)) => {
+                            ReaderMessage::Finished(finished) => {
                                 record_finished_stream(finished, &mut output);
                                 finished_streams += 1;
                             }
-                            Ok(ReaderMessage::PasswordPromptCandidate { .. })
-                            | Ok(ReaderMessage::PasswordPromptCandidateInvalidated { .. }) => {}
-                            Err(mpsc::TryRecvError::Empty)
-                            | Err(mpsc::TryRecvError::Disconnected) => break,
+                            ReaderMessage::UsernamePromptDetected => {
+                                username_write_pending = true;
+                            }
+                            ReaderMessage::PasswordPromptCandidate { .. }
+                            | ReaderMessage::PasswordPromptCandidateInvalidated { .. } => {}
                         }
                     }
-
-                    if invalidated_token.is_some() {
+                    if raced_invalidation || stop_reason.is_some() {
                         pending_prompt = None;
-                    } else if saw_confirmed_newline {
-                        prompt_seen.store(true, Ordering::Release);
+                    } else {
                         pending_prompt = None;
                         emit_event(
                             &event_sender,
@@ -1317,74 +1604,6 @@ mod windows_runner {
                             &request.config,
                             &secret,
                         );
-                    } else if stop_reason.is_none() {
-                        // No invalidation/newline/diagnostic arrived during the quiet period.
-                        // Mark as seen so readers ignore any late duplicate candidate, then do
-                        // one final drain for a race that landed just before this point.
-                        prompt_seen.store(true, Ordering::Release);
-                        let mut raced_invalidation = false;
-                        while let Ok(message) = control_receiver.try_recv() {
-                            match message {
-                                ReaderMessage::PasswordPromptCandidateInvalidated {
-                                    token, ..
-                                } if token == candidate.token => {
-                                    raced_invalidation = true;
-                                    break;
-                                }
-                                ReaderMessage::PasswordPromptDetected => {
-                                    raced_invalidation = false;
-                                    break;
-                                }
-                                ReaderMessage::ReadFailed(stream, kind) => {
-                                    runtime_error =
-                                        Some(BackupRestoreProcessRuntimeError::OutputReadFailed {
-                                            stream,
-                                            kind,
-                                        });
-                                    stop_reason =
-                                        Some(BackupRestoreProcessStopReason::RunnerFailure);
-                                    break;
-                                }
-                                ReaderMessage::TranscriptWriteFailed { stream, kind } => {
-                                    runtime_error = Some(
-                                        BackupRestoreProcessRuntimeError::TranscriptWriteFailed {
-                                            stream,
-                                            kind,
-                                        },
-                                    );
-                                    stop_reason =
-                                        Some(BackupRestoreProcessStopReason::RunnerFailure);
-                                    break;
-                                }
-                                ReaderMessage::Finished(finished) => {
-                                    record_finished_stream(finished, &mut output);
-                                    finished_streams += 1;
-                                }
-                                ReaderMessage::PasswordPromptCandidate { .. }
-                                | ReaderMessage::PasswordPromptCandidateInvalidated { .. } => {}
-                            }
-                        }
-                        if raced_invalidation || stop_reason.is_some() {
-                            pending_prompt = None;
-                        } else {
-                            pending_prompt = None;
-                            emit_event(
-                                &event_sender,
-                                &events_lost,
-                                BackupRestoreProcessEventKind::PasswordPromptDetected,
-                            );
-                            maybe_queue_password(
-                                &mut stdin,
-                                &mut password_writer,
-                                password_sent,
-                                &mut runtime_error,
-                                &mut stop_reason,
-                                &start_control,
-                                started_at,
-                                &request.config,
-                                &secret,
-                            );
-                        }
                     }
                 }
             }
@@ -1394,6 +1613,9 @@ mod windows_runner {
             }
 
             match control_receiver.recv_timeout(POLL_INTERVAL) {
+                Ok(ReaderMessage::UsernamePromptDetected) => {
+                    username_write_pending = true;
+                }
                 Ok(ReaderMessage::PasswordPromptDetected) => {
                     pending_prompt = None;
                     emit_event(
@@ -1516,6 +1738,7 @@ mod windows_runner {
 
         while finished_streams < 2 {
             match control_receiver.recv() {
+                Ok(ReaderMessage::UsernamePromptDetected) => {}
                 Ok(ReaderMessage::PasswordPromptDetected) => {
                     emit_event(
                         &event_sender,
@@ -1586,6 +1809,12 @@ mod windows_runner {
         stdin.flush()
     }
 
+    fn write_username(stdin: &mut impl Write, username: &str) -> io::Result<()> {
+        stdin.write_all(username.as_bytes())?;
+        stdin.write_all(b"\n")?;
+        stdin.flush()
+    }
+
     pub(super) fn spawn_password_writer<W: Write + Send + 'static>(
         mut stdin: W,
         password: Arc<Zeroizing<String>>,
@@ -1626,12 +1855,20 @@ mod windows_runner {
         }
     }
 
+    // Internal runner plumbing: the reader thread needs every channel/handle
+    // it owns; bundling them into a struct would not add safety here.
+    #[allow(clippy::too_many_arguments)]
     fn spawn_reader<R: Read + Send + 'static>(
         mut reader: R,
         stream: BackupRestoreProcessStream,
         expected_banner: &'static [u8],
+        is_data_pump: bool,
         secret: Arc<Zeroizing<String>>,
         prompt_seen: Arc<AtomicBool>,
+        username_prompt_seen: Arc<AtomicBool>,
+        banner_seen: Arc<AtomicBool>,
+        password_prompt_early: Arc<AtomicBool>,
+        username_prompt_early: Arc<AtomicBool>,
         mut transcript: BufWriter<File>,
         control_sender: Sender<ReaderMessage>,
         event_sender: SyncSender<BackupRestoreProcessEvent>,
@@ -1640,9 +1877,18 @@ mod windows_runner {
         thread::spawn(move || {
             let mut buffer = Zeroizing::new([0_u8; READ_BUFFER_SIZE]);
             let mut redactor = StreamingRedactor::new(secret);
-            let mut prompt_detector = CredentialPromptDetector::new(expected_banner);
+            let mut prompt_detector = CredentialPromptDetector::new(
+                expected_banner,
+                is_data_pump,
+                Arc::clone(&banner_seen),
+                Arc::clone(&password_prompt_early),
+                Arc::clone(&username_prompt_early),
+                Arc::clone(&username_prompt_seen),
+                Arc::clone(&prompt_seen),
+            );
             let mut preview = OutputPreview::new();
             let mut transcript_complete = true;
+            let mut transcript_bytes: usize = 0;
             let mut transcript_error_reported = false;
             let mut reader_complete = true;
 
@@ -1650,11 +1896,9 @@ mod windows_runner {
                 match reader.read(&mut *buffer) {
                     Ok(0) => break,
                     Ok(bytes_read) => {
-                        let prompt_observation = if prompt_seen.load(Ordering::Acquire) {
-                            PromptObservation::None
-                        } else {
-                            prompt_detector.feed(&buffer[..bytes_read])
-                        };
+                        // Always feed: after the password the detector watches
+                        // for an authentication-failure `Username:` re-prompt.
+                        let prompt_observation = prompt_detector.feed(&buffer[..bytes_read]);
                         let safe_bytes = redactor.redact(&buffer[..bytes_read], false);
                         buffer[..bytes_read].zeroize();
                         if !safe_bytes.is_empty() {
@@ -1664,6 +1908,7 @@ mod windows_runner {
                                 &mut preview,
                                 &mut transcript,
                                 &mut transcript_complete,
+                                &mut transcript_bytes,
                                 &mut transcript_error_reported,
                                 &control_sender,
                                 &event_sender,
@@ -1697,6 +1942,25 @@ mod windows_runner {
                                     ReaderMessage::PasswordPromptCandidateInvalidated { token },
                                 );
                             }
+                            PromptObservation::UsernameDetected => {
+                                if prompt_seen.load(Ordering::Acquire) {
+                                    // Re-prompt after the password was sent: an
+                                    // authentication-failure loop, always forward.
+                                    let _ =
+                                        control_sender.send(ReaderMessage::UsernamePromptDetected);
+                                } else if username_prompt_seen
+                                    .compare_exchange(
+                                        false,
+                                        true,
+                                        Ordering::AcqRel,
+                                        Ordering::Acquire,
+                                    )
+                                    .is_ok()
+                                {
+                                    let _ =
+                                        control_sender.send(ReaderMessage::UsernamePromptDetected);
+                                }
+                            }
                             PromptObservation::None => {}
                         }
                     }
@@ -1712,6 +1976,7 @@ mod windows_runner {
                                 &mut preview,
                                 &mut transcript,
                                 &mut transcript_complete,
+                                &mut transcript_bytes,
                                 &mut transcript_error_reported,
                                 &control_sender,
                                 &event_sender,
@@ -1733,6 +1998,7 @@ mod windows_runner {
                     &mut preview,
                     &mut transcript,
                     &mut transcript_complete,
+                    &mut transcript_bytes,
                     &mut transcript_error_reported,
                     &control_sender,
                     &event_sender,
@@ -1758,26 +2024,40 @@ mod windows_runner {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn process_safe_output(
         bytes: Vec<u8>,
         stream: BackupRestoreProcessStream,
         preview: &mut OutputPreview,
         transcript: &mut BufWriter<File>,
         transcript_complete: &mut bool,
+        transcript_bytes: &mut usize,
         transcript_error_reported: &mut bool,
         control_sender: &Sender<ReaderMessage>,
         event_sender: &SyncSender<BackupRestoreProcessEvent>,
         events_lost: &AtomicBool,
     ) {
         preview.push(&bytes);
-        if *transcript_complete && let Err(error) = transcript.write_all(&bytes) {
-            *transcript_complete = false;
-            report_transcript_error(
-                stream,
-                error.kind(),
-                transcript_error_reported,
-                control_sender,
-            );
+        if *transcript_complete {
+            if *transcript_bytes + bytes.len() > super::MAX_TRANSCRIPT_BYTES {
+                // Cap reached: stop spooling silently. The preview tail and
+                // `transcript_complete = false` carry the truncation signal;
+                // flooding output must not abort the running utility.
+                *transcript_complete = false;
+            } else {
+                match transcript.write_all(&bytes) {
+                    Ok(()) => *transcript_bytes += bytes.len(),
+                    Err(error) => {
+                        *transcript_complete = false;
+                        report_transcript_error(
+                            stream,
+                            error.kind(),
+                            transcript_error_reported,
+                            control_sender,
+                        );
+                    }
+                }
+            }
         }
         emit_event(
             event_sender,
@@ -1845,6 +2125,155 @@ mod windows_runner {
             io::ErrorKind::NotFound,
             "suspended process primary thread was not found",
         ))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn shared_detector_flags() -> (
+            Arc<AtomicBool>,
+            Arc<AtomicBool>,
+            Arc<AtomicBool>,
+            Arc<AtomicBool>,
+            Arc<AtomicBool>,
+        ) {
+            (
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
+            )
+        }
+
+        #[test]
+        fn cross_stream_detectors_share_banner_then_password_prompt() {
+            let (banner_seen, password_early, username_early, username_answered, confirmed) =
+                shared_detector_flags();
+            let mut stderr_detector = CredentialPromptDetector::new(
+                b"Export: Release",
+                false,
+                Arc::clone(&banner_seen),
+                Arc::clone(&password_early),
+                Arc::clone(&username_early),
+                Arc::clone(&username_answered),
+                Arc::clone(&confirmed),
+            );
+            let mut stdout_detector = CredentialPromptDetector::new(
+                b"Export: Release",
+                false,
+                banner_seen,
+                password_early,
+                username_early,
+                username_answered,
+                confirmed,
+            );
+            let banner_block = b"\r\nExport: Release 19.0.0.0.0 - Production on Tue Dec 8 2026\r\nVersion 19.3.0.0.0\r\n\r\nCopyright (c) 1982, 2019, Oracle and/or its affiliates.  All rights reserved.\r\n\r\n";
+
+            assert!(matches!(
+                stderr_detector.feed(banner_block),
+                PromptObservation::None
+            ));
+            assert!(matches!(
+                stdout_detector.feed(b"Password: "),
+                PromptObservation::Candidate(_)
+            ));
+        }
+
+        #[test]
+        fn cross_stream_password_prompt_before_banner_is_remembered() {
+            let (banner_seen, password_early, username_early, username_answered, confirmed) =
+                shared_detector_flags();
+            let mut stderr_detector = CredentialPromptDetector::new(
+                b"Export: Release",
+                false,
+                Arc::clone(&banner_seen),
+                Arc::clone(&password_early),
+                Arc::clone(&username_early),
+                Arc::clone(&username_answered),
+                Arc::clone(&confirmed),
+            );
+            let mut stdout_detector = CredentialPromptDetector::new(
+                b"Export: Release",
+                false,
+                banner_seen,
+                password_early,
+                username_early,
+                username_answered,
+                confirmed,
+            );
+            let banner_block = b"\r\nExport: Release 19.0.0.0.0 - Production on Tue Dec 8 2026\r\nVersion 19.3.0.0.0\r\n\r\nCopyright (c) 1982, 2019, Oracle and/or its affiliates.  All rights reserved.\r\n\r\n";
+
+            assert!(matches!(
+                stdout_detector.feed(b"Password: "),
+                PromptObservation::None
+            ));
+            assert!(matches!(
+                stderr_detector.feed(banner_block),
+                PromptObservation::Confirmed
+            ));
+        }
+
+        #[test]
+        fn transcript_writing_stops_at_cap_without_reporting_an_error() {
+            let dir =
+                std::env::temp_dir().join(format!("siac-transcript-cap-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("out.transcript");
+            let file = File::create(&path).unwrap();
+            let mut transcript = BufWriter::new(file);
+            let mut preview = OutputPreview::new();
+            let mut transcript_complete = true;
+            let mut transcript_bytes: usize = 0;
+            let mut transcript_error_reported = false;
+            let (control_tx, control_rx) = mpsc::channel();
+            let (event_tx, _event_rx) = mpsc::sync_channel(64);
+            let events_lost = AtomicBool::new(false);
+            let chunk = vec![b'A'; 1024 * 1024];
+
+            for _ in 0..11 {
+                process_safe_output(
+                    chunk.clone(),
+                    BackupRestoreProcessStream::Stdout,
+                    &mut preview,
+                    &mut transcript,
+                    &mut transcript_complete,
+                    &mut transcript_bytes,
+                    &mut transcript_error_reported,
+                    &control_tx,
+                    &event_tx,
+                    &events_lost,
+                );
+            }
+            drop(transcript);
+
+            assert!(!transcript_complete);
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().len(),
+                super::super::MAX_TRANSCRIPT_BYTES as u64
+            );
+            assert!(control_rx.try_recv().is_err());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn short_secret_prefix_matches_do_not_mangle_unrelated_output() {
+            // Regression: a password starting with "M" made the redactor mask
+            // the "M" inside the table name EMPRESAS -> E[REDACTED]PRESAS.
+            let mut redactor =
+                StreamingRedactor::new(Arc::new(Zeroizing::new("Mxyz1234".to_owned())));
+
+            let safe = redactor.redact(b".. exporting table EMPRESAS 1 rows", true);
+            let text = String::from_utf8_lossy(&safe);
+            assert!(text.contains("EMPRESAS"), "got: {text}");
+
+            let safe_echo = redactor.redact(b"echo Mxyz1234 done", true);
+            let echo_text = String::from_utf8_lossy(&safe_echo);
+            assert!(echo_text.contains("[REDACTED]"), "got: {echo_text}");
+            assert!(!echo_text.contains("Mxyz1234"), "got: {echo_text}");
+        }
     }
 }
 
@@ -2102,8 +2531,8 @@ mod tests {
             BackupRestoreProcessError, BackupRestoreProcessEvent, BackupRestoreProcessEventKind,
             BackupRestoreProcessPassword, BackupRestoreProcessRequest, BackupRestoreProcessResult,
             BackupRestoreProcessRunner, BackupRestoreProcessStopReason, BackupRestoreProcessStream,
-            CredentialPromptPocStatus, OracleToolAvailability, OracleUtilityKind,
-            discover_oracle_tools_from_paths, expected_prompt_banner,
+            OracleToolAvailability, OracleUtilityKind, discover_oracle_tools_from_paths,
+            expected_prompt_banner,
         };
         use crate::infrastructure::backup_restore_command::BackupRestoreCommand;
         use std::{
@@ -2129,6 +2558,7 @@ mod tests {
         use zeroize::Zeroizing;
 
         const FAKE_PASSWORD: &str = "fake-only-password";
+        const FAKE_USERNAME: &str = "SIAC";
         const FAKE_SECRET_PREFIX: &str = "fake-only-";
         const REDACTOR_TEST_PASSWORD: &str = "ZXQ7Secret";
         const TEST_PREFIX: &str =
@@ -2152,28 +2582,24 @@ mod tests {
         fn fake_tool_availability(
             command: &BackupRestoreCommand,
             utility_kind: OracleUtilityKind,
-            prompt_poc_status: CredentialPromptPocStatus,
         ) -> OracleToolAvailability {
             OracleToolAvailability {
                 kind: utility_kind,
                 name: utility_kind.executable_name(),
                 available: true,
                 path: Some(command.executable.clone()),
-                credential_prompt_poc_status: prompt_poc_status,
             }
         }
 
         fn fake_request(
             entry_point: &str,
             utility_kind: OracleUtilityKind,
-            prompt_poc_status: CredentialPromptPocStatus,
             config: BackupRestoreProcessConfig,
             transcript_directory: &Path,
         ) -> BackupRestoreProcessRequest {
             fake_request_with_password(
                 entry_point,
                 utility_kind,
-                prompt_poc_status,
                 config,
                 FAKE_PASSWORD.to_owned(),
                 transcript_directory,
@@ -2183,17 +2609,16 @@ mod tests {
         fn fake_request_with_password(
             entry_point: &str,
             utility_kind: OracleUtilityKind,
-            prompt_poc_status: CredentialPromptPocStatus,
             config: BackupRestoreProcessConfig,
             password: String,
             transcript_directory: &Path,
         ) -> BackupRestoreProcessRequest {
             let command = fake_command(entry_point);
-            let tool_availability =
-                fake_tool_availability(&command, utility_kind, prompt_poc_status);
+            let tool_availability = fake_tool_availability(&command, utility_kind);
             BackupRestoreProcessRequest::new(
                 command,
                 BackupRestoreProcessPassword::new(password),
+                FAKE_USERNAME.to_owned(),
                 config,
                 &tool_availability,
                 transcript_directory,
@@ -2241,13 +2666,7 @@ mod tests {
             transcript_directory: &Path,
             event_handler: impl Fn(BackupRestoreProcessEvent) + Send + Sync + 'static,
         ) -> BackupRestoreProcessResult {
-            let request = fake_request(
-                entry_point,
-                utility_kind,
-                CredentialPromptPocStatus::Verified,
-                config,
-                transcript_directory,
-            );
+            let request = fake_request(entry_point, utility_kind, config, transcript_directory);
             BackupRestoreProcessRunner::run(request, start_control, Arc::new(event_handler))
                 .expect("run fake child process")
         }
@@ -2263,7 +2682,6 @@ mod tests {
             let request = fake_request_with_password(
                 entry_point,
                 OracleUtilityKind::Exp,
-                CredentialPromptPocStatus::Verified,
                 config,
                 password,
                 transcript_directory.path(),
@@ -2281,7 +2699,6 @@ mod tests {
             let request = fake_request_with_password(
                 entry_point,
                 OracleUtilityKind::Exp,
-                CredentialPromptPocStatus::Verified,
                 standard_config(),
                 password,
                 transcript_directory,
@@ -2437,7 +2854,7 @@ mod tests {
         }
 
         #[test]
-        fn all_detected_oracle_utilities_default_to_not_verified() {
+        fn all_detected_oracle_utilities_are_available_from_path() {
             let directory = super::TempDir::new();
             for name in ["exp.exe", "imp.exe", "expdp.exe", "impdp.exe"] {
                 std::fs::write(directory.path().join(name), []).expect("create fake utility file");
@@ -2446,10 +2863,8 @@ mod tests {
             let tools = discover_oracle_tools_from_paths([directory.path().to_path_buf()]);
 
             for tool in tools {
-                assert_eq!(
-                    tool.credential_prompt_poc_status(),
-                    CredentialPromptPocStatus::NotVerified
-                );
+                assert!(tool.available);
+                assert!(tool.path.is_some());
             }
         }
 
@@ -2475,52 +2890,15 @@ mod tests {
         }
 
         #[test]
-        fn refuses_not_verified_prompt_before_emitting_events_or_starting_child() {
-            let directory = super::TempDir::new();
-            let mut command = fake_command("fake_child_prompt_entry");
-            command.executable = directory.path().join("not-present.exe");
-            assert!(!command.executable.exists());
-            let tool_availability = fake_tool_availability(
-                &command,
-                OracleUtilityKind::Exp,
-                CredentialPromptPocStatus::NotVerified,
-            );
-            let request = BackupRestoreProcessRequest::new(
-                command,
-                BackupRestoreProcessPassword::new(FAKE_PASSWORD.to_owned()),
-                standard_config(),
-                &tool_availability,
-                directory.path(),
-            );
-            let emitted_event = Arc::new(AtomicBool::new(false));
-            let event_flag = Arc::clone(&emitted_event);
-
-            let result = BackupRestoreProcessRunner::run(
-                request,
-                Arc::new(ProcessStartControl::new()),
-                Arc::new(move |_| event_flag.store(true, Ordering::SeqCst)),
-            );
-
-            assert!(matches!(
-                result,
-                Err(BackupRestoreProcessError::PromptNotVerified)
-            ));
-            assert!(!emitted_event.load(Ordering::SeqCst));
-        }
-
-        #[test]
         fn rejects_a_password_inside_the_typed_command_before_starting_any_process() {
             let mut command = fake_command("fake_child_prompt_entry");
             command.arguments.push(OsString::from(FAKE_PASSWORD));
-            let tool_availability = fake_tool_availability(
-                &command,
-                OracleUtilityKind::Exp,
-                CredentialPromptPocStatus::Verified,
-            );
+            let tool_availability = fake_tool_availability(&command, OracleUtilityKind::Exp);
             let transcript_directory = super::TempDir::new();
             let request = BackupRestoreProcessRequest::new(
                 command,
                 BackupRestoreProcessPassword::new(FAKE_PASSWORD.to_owned()),
+                FAKE_USERNAME.to_owned(),
                 standard_config(),
                 &tool_availability,
                 transcript_directory.path(),
@@ -2544,7 +2922,6 @@ mod tests {
             let request = fake_request(
                 "fake_child_prompt_entry",
                 OracleUtilityKind::Exp,
-                CredentialPromptPocStatus::Verified,
                 standard_config(),
                 transcript_directory.path(),
             );
@@ -3102,6 +3479,124 @@ mod tests {
         }
 
         #[test]
+        fn classic_real_banner_follow_lines_and_trailing_space_prompt_sends_password() {
+            let result = run_fake_as(
+                "fake_child_classic_real_sequence_entry",
+                OracleUtilityKind::Exp,
+                standard_config(),
+                Arc::new(ProcessStartControl::new()),
+                |_| {},
+            );
+
+            assert!(
+                result.password_sent,
+                "debug stop={:?} runtime={:?} exit={:?} stdout={:?} stderr={:?}",
+                result.stop_reason,
+                result.runtime_error,
+                result.exit_code,
+                String::from_utf8_lossy(&result.output.stdout),
+                String::from_utf8_lossy(&result.output.stderr)
+            );
+            assert_eq!(result.exit_code, Some(0));
+            assert!(
+                result
+                    .output
+                    .stdout
+                    .windows(b"FAKE-AUTH-OK".len())
+                    .any(|window| window == b"FAKE-AUTH-OK")
+            );
+        }
+
+        #[test]
+        fn datapump_username_then_password_real_sequence_sends_both() {
+            let result = run_fake_as(
+                "fake_child_datapump_sequence_entry",
+                OracleUtilityKind::Expdp,
+                standard_config(),
+                Arc::new(ProcessStartControl::new()),
+                |_| {},
+            );
+
+            assert!(
+                result.password_sent,
+                "debug stop={:?} runtime={:?} exit={:?} stdout={:?} stderr={:?}",
+                result.stop_reason,
+                result.runtime_error,
+                result.exit_code,
+                String::from_utf8_lossy(&result.output.stdout),
+                String::from_utf8_lossy(&result.output.stderr)
+            );
+            assert_eq!(result.exit_code, Some(0));
+            assert!(
+                result
+                    .output
+                    .stdout
+                    .windows(b"FAKE-AUTH-OK".len())
+                    .any(|window| window == b"FAKE-AUTH-OK")
+            );
+        }
+
+        #[test]
+        fn classic_invalid_password_reprompt_fails_fast_with_oracle_diagnostic() {
+            let started = Instant::now();
+            let result = run_fake_as(
+                "fake_child_classic_invalid_reprompt_entry",
+                OracleUtilityKind::Exp,
+                standard_config(),
+                Arc::new(ProcessStartControl::new()),
+                |_| {},
+            );
+
+            assert!(result.password_sent);
+            assert_eq!(
+                result.stop_reason,
+                Some(BackupRestoreProcessStopReason::RunnerFailure)
+            );
+            assert!(
+                started.elapsed() < Duration::from_millis(4500),
+                "elapsed={:?}",
+                started.elapsed()
+            );
+            assert!(
+                result
+                    .output
+                    .stderr
+                    .windows(b"ORA-01017".len())
+                    .any(|window| window == b"ORA-01017")
+            );
+        }
+
+        #[test]
+        fn datapump_invalid_password_reprompt_fails_fast_with_oracle_diagnostic() {
+            let started = Instant::now();
+            let result = run_fake_as(
+                "fake_child_datapump_invalid_reprompt_entry",
+                OracleUtilityKind::Expdp,
+                standard_config(),
+                Arc::new(ProcessStartControl::new()),
+                |_| {},
+            );
+
+            assert!(result.password_sent);
+            assert_eq!(
+                result.stop_reason,
+                Some(BackupRestoreProcessStopReason::RunnerFailure)
+            );
+            assert!(
+                started.elapsed() < Duration::from_millis(4500),
+                "elapsed={:?}",
+                started.elapsed()
+            );
+            assert!(
+                result
+                    .output
+                    .stderr
+                    .windows(b"ORA-01017".len())
+                    .any(|window| window == b"ORA-01017")
+            );
+        }
+
+        #[test]
         fn prompt_prefix_with_trailing_text_is_not_accepted_without_newline() {
             let result = run_fake(
                 "fake_child_prompt_with_extra_text_entry",
@@ -3235,7 +3730,6 @@ mod tests {
             let request = fake_request(
                 "fake_child_large_output_entry",
                 OracleUtilityKind::Exp,
-                CredentialPromptPocStatus::Verified,
                 standard_config(),
                 transcript_directory.path(),
             );
@@ -3355,8 +3849,8 @@ mod tests {
                 result
                     .output
                     .stderr
-                    .windows(b"FAKE-ERR: simulated utility [REDACTED]ilure".len())
-                    .any(|window| { window == b"FAKE-ERR: simulated utility [REDACTED]ilure" }),
+                    .windows(b"FAKE-ERR: simulated utility failure".len())
+                    .any(|window| { window == b"FAKE-ERR: simulated utility failure" }),
                 "stderr preview was: {}",
                 String::from_utf8_lossy(&result.output.stderr)
             );
@@ -3487,6 +3981,179 @@ mod tests {
                     )
                 });
             assert_process_is_signaled(descendant_id);
+        }
+
+        fn terminate_harness_stdout_line() {
+            // The libtest harness prints `test <name> ... ` (no newline) to the
+            // child's stdout before fake helpers run; terminate that line so
+            // the prompt starts a clean line, as on the real tools' stdout.
+            let mut stdout = std::io::stdout().lock();
+            stdout
+                .write_all(b"\n")
+                .expect("terminate harness stdout line");
+            stdout.flush().expect("flush harness stdout line");
+        }
+
+        fn enter_password_real_classic_sequence() {
+            terminate_harness_stdout_line();
+            // Shape captured from the real exp.exe 19.3 output: banner block on
+            // stderr, then `Password: ` (trailing space, no newline) on stdout.
+            // The leading `\n` only terminates the test-harness stdout line.
+            let mut stderr = std::io::stderr().lock();
+            stderr
+                .write_all(
+                    b"\r\nExport: Release 19.0.0.0.0 - Production on Tue Dec 8 17:52:33 2026\r\n\
+                      Version 19.3.0.0.0\r\n\r\n\
+                      Copyright (c) 1982, 2019, Oracle and/or its affiliates.  All rights reserved.\r\n\r\n",
+                )
+                .expect("write real classic banner block");
+            stderr.flush().expect("flush real classic banner block");
+            drop(stderr);
+            let mut stdout = std::io::stdout().lock();
+            stdout
+                .write_all(b"\nPassword: ")
+                .expect("write real classic password prompt");
+            stdout.flush().expect("flush real classic password prompt");
+            drop(stdout);
+
+            let password = fake_read_password();
+            if password == FAKE_PASSWORD {
+                std::io::stdout()
+                    .write_all(b"\nFAKE-AUTH-OK\n")
+                    .expect("write fake auth marker");
+                std::process::exit(0);
+            }
+            std::process::exit(41);
+        }
+
+        fn enter_datapump_username_then_password() {
+            terminate_harness_stdout_line();
+            // Shape captured from the real expdp.exe 19.3 output: banner block,
+            // `UDE-00002` and `Username: ` on stderr, then `Password: ` on stdout.
+            let mut stderr = std::io::stderr().lock();
+            stderr
+                .write_all(
+                    b"\r\nExport: Release 19.0.0.0.0 - Production on Tue Dec 8 17:51:19 2026\r\n\
+                      Version 19.3.0.0.0\r\n\r\n\
+                      Copyright (c) 1982, 2019, Oracle and/or its affiliates.  All rights reserved.\r\n\
+                      UDE-00002: invalid username or password\r\n\r\nUsername: ",
+                )
+                .expect("write real datapump username prompt");
+            stderr.flush().expect("flush datapump username prompt");
+            drop(stderr);
+
+            let username = fake_read_password();
+            let mut stdout = std::io::stdout().lock();
+            stdout
+                .write_all(b"\nPassword: ")
+                .expect("write datapump password prompt");
+            stdout.flush().expect("flush datapump password prompt");
+            drop(stdout);
+
+            let password = fake_read_password();
+            if username == FAKE_USERNAME && password == FAKE_PASSWORD {
+                std::io::stdout()
+                    .write_all(b"\nFAKE-AUTH-OK\n")
+                    .expect("write fake auth marker");
+                std::process::exit(0);
+            }
+            std::process::exit(41);
+        }
+
+        fn enter_classic_invalid_password_then_reprompt() {
+            terminate_harness_stdout_line();
+            // Real exp.exe with a wrong password: `EXP-00056`/`ORA-01017` on
+            // stderr, then a fresh `Username: ` prompt and it waits for input.
+            let mut stderr = std::io::stderr().lock();
+            stderr
+                .write_all(
+                    b"\r\nExport: Release 19.0.0.0.0 - Production on Tue Dec 8 17:52:33 2026\r\n\
+                      Version 19.3.0.0.0\r\n\r\n\
+                      Copyright (c) 1982, 2019, Oracle and/or its affiliates.  All rights reserved.\r\n\r\n",
+                )
+                .expect("write classic invalid banner block");
+            stderr.flush().expect("flush classic invalid banner block");
+            drop(stderr);
+            let mut stdout = std::io::stdout().lock();
+            stdout
+                .write_all(b"\nPassword: ")
+                .expect("write classic invalid password prompt");
+            stdout
+                .flush()
+                .expect("flush classic invalid password prompt");
+            drop(stdout);
+            let _password = fake_read_password();
+            let mut stderr = std::io::stderr().lock();
+            stderr
+                .write_all(
+                    b"\r\nEXP-00056: ORACLE error 1017 encountered\r\n\
+                      ORA-01017: invalid username/password; logon denied\r\nUsername: ",
+                )
+                .expect("write classic invalid reprompt");
+            stderr.flush().expect("flush classic invalid reprompt");
+            drop(stderr);
+            wait_without_prompt();
+        }
+
+        fn enter_datapump_invalid_password_then_reprompt() {
+            terminate_harness_stdout_line();
+            let mut stderr = std::io::stderr().lock();
+            stderr
+                .write_all(
+                    b"\r\nExport: Release 19.0.0.0.0 - Production on Tue Dec 8 17:51:19 2026\r\n\
+                      Version 19.3.0.0.0\r\n\r\n\
+                      Copyright (c) 1982, 2019, Oracle and/or its affiliates.  All rights reserved.\r\n\
+                      UDE-00002: invalid username or password\r\n\r\nUsername: ",
+                )
+                .expect("write datapump invalid username prompt");
+            stderr
+                .flush()
+                .expect("flush datapump invalid username prompt");
+            drop(stderr);
+            let _username = fake_read_password();
+            let mut stdout = std::io::stdout().lock();
+            stdout
+                .write_all(b"\nPassword: ")
+                .expect("write datapump invalid password prompt");
+            stdout
+                .flush()
+                .expect("flush datapump invalid password prompt");
+            drop(stdout);
+            let _password = fake_read_password();
+            let mut stderr = std::io::stderr().lock();
+            stderr
+                .write_all(
+                    b"\r\nUDE-01017: operation generated ORACLE error 1017\r\n\
+                      ORA-01017: invalid username/password; logon denied\r\n\r\nUsername: ",
+                )
+                .expect("write datapump invalid reprompt");
+            stderr.flush().expect("flush datapump invalid reprompt");
+            drop(stderr);
+            wait_without_prompt();
+        }
+
+        #[test]
+        #[ignore = "fake child entry point; run only from process-runner tests"]
+        fn fake_child_classic_real_sequence_entry() {
+            enter_password_real_classic_sequence();
+        }
+
+        #[test]
+        #[ignore = "fake child entry point; run only from process-runner tests"]
+        fn fake_child_classic_invalid_reprompt_entry() {
+            enter_classic_invalid_password_then_reprompt();
+        }
+
+        #[test]
+        #[ignore = "fake child entry point; run only from process-runner tests"]
+        fn fake_child_datapump_invalid_reprompt_entry() {
+            enter_datapump_invalid_password_then_reprompt();
+        }
+
+        #[test]
+        #[ignore = "fake child entry point; run only from process-runner tests"]
+        fn fake_child_datapump_sequence_entry() {
+            enter_datapump_username_then_password();
         }
 
         #[test]

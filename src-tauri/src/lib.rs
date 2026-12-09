@@ -5,6 +5,11 @@ pub mod infrastructure;
 use std::path::Path;
 use std::sync::OnceLock;
 
+use application::agenda::{
+    AgendaApplicationError, AgendaPasswordStatus, AgendaService, AppointmentFilter,
+    AppointmentInput, AppointmentRecord, ClientInput, ClientRecord, ProfessionalInput,
+    ProfessionalRecord,
+};
 use application::dba::{
     CreateOracleUserRequest, CreateOracleUserResult, DbaApplicationError, DbaService, DbaUser,
     KillOracleSessionRequest, OracleUserCreationProgress,
@@ -14,7 +19,7 @@ use application::diagnostics::{
 };
 use application::oracle::{
     ActiveProduct, CompanySummary, OracleApplicationError, OracleConnectionInfo, OracleCredentials,
-    OracleDiagnostic, OracleService,
+    OracleDiagnostic, OracleRepositoryError, OracleService, OracleSessionSnapshotError,
 };
 use application::oracle_info::{
     OracleDatafile, OracleInfoApplicationError, OracleInfoService, OracleInstanceInfo,
@@ -24,18 +29,21 @@ use application::saved_oracle_connections::{
     SaveOracleConnectionRequest, SavedOracleConnectionSummary, SavedOracleConnectionsError,
     SavedOracleConnectionsService,
 };
+use domain::backup_restore::BackupRestoreRequest;
 use domain::diagnostics::{DatabaseHealth, DatabaseStatus, DiagnosticsReport};
 use infrastructure::{
+    agenda::AgendaSqliteRepository, backup_restore::BackupRestoreManager,
     oracle::OracleProductRepository, saved_oracle_connections::SavedOracleConnectionRepository,
     secret_protection::WindowsDpapiProtector, sqlite::SqliteDiagnosticsRepository,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, State};
 use tracing_subscriber::EnvFilter;
 
 struct AppState {
     diagnostics: DiagnosticsService<SqliteDiagnosticsRepository>,
     oracle: OracleService<OracleProductRepository>,
+    oracle_repository: OracleProductRepository,
     dba: DbaService<OracleProductRepository>,
     oracle_info: OracleInfoService<OracleProductRepository>,
     saved_connections: SavedOracleConnectionsService<
@@ -43,6 +51,8 @@ struct AppState {
         WindowsDpapiProtector,
         OracleService<OracleProductRepository>,
     >,
+    backup_restore: BackupRestoreManager,
+    agenda: AgendaService<AgendaSqliteRepository>,
 }
 
 #[derive(Clone, Serialize)]
@@ -66,15 +76,41 @@ impl From<DatabaseHealth> for BackendReadyEvent {
 struct IpcError {
     code: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    oracle_error: Option<OracleDiagnostic>,
+    detail: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    operation_progress: Option<OracleUserCreationProgress>,
+    message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    oracle_error: Option<Box<OracleDiagnostic>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    operation_progress: Option<Box<OracleUserCreationProgress>>,
 }
 
 impl IpcError {
     fn new(code: &'static str) -> Self {
         Self {
             code,
+            detail: None,
+            message: None,
+            oracle_error: None,
+            operation_progress: None,
+        }
+    }
+
+    fn with_detail(code: &'static str, detail: String) -> Self {
+        Self {
+            code,
+            detail: Some(detail),
+            message: None,
+            oracle_error: None,
+            operation_progress: None,
+        }
+    }
+
+    fn with_message(code: &'static str, message: String) -> Self {
+        Self {
+            code,
+            detail: None,
+            message: Some(message),
             oracle_error: None,
             operation_progress: None,
         }
@@ -83,7 +119,9 @@ impl IpcError {
     fn with_oracle_error(code: &'static str, oracle_error: OracleDiagnostic) -> Self {
         Self {
             code,
-            oracle_error: Some(oracle_error),
+            detail: None,
+            message: None,
+            oracle_error: Some(Box::new(oracle_error)),
             operation_progress: None,
         }
     }
@@ -94,8 +132,10 @@ impl IpcError {
     ) -> Self {
         Self {
             code,
+            detail: None,
+            message: None,
             oracle_error: None,
-            operation_progress: Some(operation_progress),
+            operation_progress: Some(Box::new(operation_progress)),
         }
     }
 }
@@ -103,6 +143,31 @@ impl IpcError {
 impl From<ApplicationError> for IpcError {
     fn from(_: ApplicationError) -> Self {
         Self::new("DATABASE_UNAVAILABLE")
+    }
+}
+
+impl From<AgendaApplicationError> for IpcError {
+    fn from(error: AgendaApplicationError) -> Self {
+        match error {
+            AgendaApplicationError::Unavailable => Self::new("AGENDA_DATABASE_UNAVAILABLE"),
+            AgendaApplicationError::Failed(detail) => {
+                Self::with_message("AGENDA_QUERY_FAILED", detail)
+            }
+            AgendaApplicationError::Validation(message) => {
+                Self::with_message("AGENDA_VALIDATION_FAILED", message)
+            }
+            AgendaApplicationError::NotFound => Self::new("AGENDA_NOT_FOUND"),
+            AgendaApplicationError::Conflict(message) => {
+                Self::with_message("AGENDA_CONFLICT", message)
+            }
+            AgendaApplicationError::Locked => Self::new("AGENDA_LOCKED"),
+            AgendaApplicationError::InvalidPassword => Self::new("AGENDA_INVALID_PASSWORD"),
+            AgendaApplicationError::PasswordAlreadyDefined => {
+                Self::new("AGENDA_PASSWORD_ALREADY_DEFINED")
+            }
+            AgendaApplicationError::PasswordNotDefined => Self::new("AGENDA_PASSWORD_NOT_DEFINED"),
+            AgendaApplicationError::AuditFailed => Self::new("AGENDA_AUDIT_FAILED"),
+        }
     }
 }
 
@@ -149,7 +214,7 @@ impl From<DbaApplicationError> for IpcError {
             } => {
                 let mut ipc_error =
                     Self::with_operation_progress("DBA_CREATE_USER_FAILED", progress);
-                ipc_error.oracle_error = diagnostic;
+                ipc_error.oracle_error = diagnostic.map(Box::new);
                 ipc_error
             }
             DbaApplicationError::UserAlreadyExists => Self::new("DBA_USER_ALREADY_EXISTS"),
@@ -226,6 +291,234 @@ impl From<SavedOracleConnectionsError> for IpcError {
             }
         }
     }
+}
+
+impl From<OracleSessionSnapshotError> for IpcError {
+    fn from(error: OracleSessionSnapshotError) -> Self {
+        match error {
+            OracleSessionSnapshotError::NotConnected => Self::new("ORACLE_NOT_CONNECTED"),
+            OracleSessionSnapshotError::StaleGeneration { .. } => {
+                Self::new("ORACLE_SESSION_CHANGED")
+            }
+        }
+    }
+}
+
+impl From<OracleRepositoryError> for IpcError {
+    fn from(error: OracleRepositoryError) -> Self {
+        match error {
+            OracleRepositoryError::Unavailable => Self::new("ORACLE_UNAVAILABLE"),
+            OracleRepositoryError::UnavailableWithDiagnostic(diagnostic) => {
+                Self::with_oracle_error("ORACLE_UNAVAILABLE", diagnostic)
+            }
+            OracleRepositoryError::NotConnected => Self::new("ORACLE_NOT_CONNECTED"),
+            OracleRepositoryError::QueryFailed => Self::new("ORACLE_QUERY_FAILED"),
+            OracleRepositoryError::QueryFailedWithDiagnostic(diagnostic) => {
+                Self::with_oracle_error("ORACLE_QUERY_FAILED", diagnostic)
+            }
+        }
+    }
+}
+
+// No `Debug`: this payload carries the operation password.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StartBackupRestoreJobRequest {
+    request: BackupRestoreRequest,
+    password: String,
+    expected_generation: u64,
+    #[serde(default)]
+    force_overlap: bool,
+}
+
+fn backup_restore_start_ipc_error(error: String) -> IpcError {
+    if let Some(conflicting_job_id) =
+        error.strip_prefix(infrastructure::backup_restore::IMPORT_CONFLICT_ERROR_PREFIX)
+    {
+        return IpcError::with_detail(
+            "BACKUP_RESTORE_IMPORT_CONFLICT",
+            conflicting_job_id.to_owned(),
+        );
+    }
+    if error.contains("maximum number of active jobs") {
+        return IpcError::new("BACKUP_RESTORE_JOB_LIMIT");
+    }
+    if error.contains("Oracle utility") {
+        return IpcError::new("BACKUP_RESTORE_TOOL_UNAVAILABLE");
+    }
+    if error.contains("local dump file already exists") {
+        return IpcError::new("BACKUP_RESTORE_DUMP_ALREADY_EXISTS");
+    }
+    if error.contains("local dump file does not exist") {
+        return IpcError::new("BACKUP_RESTORE_DUMP_NOT_FOUND");
+    }
+    if error.contains("local directory does not exist") {
+        return IpcError::new("BACKUP_RESTORE_LOCAL_DIRECTORY_NOT_FOUND");
+    }
+    if error.contains("job identifier was not found") {
+        return IpcError::new("BACKUP_RESTORE_JOB_NOT_FOUND");
+    }
+    // Domain/builder validation messages are safe, fixed English strings that
+    // never contain credentials, SQL values, or user-supplied secrets.
+    IpcError::with_message("BACKUP_RESTORE_INVALID_REQUEST", error)
+}
+
+fn backup_restore_cancel_ipc_error(error: String) -> IpcError {
+    if error.contains("was not found") {
+        return IpcError::new("BACKUP_RESTORE_JOB_NOT_FOUND");
+    }
+    if error.contains("transition is invalid") {
+        return IpcError::new("BACKUP_RESTORE_INVALID_TRANSITION");
+    }
+    IpcError::new("BACKUP_RESTORE_CANCEL_FAILED")
+}
+
+#[tauri::command]
+async fn get_backup_restore_capabilities(
+    state: State<'_, AppState>,
+) -> Result<infrastructure::backup_restore::BackupRestoreCapabilities, IpcError> {
+    Ok(state.backup_restore.capabilities())
+}
+
+#[tauri::command]
+async fn list_backup_restore_schemas(state: State<'_, AppState>) -> Result<Vec<String>, IpcError> {
+    state
+        .oracle_repository
+        .list_backup_restore_schemas()
+        .await
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
+async fn list_backup_restore_tables(
+    schema: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<String>, IpcError> {
+    let schema = domain::backup_restore::OracleIdentifier::new(schema).map_err(|_| {
+        IpcError::with_message(
+            "BACKUP_RESTORE_INVALID_REQUEST",
+            "schema identifier is invalid".to_owned(),
+        )
+    })?;
+    state
+        .oracle_repository
+        .list_backup_restore_tables(schema.as_str())
+        .await
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
+async fn list_backup_restore_directories(
+    state: State<'_, AppState>,
+) -> Result<Vec<application::backup_restore::OracleDirectoryOption>, IpcError> {
+    state
+        .oracle_repository
+        .list_backup_restore_directories()
+        .await
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
+async fn start_backup_restore_job(
+    app: tauri::AppHandle,
+    payload: StartBackupRestoreJobRequest,
+    state: State<'_, AppState>,
+) -> Result<infrastructure::backup_restore::BackupRestoreJobStartResponse, IpcError> {
+    if payload.password.is_empty() {
+        return Err(IpcError::new("BACKUP_RESTORE_PASSWORD_REQUIRED"));
+    }
+    let audit_schema = match &payload.request {
+        BackupRestoreRequest::Export(request) => request.schema.as_str().to_owned(),
+        BackupRestoreRequest::Import(request) => request.destination_schema.as_str().to_owned(),
+    };
+    let session = state
+        .oracle
+        .session_snapshot(Some(payload.expected_generation))
+        .await
+        .map_err(IpcError::from)?;
+    let connection = application::backup_restore::ConnectionSnapshot {
+        generation: session.generation,
+        username: session.username.clone(),
+        server_ip: session.server_ip.clone(),
+        service: session.service.clone(),
+        port: session.port,
+    };
+    state
+        .backup_restore
+        .start_job(
+            app,
+            payload.request,
+            payload.password,
+            connection,
+            session.username,
+            audit_schema,
+            payload.force_overlap,
+        )
+        .map_err(backup_restore_start_ipc_error)
+}
+
+#[tauri::command]
+async fn preview_backup_restore_command(
+    request: BackupRestoreRequest,
+    expected_generation: u64,
+    state: State<'_, AppState>,
+) -> Result<String, IpcError> {
+    let session = state
+        .oracle
+        .session_snapshot(Some(expected_generation))
+        .await
+        .map_err(IpcError::from)?;
+    let connection = application::backup_restore::ConnectionSnapshot {
+        generation: session.generation,
+        username: session.username.clone(),
+        server_ip: session.server_ip.clone(),
+        service: session.service.clone(),
+        port: session.port,
+    };
+    state
+        .backup_restore
+        .preview_command(&request, connection)
+        .map_err(backup_restore_start_ipc_error)
+}
+
+#[tauri::command]
+async fn get_backup_restore_job(
+    job_id: String,
+    state: State<'_, AppState>,
+) -> Result<Option<application::backup_restore::BackupRestoreJobSnapshot>, IpcError> {
+    Ok(state.backup_restore.get_job(&job_id))
+}
+
+#[tauri::command]
+async fn list_backup_restore_jobs(
+    state: State<'_, AppState>,
+) -> Result<Vec<application::backup_restore::BackupRestoreJobSnapshot>, IpcError> {
+    Ok(state.backup_restore.list_jobs())
+}
+
+#[tauri::command]
+async fn cancel_backup_restore_job(
+    app: tauri::AppHandle,
+    job_id: String,
+    state: State<'_, AppState>,
+) -> Result<application::backup_restore::BackupRestoreJobSnapshot, IpcError> {
+    state
+        .backup_restore
+        .cancel_job(&app, &job_id)
+        .map_err(backup_restore_cancel_ipc_error)
+}
+#[tauri::command]
+async fn cancel_all_backup_restore_jobs(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<bool, IpcError> {
+    state.backup_restore.cancel_all_active(&app);
+    Ok(state.backup_restore.has_active_jobs())
+}
+
+#[tauri::command]
+async fn has_active_backup_restore_jobs(state: State<'_, AppState>) -> Result<bool, IpcError> {
+    Ok(state.backup_restore.has_active_jobs())
 }
 
 #[tauri::command]
@@ -420,6 +713,166 @@ async fn get_companies(state: State<'_, AppState>) -> Result<Vec<CompanySummary>
     state.oracle.list_companies().await.map_err(IpcError::from)
 }
 
+// ---------------------------------------------------------------------------
+// Módulo Agenda (SQLite local — NewAgenda/decisions.md D1/D2/D4)
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+async fn list_agenda_clients(
+    search: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Vec<ClientRecord>, IpcError> {
+    state
+        .agenda
+        .list_clients(search)
+        .await
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
+async fn save_agenda_client(
+    input: ClientInput,
+    state: State<'_, AppState>,
+) -> Result<ClientRecord, IpcError> {
+    state
+        .agenda
+        .save_client(input)
+        .await
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
+async fn delete_agenda_client(id: i64, state: State<'_, AppState>) -> Result<(), IpcError> {
+    state.agenda.delete_client(id).await.map_err(IpcError::from)
+}
+
+#[tauri::command]
+async fn list_agenda_professionals(
+    state: State<'_, AppState>,
+) -> Result<Vec<ProfessionalRecord>, IpcError> {
+    state
+        .agenda
+        .list_professionals()
+        .await
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
+async fn save_agenda_professional(
+    input: ProfessionalInput,
+    state: State<'_, AppState>,
+) -> Result<ProfessionalRecord, IpcError> {
+    state
+        .agenda
+        .save_professional(input)
+        .await
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
+async fn delete_agenda_professional(id: i64, state: State<'_, AppState>) -> Result<(), IpcError> {
+    state
+        .agenda
+        .delete_professional(id)
+        .await
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
+async fn list_agenda_appointments(
+    filter: AppointmentFilter,
+    state: State<'_, AppState>,
+) -> Result<Vec<AppointmentRecord>, IpcError> {
+    state
+        .agenda
+        .list_appointments(filter)
+        .await
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
+async fn create_agenda_appointment(
+    input: AppointmentInput,
+    state: State<'_, AppState>,
+) -> Result<AppointmentRecord, IpcError> {
+    state
+        .agenda
+        .create_appointment(input)
+        .await
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
+async fn delete_agenda_appointment(id: i64, state: State<'_, AppState>) -> Result<(), IpcError> {
+    state
+        .agenda
+        .delete_appointment(id)
+        .await
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
+async fn get_agenda_password_status(
+    state: State<'_, AppState>,
+) -> Result<AgendaPasswordStatus, IpcError> {
+    state.agenda.password_status().await.map_err(IpcError::from)
+}
+
+#[tauri::command]
+async fn set_agenda_password(
+    password: String,
+    state: State<'_, AppState>,
+) -> Result<AgendaPasswordStatus, IpcError> {
+    state
+        .agenda
+        .set_password(password)
+        .await
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
+async fn verify_agenda_password(
+    password: String,
+    state: State<'_, AppState>,
+) -> Result<AgendaPasswordStatus, IpcError> {
+    state
+        .agenda
+        .verify_password(password)
+        .await
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
+async fn change_agenda_password(
+    current_password: String,
+    new_password: String,
+    state: State<'_, AppState>,
+) -> Result<AgendaPasswordStatus, IpcError> {
+    state
+        .agenda
+        .change_password(current_password, new_password)
+        .await
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
+async fn remove_agenda_password(
+    current_password: String,
+    state: State<'_, AppState>,
+) -> Result<AgendaPasswordStatus, IpcError> {
+    state
+        .agenda
+        .remove_password(current_password)
+        .await
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
+async fn lock_agenda(state: State<'_, AppState>) -> Result<(), IpcError> {
+    state.agenda.lock();
+    Ok(())
+}
+
 static LOG_GUARD: OnceLock<tracing_appender::non_blocking::WorkerGuard> = OnceLock::new();
 
 fn initialize_tracing(log_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
@@ -462,6 +915,7 @@ fn runtime_metadata(app: &tauri::AppHandle) -> RuntimeMetadata {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let log_dir = app.path().app_log_dir()?;
             initialize_tracing(&log_dir)?;
@@ -496,12 +950,19 @@ pub fn run() {
                 WindowsDpapiProtector,
                 oracle_service.clone(),
             );
+            let backup_restore = BackupRestoreManager::new(log_dir.clone());
+            let agenda_service =
+                AgendaService::new(AgendaSqliteRepository::new(repository.shared_pool()))
+                    .with_audit_dir(log_dir.clone());
             app.manage(AppState {
                 diagnostics: DiagnosticsService::new(repository, runtime_metadata(app.handle())),
                 oracle: oracle_service,
+                oracle_repository: oracle_repository.clone(),
                 dba: DbaService::new(oracle_repository),
                 oracle_info: oracle_info_service,
                 saved_connections: saved_connection_service,
+                backup_restore,
+                agenda: agenda_service,
             });
             app.emit(
                 "system:backend-ready",
@@ -527,7 +988,33 @@ pub fn run() {
             connect_saved_oracle_connection,
             delete_saved_oracle_connection,
             get_diagnostics,
-            get_companies
+            get_companies,
+            get_backup_restore_capabilities,
+            list_backup_restore_schemas,
+            list_backup_restore_tables,
+            list_backup_restore_directories,
+            start_backup_restore_job,
+            preview_backup_restore_command,
+            get_backup_restore_job,
+            list_backup_restore_jobs,
+            cancel_backup_restore_job,
+            cancel_all_backup_restore_jobs,
+            has_active_backup_restore_jobs,
+            list_agenda_clients,
+            save_agenda_client,
+            delete_agenda_client,
+            list_agenda_professionals,
+            save_agenda_professional,
+            delete_agenda_professional,
+            list_agenda_appointments,
+            create_agenda_appointment,
+            delete_agenda_appointment,
+            get_agenda_password_status,
+            set_agenda_password,
+            verify_agenda_password,
+            change_agenda_password,
+            remove_agenda_password,
+            lock_agenda
         ])
         .run(tauri::generate_context!())
         .expect("error while running NewSiacDbManager");
@@ -535,7 +1022,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::IpcError;
+    use super::{IpcError, backup_restore_cancel_ipc_error, backup_restore_start_ipc_error};
     use crate::application::{
         dba::{DbaApplicationError, OracleUserCreationProgress},
         oracle::{OracleApplicationError, OracleDiagnostic},
@@ -622,6 +1109,62 @@ mod tests {
                 diagnostic(),
             )),
             "ORACLE_UNAVAILABLE",
+        );
+    }
+
+    #[test]
+    fn backup_restore_start_errors_map_to_specific_safe_codes() {
+        assert_eq!(
+            backup_restore_start_ipc_error(
+                "the maximum number of active jobs has been reached".to_owned()
+            )
+            .code,
+            "BACKUP_RESTORE_JOB_LIMIT"
+        );
+        assert_eq!(
+            backup_restore_start_ipc_error(
+                "Oracle utility is not available on this machine".to_owned()
+            )
+            .code,
+            "BACKUP_RESTORE_TOOL_UNAVAILABLE"
+        );
+        assert_eq!(
+            backup_restore_start_ipc_error("EXCLUDE is not supported in classic mode".to_owned())
+                .code,
+            "BACKUP_RESTORE_INVALID_REQUEST"
+        );
+        assert_eq!(
+            backup_restore_start_ipc_error("local dump file already exists: backup.dmp".to_owned())
+                .code,
+            "BACKUP_RESTORE_DUMP_ALREADY_EXISTS"
+        );
+        assert_eq!(
+            backup_restore_start_ipc_error("local dump file does not exist: backup.dmp".to_owned())
+                .code,
+            "BACKUP_RESTORE_DUMP_NOT_FOUND"
+        );
+
+        let conflict = backup_restore_start_ipc_error(format!(
+            "{}backup-restore-3",
+            crate::infrastructure::backup_restore::IMPORT_CONFLICT_ERROR_PREFIX
+        ));
+        assert_eq!(conflict.code, "BACKUP_RESTORE_IMPORT_CONFLICT");
+        assert_eq!(conflict.detail.as_deref(), Some("backup-restore-3"));
+    }
+
+    #[test]
+    fn backup_restore_cancel_errors_map_to_specific_safe_codes() {
+        assert_eq!(
+            backup_restore_cancel_ipc_error("job identifier was not found".to_owned()).code,
+            "BACKUP_RESTORE_JOB_NOT_FOUND"
+        );
+        assert_eq!(
+            backup_restore_cancel_ipc_error("job state transition is invalid".to_owned()).code,
+            "BACKUP_RESTORE_INVALID_TRANSITION"
+        );
+        assert_eq!(
+            backup_restore_cancel_ipc_error("something else".to_owned()).code,
+            "BACKUP_RESTORE_CANCEL_FAILED"
         );
     }
 }

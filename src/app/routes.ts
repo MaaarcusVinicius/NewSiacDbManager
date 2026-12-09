@@ -2,12 +2,14 @@ import type { LucideIcon } from "lucide-react";
 import {
   Activity,
   ArchiveRestore,
+  Briefcase,
   CalendarDays,
   Database,
   LayoutDashboard,
   Palette,
   Server,
   ShieldCheck,
+  Users,
 } from "lucide-react";
 
 export const appRoutes = [
@@ -22,6 +24,20 @@ export const appRoutes = [
     label: "Agenda",
     eyebrow: "Workspace",
     icon: CalendarDays,
+  },
+  {
+    id: "agenda-clients",
+    label: "Clientes",
+    eyebrow: "Workspace / Agenda",
+    icon: Users,
+    parentId: "agenda",
+  },
+  {
+    id: "agenda-professionals",
+    label: "Profissionais",
+    eyebrow: "Workspace / Agenda",
+    icon: Briefcase,
+    parentId: "agenda",
   },
   {
     id: "oracle",

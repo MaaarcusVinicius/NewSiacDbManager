@@ -11,6 +11,7 @@ import {
   killOracleSession,
   listSavedOracleConnections,
   saveOracleConnection,
+  startBackupRestoreJob,
 } from "./commands";
 import { useToastStore } from "@/stores/toast-store";
 import { useBackendActivityStore } from "@/stores/backend-activity-store";
@@ -156,6 +157,45 @@ describe("Oracle DBA mutation commands", () => {
 
     expect(invoke).toHaveBeenCalledWith("create_oracle_user", {
       username: "NOVO_USER",
+    });
+  });
+});
+
+describe("backup/restore commands", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useBackendActivityStore.setState({ pendingCount: 0 });
+  });
+
+  it("wraps the start-job arguments in the single `payload` key the Rust command expects", async () => {
+    vi.mocked(invoke).mockResolvedValue({ jobId: "br-1", snapshot: {} });
+    const request = {
+      operation: "export",
+      request: {
+        mode: "classic",
+        schema: "ADMIN",
+        destination: {
+          location: "local",
+          dumpPath: String.raw`D:\Backup\backup.dmp`,
+          logPath: String.raw`D:\Backup\backup.log`,
+        },
+        overwriteExisting: false,
+      },
+    } as const;
+
+    await startBackupRestoreJob({
+      request,
+      password: "typed-secret",
+      expectedGeneration: 7,
+    });
+
+    expect(invoke).toHaveBeenCalledWith("start_backup_restore_job", {
+      payload: {
+        request,
+        password: "typed-secret",
+        expectedGeneration: 7,
+        forceOverlap: false,
+      },
     });
   });
 });

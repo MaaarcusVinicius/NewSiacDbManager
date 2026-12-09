@@ -74,13 +74,12 @@ export function OracleParametersTab() {
   const errorMessage = useOracleInfoStore(
     (state) => state.parameters.errorMessage,
   );
+  const isLoaded = useOracleInfoStore(
+    (state) => state.parameters.isLoaded,
+  );
   const loadParameters = useOracleInfoStore(
     (state) => state.loadParameters,
   );
-
-  useEffect(() => {
-    void loadParameters();
-  }, [loadParameters]);
 
   return (
     <section
@@ -111,7 +110,7 @@ export function OracleParametersTab() {
             aria-hidden="true"
             className={isLoading ? "animate-spin motion-reduce:animate-none" : undefined}
           />
-          Atualizar
+          {isLoaded ? "Atualizar" : "Carregar"}
         </Button>
       </header>
 
@@ -127,7 +126,13 @@ export function OracleParametersTab() {
         </p>
       ) : null}
 
-      {!isLoading && !errorMessage && parameters.length === 0 ? (
+      {!isLoaded && !isLoading ? (
+        <p aria-live="polite" className="text-sm text-muted-foreground" role="status">
+          As informações ainda não foram carregadas. Clique em &ldquo;Carregar&rdquo; ou em &ldquo;Carregar todas as opções&rdquo;.
+        </p>
+      ) : null}
+
+      {isLoaded && !isLoading && !errorMessage && parameters.length === 0 ? (
         <p aria-live="polite" className="text-sm text-muted-foreground" role="status">
           Nenhum parâmetro Oracle foi encontrado.
         </p>

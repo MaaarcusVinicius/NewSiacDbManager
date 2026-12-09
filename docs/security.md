@@ -102,6 +102,23 @@
 - Mensagens IPC não incluem caminhos, SQL ou credenciais.
 - Logs locais não devem conter credenciais, SQL com valores ou dados pessoais.
 
+## Backup e restauração
+
+- Senha Oracle é digitada a cada operação, mantida apenas em memória controlada e nunca registrada em logs, auditoria, eventos, args ou comandos.
+- Execução sem shell: Rust inicia `exp/imp/expdp/impdp` diretamente com argumentos tipados/validados (allowlist de identificadores/nomes de arquivo/caminhos absolutos).
+- Uso pessoal, sem gate de verificação prévia por ferramenta: utilitário encontrado no `PATH` é usado diretamente, mas a senha só é enviada após banner + prompt exatos do utilitário correspondente; prompt ambíguo falha sem enviar segredo.
+- Cancelamento e fechamento: jobs podem ser cancelados por ID; ao fechar, o app solicita cancelamento e avisa. Resultado Data Pump não confirmado não é tratado como sucesso/cancelado.
+- Auditoria local (`backup-restore-audit.jsonl`) contém apenas metadados (jobId, operação, usuário/schema, modo, resultado, timestamp) — sem senha, SQL, valores, args de credencial ou dados do banco.
+- Erros Oracle originais (`ORA-xxxxx` + mensagem) são preservados e exibidos ao usuário para cópia/diagnóstico.
+
+
+## Módulo Agenda
+
+- Sem login de usuário e sem credencial master: o módulo usa uma **senha única** definida pelo operador, gravada somente como hash **argon2** na tabela local `agenda_access` (migration do Agenda). A senha/hash nunca é devolvida ao WebView; os commands só expõem `defined`/`unlocked`.
+- O gate é aplicado **no backend**: com senha definida e módulo bloqueado, os commands de dados retornam `AGENDA_LOCKED`. A tela de desbloqueio é apenas a UX correspondente.
+- Não há recuperação de senha pelo aplicativo: esquecê-la exige acesso ao arquivo SQLite local (fora do app) — risco avisado na tela de definição.
+- Todos os dados do módulo ficam no SQLite local; nenhum SQL, credencial ou dado de negócio sai em logs/auditoria. Exclusões exigem confirmação na UI, revalidação no service e auditoria prévia em `agenda-audit.jsonl` (alvo/resultado, sem valores).
+
 ## Fora do escopo atual
 
 Autenticação SIAC/SOAP, execução de SQL/DDL arbitrário, exportação/importação de

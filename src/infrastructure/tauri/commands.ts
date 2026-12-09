@@ -273,3 +273,355 @@ export function connectSavedOracleConnection(
 export function deleteSavedOracleConnection(id: number): Promise<void> {
   return invokeBackend<void>("delete_saved_oracle_connection", { id });
 }
+export type BackupRestoreMode = "classic" | "data_pump";
+
+export type BackupRestoreJobState =
+  | "starting"
+  | "running"
+  | "cancellation_requested"
+  | "success"
+  | "completed_with_warnings"
+  | "failed"
+  | "cancelled_confirmed"
+  | "outcome_unconfirmed";
+
+export interface BackupRestoreToolCapability {
+  name: string;
+  available: boolean;
+  path: string | null;
+}
+
+export interface BackupRestoreCapabilities {
+  tools: BackupRestoreToolCapability[];
+}
+
+export interface BackupRestoreConnectionSnapshot {
+  generation: number;
+  username: string;
+  serverIp: string;
+  service: string;
+  port: number;
+}
+
+export interface BackupRestoreJobSnapshot {
+  jobId: string;
+  operation: "export" | "import";
+  mode: BackupRestoreMode;
+  schema: string;
+  targetLabel: string;
+  connection: BackupRestoreConnectionSnapshot;
+  state: BackupRestoreJobState;
+  sequence: number;
+  stage: string;
+  safeOutput?: string | null;
+  diagnostic?: { code?: string | null; message: string } | null;
+  progressPercent?: number | null;
+  startedAtUnixMs: number;
+  finishedAtUnixMs?: number | null;
+}
+
+export interface BackupRestoreJobEvent {
+  jobId: string;
+  sequence: number;
+  timestampUnixMs: number;
+  stage: string;
+  state: BackupRestoreJobState;
+  safeOutput?: string | null;
+  diagnostic?: { code?: string | null; message: string } | null;
+  progressPercent?: number | null;
+}
+
+export interface OracleDirectoryOption {
+  directoryName: string;
+  directoryPath: string;
+}
+
+export type BackupRestoreTableFilter =
+  | { kind: "tables"; tables: string[] }
+  | { kind: "exclude"; tables: string[] };
+
+export interface BackupRestoreExportOptions {
+  constraints: boolean;
+  grants: boolean;
+  indexes: boolean;
+  triggers: boolean;
+  statistics: "none" | "estimate" | "compute";
+}
+
+export type BackupRestoreCompressionFormat = "zip";
+
+export type BackupRestoreExportDestination =
+  | { location: "local"; dumpPath: string; logPath: string }
+  | { location: "oracle_directory"; directory: string; dumpFilename: string; logFilename: string };
+
+export type BackupRestoreImportSource =
+  | { location: "local"; dumpPath: string; logPath: string }
+  | { location: "oracle_directory"; directory: string; dumpFilename: string; logFilename: string };
+
+export type BackupRestoreRequest =
+  | {
+      operation: "export";
+      request: {
+        mode: BackupRestoreMode;
+        schema: string;
+        filter?: BackupRestoreTableFilter | null;
+        destination: BackupRestoreExportDestination;
+        overwriteExisting?: boolean;
+        exportOptions?: BackupRestoreExportOptions;
+        compression?: BackupRestoreCompressionFormat | null;
+      };
+    }
+  | {
+      operation: "import";
+      request: {
+        mode: BackupRestoreMode;
+        sourceSchema: string;
+        destinationSchema: string;
+        filter?: BackupRestoreTableFilter | null;
+        source: BackupRestoreImportSource;
+        replaceExisting?: boolean;
+      };
+    };
+
+export interface StartBackupRestoreJobRequest {
+  request: BackupRestoreRequest;
+  password: string;
+  expectedGeneration: number;
+  forceOverlap?: boolean;
+}
+
+export interface BackupRestoreJobStartResponse {
+  jobId: string;
+  snapshot: BackupRestoreJobSnapshot;
+}
+
+export function getBackupRestoreCapabilities(): Promise<BackupRestoreCapabilities> {
+  return invokeBackend<BackupRestoreCapabilities>("get_backup_restore_capabilities");
+}
+
+export function listBackupRestoreSchemas(): Promise<string[]> {
+  return invokeBackend<string[]>("list_backup_restore_schemas");
+}
+
+export function listBackupRestoreTables(schema: string): Promise<string[]> {
+  return invokeBackend<string[]>("list_backup_restore_tables", { schema });
+}
+
+export function listBackupRestoreDirectories(): Promise<OracleDirectoryOption[]> {
+  return invokeBackend<OracleDirectoryOption[]>("list_backup_restore_directories");
+}
+
+export function startBackupRestoreJob(
+  request: StartBackupRestoreJobRequest,
+): Promise<BackupRestoreJobStartResponse> {
+  // The Rust command takes a single `payload` argument
+  // (`start_backup_restore_job(payload: StartBackupRestoreJobRequest)` in lib.rs).
+  return invokeBackend<BackupRestoreJobStartResponse>("start_backup_restore_job", {
+    payload: {
+      request: request.request,
+      password: request.password,
+      expectedGeneration: request.expectedGeneration,
+      forceOverlap: request.forceOverlap ?? false,
+    },
+  });
+}
+
+export function previewBackupRestoreCommand(
+  request: BackupRestoreRequest,
+  expectedGeneration: number,
+): Promise<string> {
+  return invokeBackend<string>("preview_backup_restore_command", {
+    request,
+    expectedGeneration,
+  });
+}
+
+export function getBackupRestoreJob(jobId: string): Promise<BackupRestoreJobSnapshot | null> {
+  return invokeBackend<BackupRestoreJobSnapshot | null>("get_backup_restore_job", { jobId });
+}
+
+export function listBackupRestoreJobs(): Promise<BackupRestoreJobSnapshot[]> {
+  return invokeBackend<BackupRestoreJobSnapshot[]>("list_backup_restore_jobs");
+}
+
+export function cancelBackupRestoreJob(jobId: string): Promise<BackupRestoreJobSnapshot> {
+  return invokeBackend<BackupRestoreJobSnapshot>("cancel_backup_restore_job", { jobId });
+}
+
+export function cancelAllBackupRestoreJobs(): Promise<boolean> {
+  return invokeBackend<boolean>("cancel_all_backup_restore_jobs");
+}
+
+export function hasActiveBackupRestoreJobs(): Promise<boolean> {
+  return invokeBackend<boolean>("has_active_backup_restore_jobs");
+}
+
+// ---------------------------------------------------------------------------
+// Módulo Agenda (SQLite local — ver NewAgenda/decisions.md)
+// ---------------------------------------------------------------------------
+
+export interface AgendaClient {
+  id: number;
+  name: string;
+  birthDate: string | null;
+  cpf: string | null;
+  rg: string | null;
+  cep: string | null;
+  address: string | null;
+  number: string | null;
+  complement: string | null;
+  district: string | null;
+  city: string | null;
+  uf: string | null;
+  phone: string | null;
+  phone2: string | null;
+  note: string | null;
+}
+
+export interface AgendaClientInput {
+  id?: number | null;
+  name: string;
+  birthDate?: string | null;
+  cpf?: string | null;
+  rg?: string | null;
+  cep?: string | null;
+  address?: string | null;
+  number?: string | null;
+  complement?: string | null;
+  district?: string | null;
+  city?: string | null;
+  uf?: string | null;
+  phone?: string | null;
+  phone2?: string | null;
+  note?: string | null;
+}
+
+export interface AgendaProfessional {
+  id: number;
+  name: string;
+  specialty: string | null;
+  contact: string | null;
+}
+
+export interface AgendaProfessionalInput {
+  id?: number | null;
+  name: string;
+  specialty?: string | null;
+  contact?: string | null;
+}
+
+export type AgendaAppointmentKind = "professional" | "personal";
+
+export interface AgendaAppointment {
+  id: number;
+  kind: AgendaAppointmentKind;
+  title: string | null;
+  clientId: number | null;
+  clientName: string | null;
+  professionalId: number | null;
+  professionalName: string | null;
+  startsAt: string;
+  endsAt: string;
+  note: string | null;
+}
+
+export interface AgendaAppointmentInput {
+  kind: AgendaAppointmentKind;
+  title?: string | null;
+  clientId?: number | null;
+  professionalId?: number | null;
+  startsAt: string;
+  endsAt: string;
+  note?: string | null;
+}
+
+export interface AgendaAppointmentFilter {
+  from?: string | null;
+  to?: string | null;
+  kind?: AgendaAppointmentKind | null;
+  professionalId?: number | null;
+  clientId?: number | null;
+}
+
+export interface AgendaPasswordStatus {
+  defined: boolean;
+  unlocked: boolean;
+}
+
+export function listAgendaClients(search?: string | null): Promise<AgendaClient[]> {
+  return invokeBackend<AgendaClient[]>("list_agenda_clients", {
+    search: search ?? null,
+  });
+}
+
+export function saveAgendaClient(input: AgendaClientInput): Promise<AgendaClient> {
+  return invokeBackend<AgendaClient>("save_agenda_client", { input });
+}
+
+export function deleteAgendaClient(id: number): Promise<void> {
+  return invokeBackend<void>("delete_agenda_client", { id });
+}
+
+export function listAgendaProfessionals(): Promise<AgendaProfessional[]> {
+  return invokeBackend<AgendaProfessional[]>("list_agenda_professionals");
+}
+
+export function saveAgendaProfessional(
+  input: AgendaProfessionalInput,
+): Promise<AgendaProfessional> {
+  return invokeBackend<AgendaProfessional>("save_agenda_professional", { input });
+}
+
+export function deleteAgendaProfessional(id: number): Promise<void> {
+  return invokeBackend<void>("delete_agenda_professional", { id });
+}
+
+export function listAgendaAppointments(
+  filter: AgendaAppointmentFilter,
+): Promise<AgendaAppointment[]> {
+  return invokeBackend<AgendaAppointment[]>("list_agenda_appointments", { filter });
+}
+
+export function createAgendaAppointment(
+  input: AgendaAppointmentInput,
+): Promise<AgendaAppointment> {
+  return invokeBackend<AgendaAppointment>("create_agenda_appointment", { input });
+}
+
+export function deleteAgendaAppointment(id: number): Promise<void> {
+  return invokeBackend<void>("delete_agenda_appointment", { id });
+}
+
+export function getAgendaPasswordStatus(): Promise<AgendaPasswordStatus> {
+  return invokeBackend<AgendaPasswordStatus>("get_agenda_password_status");
+}
+
+export function setAgendaPassword(password: string): Promise<AgendaPasswordStatus> {
+  return invokeBackend<AgendaPasswordStatus>("set_agenda_password", { password });
+}
+
+export function verifyAgendaPassword(password: string): Promise<AgendaPasswordStatus> {
+  return invokeBackend<AgendaPasswordStatus>("verify_agenda_password", { password });
+}
+
+export function changeAgendaPassword(
+  currentPassword: string,
+  newPassword: string,
+): Promise<AgendaPasswordStatus> {
+  return invokeBackend<AgendaPasswordStatus>("change_agenda_password", {
+    currentPassword,
+    newPassword,
+  });
+}
+
+export function removeAgendaPassword(
+  currentPassword: string,
+): Promise<AgendaPasswordStatus> {
+  return invokeBackend<AgendaPasswordStatus>("remove_agenda_password", {
+    currentPassword,
+  });
+}
+
+export function lockAgenda(): Promise<void> {
+  return invokeBackend<void>("lock_agenda");
+}

@@ -2,7 +2,10 @@ import { useEffect } from "react";
 import { AppShell } from "@/components/layout/AppShell";
 import { BackendLoadingOverlay } from "@/components/ui/backend-loading-overlay";
 import { ToastViewport } from "@/components/ui/toast";
+import { AgendaGate } from "@/features/agenda/AgendaGate";
 import { AgendaPage } from "@/features/agenda/AgendaPage";
+import { ClientsPage } from "@/features/agenda/ClientsPage";
+import { ProfessionalsPage } from "@/features/agenda/ProfessionalsPage";
 import { AppearancePage } from "@/features/appearance/AppearancePage";
 import { DbaUsersPage } from "@/features/dba/DbaUsersPage";
 import { OracleInfoPage } from "@/features/dba/OracleInfoPage";
@@ -38,7 +41,17 @@ export function App() {
         ) : activeView === "appearance" ? (
           <AppearancePage />
         ) : activeView === "agenda" ? (
-          <AgendaPage />
+          <AgendaGate>
+            <AgendaPage />
+          </AgendaGate>
+        ) : activeView === "agenda-clients" ? (
+          <AgendaGate>
+            <ClientsPage />
+          </AgendaGate>
+        ) : activeView === "agenda-professionals" ? (
+          <AgendaGate>
+            <ProfessionalsPage />
+          </AgendaGate>
         ) : (
           <OverviewPage onNavigate={navigateTo} />
         )}

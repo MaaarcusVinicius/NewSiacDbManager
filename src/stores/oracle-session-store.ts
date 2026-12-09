@@ -37,7 +37,8 @@ export const useOracleSessionStore = create<OracleSessionState>((set) => ({
       products: [],
       productsLoaded: false,
     }));
-    void useOracleInfoStore.getState().loadAll();
+    // Connecting only establishes the Oracle session. Information queries
+    // load on demand from the Informações Oracle page.
   },
   connectSaved: async (id) => {
     const connection = await connectSavedOracleConnection(id);
@@ -48,7 +49,6 @@ export const useOracleSessionStore = create<OracleSessionState>((set) => ({
       products: [],
       productsLoaded: false,
     }));
-    void useOracleInfoStore.getState().loadAll();
   },
   disconnect: async () => {
     await disconnectOracle();

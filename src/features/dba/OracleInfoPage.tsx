@@ -156,7 +156,7 @@ export function OracleInfoPage() {
             aria-hidden="true"
             className={isLoading ? "animate-spin motion-reduce:animate-none" : undefined}
           />
-          {isLoading ? "Carregando…" : "Carregar tudo"}
+          {isLoading ? "Carregando todas as opções…" : "Carregar todas as opções"}
         </Button>
       </header>
 

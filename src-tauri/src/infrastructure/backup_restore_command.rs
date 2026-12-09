@@ -1,7 +1,7 @@
 use std::{
     ffi::{OsStr, OsString},
     net::IpAddr,
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use thiserror::Error;
@@ -9,18 +9,10 @@ use thiserror::Error;
 use crate::{
     application::backup_restore::ConnectionSnapshot,
     domain::backup_restore::{
-        BackupMode, BackupRestoreRequest, BackupRestoreValidationError, ExportDestination,
-        ExportRequest, ImportRequest, ImportSource, OracleIdentifier, TableFilter,
+        BackupRestoreRequest, BackupRestoreValidationError, ExportDestination, ExportRequest,
+        ImportRequest, ImportSource, OracleIdentifier, TableFilter,
     },
 };
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OracleToolPaths {
-    pub exp: PathBuf,
-    pub imp: PathBuf,
-    pub expdp: PathBuf,
-    pub impdp: PathBuf,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BackupRestoreCommand {
@@ -44,11 +36,10 @@ impl BackupRestoreCommandBuilder {
     pub fn build(
         request: &BackupRestoreRequest,
         connection: &ConnectionSnapshot,
-        tools: &OracleToolPaths,
+        executable: &Path,
     ) -> Result<BackupRestoreCommand, BackupRestoreCommandBuildError> {
         request.validate()?;
 
-        let executable = select_executable(request, tools);
         if !executable.is_absolute() {
             return Err(BackupRestoreCommandBuildError::UtilityPathNotAbsolute);
         }
@@ -67,25 +58,6 @@ impl BackupRestoreCommandBuilder {
             executable: executable.to_path_buf(),
             arguments,
         })
-    }
-}
-
-fn select_executable<'a>(
-    request: &BackupRestoreRequest,
-    tools: &'a OracleToolPaths,
-) -> &'a PathBuf {
-    match (request, request_mode(request)) {
-        (BackupRestoreRequest::Export(_), BackupMode::Classic) => &tools.exp,
-        (BackupRestoreRequest::Import(_), BackupMode::Classic) => &tools.imp,
-        (BackupRestoreRequest::Export(_), BackupMode::DataPump) => &tools.expdp,
-        (BackupRestoreRequest::Import(_), BackupMode::DataPump) => &tools.impdp,
-    }
-}
-
-fn request_mode(request: &BackupRestoreRequest) -> BackupMode {
-    match request {
-        BackupRestoreRequest::Export(request) => request.mode,
-        BackupRestoreRequest::Import(request) => request.mode,
     }
 }
 
@@ -140,15 +112,17 @@ fn append_export_arguments(arguments: &mut Vec<OsString>, request: &ExportReques
                 _ => None,
             };
             append_filter_arguments(arguments, request.filter.as_ref(), table_filter_schema);
+            let options = &request.export_options;
             arguments.extend(
                 [
-                    "BUFFER=65536",
-                    "COMPRESS=Y",
-                    "GRANTS=Y",
-                    "STATISTICS=NONE",
-                    "INDEXES=N",
-                    "CONSTRAINTS=N",
-                    "ROWS=Y",
+                    "BUFFER=65536".to_owned(),
+                    "COMPRESS=Y".to_owned(),
+                    format!("GRANTS={}", yes_no(options.grants)),
+                    format!("STATISTICS={}", options.statistics.as_exp_parameter()),
+                    format!("INDEXES={}", yes_no(options.indexes)),
+                    format!("CONSTRAINTS={}", yes_no(options.constraints)),
+                    format!("TRIGGERS={}", yes_no(options.triggers)),
+                    "ROWS=Y".to_owned(),
                 ]
                 .into_iter()
                 .map(OsString::from),
@@ -166,11 +140,17 @@ fn append_export_arguments(arguments: &mut Vec<OsString>, request: &ExportReques
                 arguments.push(parameter("SCHEMAS", request.schema.as_str()));
             }
             append_filter_arguments(arguments, request.filter.as_ref(), Some(&request.schema));
-            arguments.extend(
-                ["EXCLUDE=STATISTICS", "EXCLUDE=INDEX", "EXCLUDE=CONSTRAINT"]
-                    .into_iter()
-                    .map(OsString::from),
-            );
+            let options = &request.export_options;
+            arguments.push(format!("STATISTICS={}", options.statistics.as_exp_parameter()).into());
+            if !options.indexes {
+                arguments.push("EXCLUDE=INDEX".into());
+            }
+            if !options.constraints {
+                arguments.push("EXCLUDE=CONSTRAINT".into());
+            }
+            if !options.triggers {
+                arguments.push("EXCLUDE=TRIGGER".into());
+            }
             if request.overwrite_existing {
                 arguments.push("REUSE_DUMPFILES=Y".into());
             }
@@ -263,6 +243,10 @@ fn append_filter_arguments(
     }
 }
 
+fn yes_no(value: bool) -> &'static str {
+    if value { "Y" } else { "N" }
+}
+
 fn parameter(name: &str, value: impl AsRef<OsStr>) -> OsString {
     let mut argument = OsString::from(name);
     argument.push("=");
@@ -272,15 +256,19 @@ fn parameter(name: &str, value: impl AsRef<OsStr>) -> OsString {
 
 #[cfg(test)]
 mod tests {
-    use super::{BackupRestoreCommandBuilder, OracleToolPaths};
+    use super::BackupRestoreCommandBuilder;
     use crate::{
         application::backup_restore::ConnectionSnapshot,
         domain::backup_restore::{
-            AbsoluteLocalPath, BackupMode, BackupRestoreRequest, ExportDestination, ExportRequest,
-            ImportRequest, ImportSource, OracleIdentifier, SafeFilename, TableFilter,
+            AbsoluteLocalPath, BackupMode, BackupRestoreRequest, ExportDestination, ExportOptions,
+            ExportRequest, ExportStatistics, ImportRequest, ImportSource, OracleIdentifier,
+            SafeFilename, TableFilter,
         },
     };
-    use std::{ffi::OsString, path::PathBuf};
+    use std::{
+        ffi::OsString,
+        path::{Path, PathBuf},
+    };
 
     fn identifier(value: &str) -> OracleIdentifier {
         OracleIdentifier::new(value).unwrap()
@@ -304,14 +292,22 @@ mod tests {
         }
     }
 
-    fn tools() -> OracleToolPaths {
-        let bin = std::env::temp_dir().join("oracle-tools");
-        OracleToolPaths {
-            exp: bin.join("exp.exe"),
-            imp: bin.join("imp.exe"),
-            expdp: bin.join("expdp.exe"),
-            impdp: bin.join("impdp.exe"),
-        }
+    fn tool_bin() -> PathBuf {
+        std::env::temp_dir().join("oracle-tools")
+    }
+
+    fn executable_for(request: &BackupRestoreRequest) -> PathBuf {
+        let name = match request {
+            BackupRestoreRequest::Export(request) => match request.mode {
+                BackupMode::Classic => "exp.exe",
+                BackupMode::DataPump => "expdp.exe",
+            },
+            BackupRestoreRequest::Import(request) => match request.mode {
+                BackupMode::Classic => "imp.exe",
+                BackupMode::DataPump => "impdp.exe",
+            },
+        };
+        tool_bin().join(name)
     }
 
     fn argument_strings(arguments: &[OsString]) -> Vec<String> {
@@ -322,7 +318,8 @@ mod tests {
     }
 
     fn build(request: &BackupRestoreRequest) -> super::BackupRestoreCommand {
-        BackupRestoreCommandBuilder::build(request, &connection(), &tools()).unwrap()
+        BackupRestoreCommandBuilder::build(request, &connection(), &executable_for(request))
+            .unwrap()
     }
 
     #[test]
@@ -339,10 +336,12 @@ mod tests {
                 log_path: local_path("siac-export.log"),
             },
             overwrite_existing: false,
+            export_options: ExportOptions::default(),
+            compression: None,
         });
 
         let command = build(&request);
-        assert_eq!(command.executable, tools().exp);
+        assert_eq!(command.executable, tool_bin().join("exp.exe"));
         assert_eq!(
             argument_strings(&command.arguments),
             vec![
@@ -356,6 +355,7 @@ mod tests {
                 "STATISTICS=NONE".to_owned(),
                 "INDEXES=N".to_owned(),
                 "CONSTRAINTS=N".to_owned(),
+                "TRIGGERS=Y".to_owned(),
                 "ROWS=Y".to_owned(),
             ]
         );
@@ -372,10 +372,12 @@ mod tests {
                 log_path: local_path("reporting-export.log"),
             },
             overwrite_existing: false,
+            export_options: ExportOptions::default(),
+            compression: None,
         });
 
         let command = build(&request);
-        assert_eq!(command.executable, tools().exp);
+        assert_eq!(command.executable, tool_bin().join("exp.exe"));
         assert!(
             command
                 .arguments
@@ -399,7 +401,7 @@ mod tests {
         });
 
         let command = build(&request);
-        assert_eq!(command.executable, tools().imp);
+        assert_eq!(command.executable, tool_bin().join("imp.exe"));
         assert_eq!(
             argument_strings(&command.arguments),
             vec![
@@ -442,10 +444,12 @@ mod tests {
                 log_filename: filename("siac-export.log"),
             },
             overwrite_existing: true,
+            export_options: ExportOptions::default(),
+            compression: None,
         });
 
         let command = build(&request);
-        assert_eq!(command.executable, tools().expdp);
+        assert_eq!(command.executable, tool_bin().join("expdp.exe"));
         assert_eq!(
             argument_strings(&command.arguments),
             vec![
@@ -456,7 +460,7 @@ mod tests {
                 "SCHEMAS=SIAC",
                 "EXCLUDE=TABLE:\"IN('AUDIT_LOG')\"",
                 "EXCLUDE=TABLE:\"IN('TEMP_DATA')\"",
-                "EXCLUDE=STATISTICS",
+                "STATISTICS=NONE",
                 "EXCLUDE=INDEX",
                 "EXCLUDE=CONSTRAINT",
                 "REUSE_DUMPFILES=Y",
@@ -476,6 +480,8 @@ mod tests {
                 log_filename: filename("siac-export.log"),
             },
             overwrite_existing: false,
+            export_options: ExportOptions::default(),
+            compression: None,
         });
 
         let command = build(&request);
@@ -595,7 +601,7 @@ mod tests {
         });
 
         let command = build(&request);
-        assert_eq!(command.executable, tools().impdp);
+        assert_eq!(command.executable, tool_bin().join("impdp.exe"));
         assert_eq!(
             argument_strings(&command.arguments),
             vec![
@@ -636,6 +642,8 @@ mod tests {
                 log_path: local_path("siac-export.log"),
             },
             overwrite_existing: true,
+            export_options: ExportOptions::default(),
+            compression: None,
         });
 
         let command = build(&request);
@@ -680,11 +688,12 @@ mod tests {
                 log_path: local_path("siac-export.log"),
             },
             overwrite_existing: false,
+            export_options: ExportOptions::default(),
+            compression: None,
         });
-        let mut relative_tools = tools();
-        relative_tools.exp = PathBuf::from("exp.exe");
         assert!(
-            BackupRestoreCommandBuilder::build(&request, &connection(), &relative_tools).is_err()
+            BackupRestoreCommandBuilder::build(&request, &connection(), Path::new("exp.exe"))
+                .is_err()
         );
 
         let invalid = BackupRestoreRequest::Export(ExportRequest {
@@ -697,7 +706,112 @@ mod tests {
                 log_filename: filename("siac-export.log"),
             },
             overwrite_existing: false,
+            export_options: ExportOptions::default(),
+            compression: None,
         });
-        assert!(BackupRestoreCommandBuilder::build(&invalid, &connection(), &tools()).is_err());
+        assert!(
+            BackupRestoreCommandBuilder::build(&invalid, &connection(), &executable_for(&invalid))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn classic_export_maps_explicit_options_to_flags() {
+        let request = BackupRestoreRequest::Export(ExportRequest {
+            mode: BackupMode::Classic,
+            schema: identifier("SIAC"),
+            filter: None,
+            destination: ExportDestination::Local {
+                dump_path: local_path("siac.dmp"),
+                log_path: local_path("siac-export.log"),
+            },
+            overwrite_existing: false,
+            export_options: ExportOptions {
+                constraints: true,
+                grants: false,
+                indexes: true,
+                triggers: false,
+                statistics: ExportStatistics::Estimate,
+            },
+            compression: None,
+        });
+
+        let args = argument_strings(&build(&request).arguments);
+        for expected in [
+            "GRANTS=N",
+            "STATISTICS=ESTIMATE",
+            "INDEXES=Y",
+            "CONSTRAINTS=Y",
+            "TRIGGERS=N",
+        ] {
+            assert!(
+                args.iter().any(|arg| arg == expected),
+                "missing {expected}: {args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn datapump_export_omits_object_excludes_when_options_are_enabled() {
+        let request = BackupRestoreRequest::Export(ExportRequest {
+            mode: BackupMode::DataPump,
+            schema: identifier("SIAC"),
+            filter: None,
+            destination: ExportDestination::OracleDirectory {
+                directory: identifier("BACKUP_DIR"),
+                dump_filename: filename("siac.dmp"),
+                log_filename: filename("siac-export.log"),
+            },
+            overwrite_existing: false,
+            export_options: ExportOptions {
+                constraints: true,
+                grants: true,
+                indexes: true,
+                triggers: true,
+                statistics: ExportStatistics::Compute,
+            },
+            compression: None,
+        });
+
+        let args = argument_strings(&build(&request).arguments);
+        assert!(
+            args.iter().any(|arg| arg == "STATISTICS=COMPUTE"),
+            "{args:?}"
+        );
+        for forbidden in [
+            "EXCLUDE=INDEX",
+            "EXCLUDE=CONSTRAINT",
+            "EXCLUDE=TRIGGER",
+            "EXCLUDE=STATISTICS",
+        ] {
+            assert!(
+                !args.iter().any(|arg| arg == forbidden),
+                "unexpected {forbidden}: {args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn builder_needs_only_the_selected_executable_path() {
+        // A station may have only the classic utilities installed; building a
+        // classic export command must not require imp/expdp/impdp paths.
+        let request = BackupRestoreRequest::Export(ExportRequest {
+            mode: BackupMode::Classic,
+            schema: identifier("SIAC"),
+            filter: None,
+            destination: ExportDestination::Local {
+                dump_path: local_path("siac.dmp"),
+                log_path: local_path("siac-export.log"),
+            },
+            overwrite_existing: false,
+            export_options: ExportOptions::default(),
+            compression: None,
+        });
+        let executable = std::env::temp_dir().join("oracle-tools").join("exp.exe");
+
+        let command =
+            BackupRestoreCommandBuilder::build(&request, &connection(), &executable).unwrap();
+
+        assert_eq!(command.executable, executable);
     }
 }

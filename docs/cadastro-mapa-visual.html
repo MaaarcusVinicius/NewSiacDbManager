@@ -1,0 +1,457 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mapa Cadastral — NewSiacDbManager</title>
+<style>
+  :root{
+    --bg:#070d16; --bg2:#0b1420; --panel:#0f1b29; --panel2:#132335; --line:#22374d; --line2:#1a2c40;
+    --ink:#e8eff7; --muted:#9db2c6; --faint:#6b8299;
+    --azul:#38bdf8; --azul-bg:rgba(56,189,248,.10);
+    --verde:#34d399; --verde-bg:rgba(52,211,153,.10);
+    --ambar:#fbbf24; --ambar-bg:rgba(251,191,36,.10);
+    --vermelho:#fb7185; --vermelho-bg:rgba(251,113,133,.10);
+    --radius:16px;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:radial-gradient(1200px 500px at 20% -10%,#10263d 0%,var(--bg) 55%);color:var(--ink);
+       font-family:"Segoe UI",system-ui,-apple-system,Arial,sans-serif;-webkit-font-smoothing:antialiased}
+  code{font-family:Consolas,"Cascadia Mono",monospace;font-size:.86em;background:#16283c;border:1px solid var(--line);
+       color:#bfe3ff;border-radius:6px;padding:1px 6px;white-space:nowrap}
+  .wrap{max-width:1240px;margin:0 auto;padding:0 24px}
+
+  /* ---------- hero ---------- */
+  header{padding:38px 0 26px}
+  .eyebrow{letter-spacing:.18em;font-size:11px;font-weight:700;color:var(--azul);text-transform:uppercase}
+  header h1{margin:8px 0 10px;font-size:34px;line-height:1.15;letter-spacing:-.02em}
+  header p{margin:0;color:var(--muted);font-size:14.5px;line-height:1.65;max-width:860px}
+  .hero-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-top:24px}
+  .stat{background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:var(--radius);padding:16px 18px}
+  .stat b{display:block;font-size:26px;letter-spacing:-.02em}
+  .stat span{color:var(--muted);font-size:12.5px;line-height:1.4;display:block;margin-top:3px}
+  .stat.c-azul b{color:var(--azul)} .stat.c-verde b{color:var(--verde)} .stat.c-ambar b{color:var(--ambar)}
+
+  /* ---------- nav ---------- */
+  nav{position:sticky;top:0;z-index:10;background:rgba(7,13,22,.86);backdrop-filter:blur(10px);
+      border-top:1px solid var(--line2);border-bottom:1px solid var(--line2)}
+  nav .wrap{display:flex;gap:8px;flex-wrap:wrap;padding-top:12px;padding-bottom:12px}
+  nav button{border:1px solid var(--line);background:var(--panel);color:var(--muted);padding:9px 18px;border-radius:999px;
+             font-size:13.5px;font-weight:700;cursor:pointer;transition:.15s}
+  nav button:hover{color:var(--ink);border-color:#35506e}
+  nav button[aria-selected="true"]{background:var(--azul);border-color:var(--azul);color:#04263b}
+  nav button[data-tab="produtos"][aria-selected="true"]{background:var(--verde);border-color:var(--verde);color:#022c1e}
+  nav button[data-tab="servicos"][aria-selected="true"]{background:var(--ambar);border-color:var(--ambar);color:#3a2802}
+
+  /* ---------- layout ---------- */
+  main{padding:26px 0 54px}
+  section[hidden]{display:none}
+  h2{font-size:21px;margin:26px 0 6px;letter-spacing:-.01em;display:flex;align-items:center;gap:10px}
+  h2::before{content:"";width:5px;height:22px;border-radius:3px;background:var(--azul)}
+  .s-produtos h2::before{background:var(--verde)} .s-servicos h2::before{background:var(--ambar)}
+  h3.sub{font-size:15px;margin:26px 0 10px;color:#cfe0ef}
+  .lead{color:var(--muted);font-size:13.5px;line-height:1.65;margin:0 0 16px;max-width:900px}
+  .muted{color:var(--muted);font-size:12.5px;line-height:1.6}
+
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:16px;margin:4px 0 8px}
+  .card{background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:var(--radius);padding:20px;position:relative;overflow:hidden}
+  .card::before{content:"";position:absolute;inset:0 0 auto 0;height:4px;background:var(--azul)}
+  .card.a-verde::before{background:var(--verde)} .card.a-ambar::before{background:var(--ambar)}
+  .card .tag{font-size:11px;font-weight:800;letter-spacing:.14em;text-transform:uppercase;color:var(--azul)}
+  .card.a-verde .tag{color:var(--verde)} .card.a-ambar .tag{color:var(--ambar)}
+  .card h3{margin:8px 0 8px;font-size:18px}
+  .card p{margin:0;color:var(--muted);font-size:13.5px;line-height:1.6}
+  .card ul{list-style:none;margin:14px 0 0;padding:12px 0 0;border-top:1px solid var(--line2);display:grid;gap:6px}
+  .card li{display:flex;justify-content:space-between;gap:14px;font-size:12.5px;color:var(--muted)}
+  .card li b{color:var(--ink);font-family:Consolas,monospace;font-weight:600;text-align:right}
+
+  /* ---------- tabelas ---------- */
+  .tbl{overflow-x:auto;border:1px solid var(--line);border-radius:var(--radius);background:var(--panel)}
+  table{width:100%;border-collapse:collapse;font-size:13px;min-width:640px}
+  th{background:#16283c;color:#cfe0ef;text-align:left;padding:11px 14px;font-size:12px;letter-spacing:.04em;text-transform:uppercase;white-space:nowrap}
+  td{padding:10px 14px;border-top:1px solid var(--line2);vertical-align:top;line-height:1.55;color:#dbe7f2}
+  tbody tr:nth-child(even) td{background:rgba(255,255,255,.018)}
+  tbody tr:hover td{background:rgba(56,189,248,.05)}
+  td.num,th.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+  .pk{color:var(--ambar);font-weight:700;font-size:11px;border:1px solid rgba(251,191,36,.45);border-radius:6px;padding:1px 7px;white-space:nowrap}
+  .fk{color:var(--azul);font-weight:700;font-size:11px;border:1px solid rgba(56,189,248,.45);border-radius:6px;padding:1px 7px;white-space:nowrap}
+  .bad{color:var(--vermelho);font-weight:700}
+
+  /* ---------- chips de papéis ---------- */
+  .roles{display:grid;grid-template-columns:repeat(auto-fill,minmax(215px,1fr));gap:10px;margin:12px 0}
+  .role{background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--azul);border-radius:12px;padding:11px 14px}
+  .role b{font-family:Consolas,monospace;font-size:17px;color:var(--azul)}
+  .role span{display:block;font-size:13px;margin-top:2px}
+  .role small{color:var(--faint);font-size:11.5px}
+  .role.hot{border-left-color:var(--ambar)} .role.hot b{color:var(--ambar)}
+
+  /* ---------- fluxo ---------- */
+  .flow{display:flex;flex-wrap:wrap;align-items:stretch;gap:10px;margin:14px 0}
+  .box{flex:1 1 160px;background:var(--panel);border:1.5px solid var(--line);border-radius:14px;padding:14px;text-align:center;font-weight:700;font-size:13.5px}
+  .box small{display:block;font-weight:400;color:var(--muted);font-size:11.5px;margin-top:4px;line-height:1.45}
+  .box.azul{border-color:rgba(56,189,248,.55);background:var(--azul-bg)}
+  .box.verde{border-color:rgba(52,211,153,.55);background:var(--verde-bg)}
+  .box.ambar{border-color:rgba(251,191,36,.55);background:var(--ambar-bg)}
+  .arrow{align-self:center;color:var(--faint);font-weight:800;font-size:18px}
+
+  /* ---------- avisos ---------- */
+  .warn{background:var(--vermelho-bg);border:1px solid rgba(251,113,133,.4);border-radius:var(--radius);padding:15px 18px;font-size:13.5px;line-height:1.65;margin:16px 0}
+  .warn b{color:var(--vermelho)}
+  .note{background:var(--ambar-bg);border:1px solid rgba(251,191,36,.4);border-radius:var(--radius);padding:15px 18px;font-size:13.5px;line-height:1.65;margin:16px 0}
+  .note b{color:var(--ambar)}
+  .checks{list-style:none;margin:12px 0;padding:0;display:grid;gap:9px}
+  .checks li{background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--vermelho);border-radius:12px;padding:11px 15px;font-size:13.5px;line-height:1.6;color:#dbe7f2}
+  footer{border-top:1px solid var(--line2);padding:20px 0 34px;color:var(--faint);font-size:12px;line-height:1.7}
+  @media print{
+    body{background:#fff;color:#111} nav{display:none} section[hidden]{display:block}
+    .card,.stat,.tbl,.role,.box,.checks li{background:#fff;border-color:#bbb}
+  }
+</style>
+</head>
+<body>
+
+<header><div class="wrap">
+  <div class="eyebrow">NewSiacDbManager · Oracle ORCL · Mapa cadastral</div>
+  <h1>Pessoas, Produtos e Serviços</h1>
+  <p>O domínio cadastral do banco separado por função. Fontes: metadados do Oracle + formulários Delphi do ERP Siac
+     (<code>C:\sistemas\Siac</code>, <code>OS</code>). Documento completo com inventário de 1.180 colunas:
+     <code>docs/cadastro-banco-dados.md</code>.</p>
+  <div class="hero-stats">
+    <div class="stat c-azul"><b>282</b><span>colunas em <code>CADASTROS</code> — PF e PJ na mesma ficha</span></div>
+    <div class="stat c-verde"><b>442</b><span>colunas em <code>PRODUTOS</code> — produto e serviço</span></div>
+    <div class="stat c-ambar"><b>13</b><span>serviços no SUPLEMENTO (<code>TIPO_CADASTRO='S'</code>) frente a 20.645 produtos</span></div>
+    <div class="stat"><b>12</b><span>papéis de cadastro (cliente, fornecedor, transportadora, avalista…)</span></div>
+  </div>
+</div></header>
+
+<nav><div class="wrap" role="tablist" aria-label="Funções cadastrais">
+  <button role="tab" aria-selected="true" data-tab="visao">Visão geral</button>
+  <button role="tab" aria-selected="false" data-tab="pessoas">Pessoas · PF/PJ</button>
+  <button role="tab" aria-selected="false" data-tab="produtos">Produtos</button>
+  <button role="tab" aria-selected="false" data-tab="servicos">Serviços</button>
+  <button role="tab" aria-selected="false" data-tab="relacoes">Relações e integridade</button>
+</div></nav>
+
+<main><div class="wrap">
+
+  <!-- VISÃO GERAL -->
+  <section id="visao">
+    <div class="cards">
+      <div class="card">
+        <div class="tag">Função 01 · Pessoas</div>
+        <h3>Física e Jurídica</h3>
+        <p>Uma única ficha (<code>CADASTROS</code>) para PF e PJ. O tipo vem de <code>TIPO_PESSOA</code> (J/F/O) e o papel — cliente, fornecedor, transportadora… — de <code>TIPO_CADASTRO</code>.</p>
+        <ul>
+          <li><span>Tabela principal</span><b>CADASTROS</b></li>
+          <li><span>Colunas</span><b>282 + 182 (CADASTROS1)</b></li>
+          <li><span>Documento (PK)</span><b>CPF/CNPJ + compl.</b></li>
+          <li><span>Forms ERP</span><b>Clientes · Fornecedores</b></li>
+        </ul>
+      </div>
+      <div class="card a-verde">
+        <div class="tag">Função 02 · Produtos</div>
+        <h3>A ficha do produto</h3>
+        <p><code>PRODUTOS</code> guarda a ficha; <code>PRODUTOS_EMPRESAS</code> e <code>ESTOQUES</code> guardam o que varia por empresa (fiscal, saldo e preço). Fabricante/fornecedor são cadastros de pessoas.</p>
+        <ul>
+          <li><span>Tabela principal</span><b>PRODUTOS</b></li>
+          <li><span>Colunas</span><b>442 + 38 + 53</b></li>
+          <li><span>Chave</span><b>PRODUTO_ID</b></li>
+          <li><span>Forms ERP</span><b>Produtos · AltProdutos</b></li>
+        </ul>
+      </div>
+      <div class="card a-ambar">
+        <div class="tag">Função 03 · Serviços</div>
+        <h3>Serviço é produto especial</h3>
+        <p>Não existe tabela de serviços: o serviço é um <code>PRODUTOS</code> com <code>TIPO_CADASTRO='S'</code>, cadastrado no form <code>CadastroServicos</code> e executado nas ordens de serviço (<code>OS_*</code>).</p>
+        <ul>
+          <li><span>Tabela principal</span><b>PRODUTOS (S)</b></li>
+          <li><span>Execução</span><b>OS_CAPA_OS · OS_ITENS_OS</b></li>
+          <li><span>Fiscal</span><b>ISSQN · NFSe · CNAE</b></li>
+          <li><span>Form ERP</span><b>CadastroServicos</b></li>
+        </ul>
+      </div>
+    </div>
+
+    <h2>Schemas: ADMIN × SIAC_SUPLEMENTO</h2>
+    <p class="lead">As mesmas tabelas existem nos dois schemas. O <code>ADMIN</code> é recorte de 1 empresa (base de gestão); o <code>SIAC_SUPLEMENTO</code> é a base completa — e é lá que a integridade fecha.</p>
+    <div class="tbl"><table>
+      <thead><tr><th>Tabela</th><th class="num">Colunas</th><th class="num">ADMIN</th><th class="num">SUPLEMENTO</th><th>Leitura</th></tr></thead>
+      <tbody>
+        <tr><td><code>CADASTROS</code></td><td class="num">282</td><td class="num">102</td><td class="num">11.478</td><td>Volume real só no SUPLEMENTO</td></tr>
+        <tr><td><code>CADASTROS1</code></td><td class="num">182</td><td class="num">2.314</td><td class="num">11.468</td><td><span class="bad">2.212 órfãos no ADMIN</span> (sem FK) · 0 no SUPLEMENTO</td></tr>
+        <tr><td><code>PRODUTOS</code></td><td class="num">442</td><td class="num">108</td><td class="num">20.658</td><td>108 = 105 produtos + 3 serviços (ADMIN)</td></tr>
+        <tr><td><code>PRODUTOS_EMPRESAS</code></td><td class="num">38</td><td class="num">108</td><td class="num">61.974</td><td>~3 empresas por produto no SUPLEMENTO</td></tr>
+      </tbody>
+    </table></div>
+    <div class="warn"><b>Decisão pendente nº 1:</b> definir o schema alvo do NewSiacDbManager antes de desenhar as telas — os números acima mudam qualquer tela de listagem/busca.</div>
+  </section>
+
+  <!-- PESSOAS PF/PJ -->
+  <section id="pessoas" hidden>
+    <h2>Pessoas — uma ficha para PF e PJ</h2>
+    <div class="flow">
+      <div class="box azul">CADASTROS<small>282 colunas · PK id + complemento</small></div><span class="arrow">→</span>
+      <div class="box"><code>TIPO_PESSOA='J'</code><small>Jurídica (default)</small></div>
+      <div class="box"><code>TIPO_PESSOA='F'</code><small>Física</small></div>
+      <div class="box"><code>TIPO_PESSOA='O'</code><small>Outros</small></div>
+      <div class="box"><code>TIPO_PESSOA='L'</code><small>legado — CHECK aceita, sem uso atual</small></div>
+    </div>
+    <p class="lead">O documento (CPF/CNPJ) vive na PK: <code>CADASTRO_ID VARCHAR2(18)</code> com máscara F/J no form, mais <code>COMPL_CADASTRO_ID</code> para registros irmãos do mesmo documento. <code>Clientes.pas</code> e <code>Fornecedores.pas</code> são telas diferentes sobre os mesmos datasets.</p>
+
+    <h3 class="sub">Papel do cadastro — <code>TIPO_CADASTRO</code></h3>
+    <div class="roles">
+      <div class="role"><b>A</b><span>Cliente / Fornecedor / Indústria</span><small>1.163 cadastros (SUP)</small></div>
+      <div class="role"><b>B</b><span>Fornecedor / Indústria</span><small>1.785</small></div>
+      <div class="role"><b>C</b><span>Cliente</span><small>6.371 — o mais comum</small></div>
+      <div class="role"><b>D</b><span>Cliente / Transportadora</span><small>17</small></div>
+      <div class="role"><b>E</b><span>Fornecedor / Convênio</span><small>0</small></div>
+      <div class="role"><b>F</b><span>Fornecedor</span><small>1.966</small></div>
+      <div class="role"><b>I</b><span>Indústria</span><small>2</small></div>
+      <div class="role"><b>O</b><span>Convênio</span><small>11</small></div>
+      <div class="role"><b>T</b><span>Transportadora</span><small>144</small></div>
+      <div class="role hot"><b>L</b><span>Avalista (garantidor)</span><small>14 · evidência: Clientes.pas</small></div>
+      <div class="role hot"><b>R</b><span>Operadora de cartão</span><small>1 · evidência: Fornecedores.pas</small></div>
+      <div class="role hot"><b>P</b><span>Responsável técnico</span><small>1 · evidência: Fornecedores.pas</small></div>
+    </div>
+    <div class="note"><b>Não há papel “Prestador de Serviços”</b> no <code>TIPO_CADASTRO</code>. Execução de serviço é do módulo OS (aba Serviços) — não confundir com <code>P</code> (responsável técnico cadastral).</div>
+
+    <h3 class="sub">PF × PJ dentro da ficha</h3>
+    <div class="tbl"><table>
+      <thead><tr><th style="width:190px">Aplicabilidade</th><th>Colunas (predominante — inferido; o banco não impõe por tipo)</th></tr></thead>
+      <tbody>
+        <tr><td><b>Comuns</b></td><td>Nome/razão social, endereços FAT+COB, contatos, condições comerciais, crédito/cobrança, referências, vínculo com empresa, auditoria</td></tr>
+        <tr><td><b>Predominante PF</b></td><td>Identidade/órgão/expedição, nascimento, estado civil, sexo, nacionalidade/naturalidade, bloco <b>cônjuge</b> completo, pai/mãe, tempo de residência, renda do cônjuge</td></tr>
+        <tr><td><b>Predominante PJ</b></td><td>Inscrição estadual, tipo de IE, fundação da empresa, SUFRAMA, ICMS/substituição tributária, região</td></tr>
+        <tr><td><b>Sócios 1–3</b></td><td>Bloco repetido 3× (nome, CPF, RG, nascimento, endereço, fone) — vale para PF e PJ</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3 class="sub">Tabelas do domínio</h3>
+    <div class="tbl"><table>
+      <thead><tr><th>Tabela</th><th class="num">Col.</th><th>Papel</th><th>Chave / vínculo</th></tr></thead>
+      <tbody>
+        <tr><td><code>CADASTROS</code></td><td class="num">282</td><td>Ficha principal PF/PJ</td><td><span class="pk">PK</span> id+compl · <span class="fk">FK</span> empresa, cidades, condição, rota, tipos cliente/fornecedor, vendedor, portador</td></tr>
+        <tr><td><code>CADASTROS1</code></td><td class="num">182</td><td>Extensão 1:1 — fiscal, contatos por área, banco/PIX, convênios, prazos/descontos 7–12</td><td><span class="pk">PK</span> idem · <span class="bad">sem FK</span></td></tr>
+        <tr><td><code>CADASTROS_COMPL</code></td><td class="num">6</td><td>Complemento esparso: última compra + auditoria (~metade dos cadastros)</td><td><span class="pk">PK</span> idem · <span class="fk">FK→CADASTROS</span></td></tr>
+        <tr><td><code>CADASTROS_EMPRESAS</code></td><td class="num">9</td><td>Cadastro × empresa: situação especial fiscal (ICMS/IPI/ISSQN/PIS) e plano de contas</td><td><span class="pk">PK tripla</span> · <span class="fk">FK</span> cadastro + empresa</td></tr>
+        <tr><td><code>UTILIZACOES_CADASTROS</code></td><td class="num">3</td><td>Papéis de uso — <span class="bad">morto: 0 linhas</span>, sem FKs</td><td>ignorar — usar <code>TIPO_CADASTRO</code></td></tr>
+        <tr><td><code>CADASTROS_HIST</code></td><td class="num">5</td><td>Histórico campo a campo (10 campos, via trigger AFTER UPDATE)</td><td><span class="fk">FK→CADASTROS</span></td></tr>
+        <tr><td><code>CADASTROS_AUD_JN</code></td><td class="num">163</td><td>Jornal da linha antiga em UPDATE/DELETE (157 colunas + sessão)</td><td>trigger no <code>CADASTROS</code></td></tr>
+      </tbody>
+    </table></div>
+    <p class="muted"><code>SITUACAO</code> é texto livre (Normal / Inativo / Só à vista), sem CHECK.</p>
+
+    <h3 class="sub">Anatomia do form — 9 abas (<code>TFormClientes</code>)</h3>
+    <div class="chips">
+      <span class="chip">Dados Principais</span><span class="chip">Dados Principais 1</span><span class="chip">Endereços</span>
+      <span class="chip">Dados Comerciais</span><span class="chip">Dados Pessoais</span><span class="chip">Internet</span>
+      <span class="chip">Cônjuge</span><span class="chip">Dados complementares</span><span class="chip">Dados especiais</span>
+    </div>
+    <p class="muted">As abas lado a lado formam a ficha PF/PJ; os mesmos datasets (<code>QCadastroCompl</code>/<code>QCadastro1Compl</code> no módulo compartilhado <code>_ModuloCadastro</code>) alimentam <code>Fornecedores.pas</code>.</p>
+
+    <h3 class="sub">Datasets locais do form</h3>
+    <div class="tbl"><table>
+      <thead><tr><th>Dataset</th><th>Tabelas</th><th>Uso</th></tr></thead>
+      <tbody>
+        <tr><td><code>QClientes</code> (listagem)</td><td><code>CADASTROS</code> LEFT JOIN <code>CADASTROS_COMPL</code></td><td>Pesquisa de clientes (tipos A/C/O/D/E) — a última compra vem do <code>COMPL</code></td></tr>
+        <tr><td><code>QUtilizacoes_Cadastros</code></td><td><code>UTILIZACOES_CADASTROS ⋈ CADASTROS ⋈ UTILIZACOES</code></td><td>Grid de utilizações (0 linhas no ADMIN, mesmo assim o form edita)</td></tr>
+        <tr><td><code>QImagensClientes</code></td><td><code>IMAGENS_CLIENTES</code></td><td>Aba de imagens</td></tr>
+        <tr><td><code>QryHistoricoAlteracoes</code></td><td><code>CADASTROS_AUD_JN</code></td><td>Aba Histórico (ordem decrescente de alteração)</td></tr>
+        <tr><td><code>QClientesRemetente</code></td><td><code>CADASTROS</code></td><td>Remetente/destinatário COT de terceiros</td></tr>
+        <tr><td>direto no <code>.pas</code></td><td><code>CADASTROS_HIST</code></td><td>Bloqueia reeditar campo restrito já alterado hoje (+ manutenção no gravar)</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3 class="sub">Lookups chamados (pesquisas e botões)</h3>
+    <div class="tbl"><table>
+      <thead><tr><th>Campo</th><th>Tabela lookup</th><th>PK · colunas · linhas (ADMIN)</th><th>FK?</th></tr></thead>
+      <tbody>
+        <tr><td>Cidades FAT/COB + sócio/conjuge/pai-mãe/trabalho/referência (11 botões)</td><td><code>CIDADES</code></td><td><code>CIDADE_ID</code> · 19 · 11.667</td><td>só FAT/COB</td></tr>
+        <tr><td><code>CONDICAO_ID</code> / <code>CONDICAO_ACUMULATIVO</code></td><td><code>CONDICOES</code></td><td><code>CONDICAO_ID</code> · 67 · 63</td><td>sim / não</td></tr>
+        <tr><td><code>PORTADOR_ID</code></td><td><code>PORTADORES</code></td><td><code>PORTADOR_ID</code> · 62 · 7</td><td><span class="fk">FK</span></td></tr>
+        <tr><td><code>REGIAO_ID</code></td><td><code>REGIOES</code></td><td><code>REGIAO_ID</code> · 6 · 1</td><td><span class="bad">não</span></td></tr>
+        <tr><td><code>ROTA_ID</code></td><td><code>ROTAS</code></td><td><code>ROTA_ID</code> · 11 · 3</td><td><span class="fk">FK</span></td></tr>
+        <tr><td><code>TIPO_CLIENTE_ID</code> (“grupo de clientes” do form)</td><td><code>TIPOS_CLIENTES</code></td><td><code>TIPO_CLIENTE_ID</code> · 7 · 5</td><td><span class="fk">FK</span></td></tr>
+        <tr><td><code>VENDEDOR_ID</code> / externo</td><td><code>FUNCIONARIOS</code></td><td><code>FUNCIONARIO_ID</code> · 118 · 22</td><td>sim / não</td></tr>
+        <tr><td><code>SEGMENTO_ID</code>, <code>RETENCAO_FEDERAL_ID</code>, <code>PAIS_FAT_ID</code> (no CADASTROS1)</td><td><code>SEGMENTOS</code> · <code>RETENCOES_FEDERAIS</code> · <code>PAISES</code></td><td>120 · 1 · 5 linhas</td><td>só país</td></tr>
+        <tr><td>Situações especiais (botões ICMS/IPI/ISSQN/PIS)</td><td><code>SITUACAO_ESPECIAL</code> → grava em <code>CADASTROS_EMPRESAS</code></td><td><code>SITUACAO_ID</code> · 6 · 20</td><td><span class="bad">não</span></td></tr>
+        <tr><td>Empresa em uso</td><td><code>EMPRESAS</code> (<code>QEmpresa_Uso</code>)</td><td><code>EMPRESA_ID</code> · 438 · 1</td><td><span class="fk">FK</span></td></tr>
+      </tbody>
+    </table></div>
+
+    <h3 class="sub">Satélites e grids próprios</h3>
+    <div class="tbl"><table>
+      <thead><tr><th style="width:190px">Área</th><th>Tabelas (linhas no ADMIN)</th></tr></thead>
+      <tbody>
+        <tr><td><b>Observações</b></td><td><code>CLIENTE_OBSERVACAO</code> (PK cadastro+compl · <b>1.427</b>, sem FK retornada)</td></tr>
+        <tr><td><b>Vendedores</b></td><td><code>CLIENTES_VENDEDORES</code> (PK +vendedor · 0, FK) + flag no <code>CADASTROS1</code></td></tr>
+        <tr><td><b>Avalistas</b></td><td><code>RELACIONA_CLIENTE_AVALISTA</code> (4 col · 0, sem PK/FK) — busca <code>CADASTROS</code> tipo <code>L</code></td></tr>
+        <tr><td><b>Autorização NF-e</b></td><td><code>CLIENTES_AUTORIZACAO_NFE</code> (PK +CNPJ/CPF · 0, FK)</td></tr>
+        <tr><td><b>Grupos</b></td><td><code>GRUPO_CLIENTES</code> + <code>ITENS_GRUPO_CLIENTES</code> (0/0) — distinto do lookup <code>TIPOS_CLIENTES</code></td></tr>
+        <tr><td><b>Imagens</b></td><td><code>IMAGENS_CLIENTES</code> (PK +imagem · 0) · <code>IMAGENS</code></td></tr>
+        <tr><td><b>Visitas/convênio</b></td><td><code>MOB_FREQ_VISITAS</code> (42) · <code>DEPENDENTES</code> (0, FK)</td></tr>
+        <tr><td><b>Risco</b></td><td><code>BLOQUEIOS</code> · <code>LISTA_NEGRA</code> · <code>SIAC_CLIENTE_OCORRENCIAS</code> · <code>RELACIONAMENTOS</code> · <code>CONTATOS_CLIENTES</code> (15 col · 0, sem PK/FK)</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <!-- PRODUTOS -->
+  <section id="produtos" class="s-produtos" hidden>
+    <h2>Produtos — núcleo em 3 tabelas</h2>
+    <p class="lead">A ficha é uma só (<code>PRODUTOS</code>); o que muda por empresa fica em duas tabelas-filhas com PK composta produto×empresa. É o mesmo desenho do cadastro de pessoas.</p>
+    <div class="tbl"><table>
+      <thead><tr><th>Tabela</th><th class="num">Col.</th><th>Papel</th><th>Chave</th></tr></thead>
+      <tbody>
+        <tr><td><code>PRODUTOS</code></td><td class="num">442</td><td>Ficha: códigos (barra, GTIN, fábrica, ANVISA), grupo/linha/marca, custos e preços globais, grade/cor, pai/similar, controles farma (SNGPC)</td><td><span class="pk">PK PRODUTO_ID</span> · <span class="fk">FK</span> fabricante/fornecedor→<code>CADASTROS</code>, NCM, grupo, linha, princípio ativo</td></tr>
+        <tr><td><code>PRODUTOS_EMPRESAS</code></td><td class="num">38</td><td>Por empresa: grupos fiscais (ICMS/IPI/ISSQN/PIS/IBS-CBS), CEST/CST, lote/série, bloqueios</td><td><span class="pk">PK</span> produto+empresa</td></tr>
+        <tr><td><code>ESTOQUES</code></td><td class="num">53</td><td>Por empresa: saldos (atual, mínimo, reserva, bloqueado), curva mensal, <b>preço vigente</b>, inventário</td><td><span class="pk">PK</span> empresa+produto</td></tr>
+      </tbody>
+    </table></div>
+
+    <div class="flow">
+      <div class="box verde">Preço global<small>PRODUTOS.CUSTO_VENDA*<br>(o app expõe como PRECO)</small></div><span class="arrow">vs</span>
+      <div class="box verde">Preço por empresa<small>ESTOQUES.NOVO_PRECO*</small></div><span class="arrow">vs</span>
+      <div class="box verde">Preço por tabela/cliente<small>TABELA_PRODUTOS_PRECOS · PRODUTOS_CLIENTES</small></div>
+    </div>
+    <div class="note"><b>Decisão pendente nº 2:</b> qual das três é a fonte do preço nas novas telas? Hoje o NewSiacDbManager mostra <code>CUSTO_VENDA AS PRECO</code>.</div>
+
+    <h3 class="sub">Correlação completa — junções da ficha principal (<code>QProdutos</code>)</h3>
+    <p class="lead">Auditoria do form <code>Produtos.pas/.dfm</code> do ERP Siac: a ficha principal já abre juntando 8 lookups (outer join — lookup vazio não bloqueia o produto).</p>
+    <div class="tbl"><table>
+      <thead><tr><th>Lookup (alias)</th><th>Liga via</th><th style="width:110px">FK?</th></tr></thead>
+      <tbody>
+        <tr><td><code>CADASTROS</code> F / FO — fabricante e fornecedor</td><td><code>FABRICANTE_ID+COMPL_...</code> · <code>FORNECEDOR_ID+COMPL_...</code></td><td><span class="fk">FK</span> ambas</td></tr>
+        <tr><td><code>GRUPOS</code> G</td><td><code>GRUPO_ID</code></td><td><span class="fk">FK</span></td></tr>
+        <tr><td><code>LINHAS</code> L</td><td><code>LINHA_ID</code></td><td><span class="fk">FK</span></td></tr>
+        <tr><td><code>PRODUTOS</code> PAI (auto-junção)</td><td><code>PRODUTO_PAI</code></td><td>—</td></tr>
+        <tr><td><code>CORES</code> C</td><td><code>COR_ID</code></td><td><span class="bad">sem FK</span></td></tr>
+        <tr><td><code>MARCAS</code> M</td><td><code>MARCA_ID</code></td><td><span class="bad">sem FK</span></td></tr>
+        <tr><td><code>PRINCIPIO_ATIVO</code> PA</td><td><code>PRINCIPIO_ID</code></td><td><span class="fk">FK</span></td></tr>
+        <tr><td><code>PRODUTOS_FAMILIAS</code> PF</td><td><code>FAMILIA_ID</code></td><td><span class="bad">sem FK</span></td></tr>
+        <tr><td><code>CLASSIFICACAO_PRODUTOS</code> CP</td><td><code>CLASS_PRODUTOS_ID</code></td><td><span class="bad">sem FK</span></td></tr>
+      </tbody>
+    </table></div>
+
+    <h3 class="sub">Lookups chamados pelas pesquisas do form</h3>
+    <div class="tbl"><table>
+      <thead><tr><th>Campo</th><th>Tabela lookup</th><th>PK · colunas · linhas (ADMIN)</th><th>FK?</th></tr></thead>
+      <tbody>
+        <tr><td><code>MARCA_ID</code></td><td><code>MARCAS</code></td><td><code>MARCA_ID</code> · 8 · 3</td><td><span class="bad">não</span></td></tr>
+        <tr><td><code>GRUPO_ID</code></td><td><code>GRUPOS</code></td><td><code>GRUPO_ID</code> · 19 · 18</td><td><span class="fk">FK</span></td></tr>
+        <tr><td><code>LINHA_ID</code></td><td><code>LINHAS</code></td><td><code>LINHA_ID</code> · 50 · 8</td><td><span class="fk">FK</span></td></tr>
+        <tr><td><code>UNIDADE</code> (texto)</td><td><code>UNIDADES</code></td><td><code>UNIDADE</code> · 2 · 7</td><td><span class="bad">não</span></td></tr>
+        <tr><td><code>COR_ID</code> / <code>GRADE_ID</code></td><td><code>CORES</code> + <code>ITENS_GRADE</code>/<code>CAPA_GRADE</code>/<code>CARACTERISTICAS_GRADE</code>/<code>FATORES_CONVERSAO_GRADES</code></td><td><code>COR_ID</code> · 10 · 3</td><td><span class="bad">não</span></td></tr>
+        <tr><td><code>FAMILIA_ID</code></td><td><code>PRODUTOS_FAMILIAS</code></td><td><code>FAMILIA_ID</code> · 2 · 0</td><td><span class="bad">não</span></td></tr>
+        <tr><td><code>CLASS_PRODUTOS_ID</code></td><td><code>CLASSIFICACAO_PRODUTOS</code></td><td><code>CLASS_PRODUTOS_ID</code> · 6 · 0</td><td><span class="bad">não</span></td></tr>
+        <tr><td><code>PRINCIPIO_ID</code></td><td><code>PRINCIPIO_ATIVO</code></td><td><code>PRINCIPIO_ID</code> · 7 · 2</td><td><span class="fk">FK</span></td></tr>
+        <tr><td>Fabricante/fornecedor/laboratório</td><td><code>CADASTROS</code> (pesquisas por tipo)</td><td>PK de pessoas</td><td><span class="fk">FK</span></td></tr>
+      </tbody>
+    </table></div>
+
+    <h3 class="sub">Parte tributária em geral</h3>
+    <div class="flow">
+      <div class="box verde">NCM<small><code>CODIGO_FISCAL</code> → <code>CODIGOS_FISCAIS</code> (45 col · 12.918) + <code>NCMS_VALIDOS</code></small></div>
+      <div class="box verde">CEST<small><code>PRODUTOS/PEP.CODIGO_CEST</code> → <code>CODIGOS_CEST</code> (2 col · 807)</small></div>
+      <div class="box verde">Classes fiscais<small><code>CLASSE_FISCAL*</code> (6 colunas em PRODUTOS, sem FK)</small></div>
+      <div class="box verde">Alíquotas embutidas<small>ICMS · CSOSN · IPI (CST/EX/enquadr.) · PIS/COFINS · ISSQN</small></div>
+    </div>
+    <div class="tbl"><table>
+      <thead><tr><th>Grupo por empresa (PEP)</th><th>Cabeçalho</th><th>Itens-matriz (estado × cliente × saída × NCM…)</th><th>FK?</th></tr></thead>
+      <tbody>
+        <tr><td><code>GRUPO_ICMS_ID</code></td><td><code>GRUPO_ICMS</code> · 9 linhas</td><td><code>ITENS_GRUPO_ICMS</code> · 44 col · 48</td><td><span class="bad">não</span></td></tr>
+        <tr><td><code>GRUPO_IPI_ID</code></td><td><code>GRUPO_IPI</code> · 1</td><td><code>ITENS_GRUPO_IPI</code> · 15 · 1</td><td><span class="bad">não</span></td></tr>
+        <tr><td><code>GRUPO_ISSQN</code></td><td><code>GRUPO_ISSQN</code> · 2</td><td><code>ITENS_GRUPO_ISSQN</code> · 20 col</td><td><span class="fk">FK</span> única</td></tr>
+        <tr><td><code>NEW_GRUPO_PIS_COFINS_ID</code></td><td><code>NEW_GRUPO_PISCOFINS</code> · 2</td><td><code>NEW_ITENS_GRUPO_PISCOFINS</code> · 27 · 3</td><td><span class="bad">não</span></td></tr>
+        <tr><td><code>GRUPO_IBSCBS_ID</code></td><td><code>GRUPO_IBSCBS</code> · 4</td><td><code>ITENS_GRUPO_IBSCBS</code> · 31 · 17</td><td><span class="bad">não</span></td></tr>
+        <tr><td><code>GRUPO_IS_ID</code></td><td><code>GRUPO_IS</code> · 0</td><td><code>ITENS_GRUPO_IS</code> · 11 · 0</td><td><span class="bad">não</span></td></tr>
+        <tr><td colspan="4">Por estado ainda: <code>TRIBUTACAO_PROD_ESTADOS</code> (PK produto+estado · 0 linhas) + lookup <code>ESTADOS</code> · <code>GRUPO_TRIBUTARIO_ID</code> sem tabela localizada (pendente)</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3 class="sub">Códigos, imagens, conversões, endereços e extensões</h3>
+    <div class="tbl"><table>
+      <thead><tr><th style="width:190px">Área</th><th>Tabelas correlatas</th></tr></thead>
+      <tbody>
+        <tr><td><b>Códigos</b></td><td><code>CODIGO_BARRAS</code> (PK barra+produto · 116) · <code>CODIGO_ORIGINAIS</code> (0) · <code>PRODUTOS_NVE</code>/<code>CODIGOS_FISCAIS_NVE</code></td></tr>
+        <tr><td><b>Imagens/descrição</b></td><td><code>IMAGENS_PRODUTOS</code> · <code>DESCRICAO_PRODUTOS</code> (1.058) · <code>CARACTERISTICAS_PRODUTO</code> (247) · <code>PRODUTOS_HIST</code>/<code>*_AUD_JN</code></td></tr>
+        <tr><td><b>Conversão</b></td><td><code>FATORES_CONVERSAO</code> (+<code>_ETIQ</code>) · <code>SIAC_PRODUTOS_UND_FORN</code></td></tr>
+        <tr><td><b>Endereços/depósitos</b></td><td><code>ENDERECOS_ESTOQUE</code> · <code>ESTOQUES_ENDERECOS</code> · <code>DEPOSITOS</code>/<code>DEPOSITOS_PRODUTOS</code> (movimentos no form: <code>MOVIMENTO_DEPOSITOS</code>, <code>ITENS_MOVIMENTO</code>)</td></tr>
+        <tr><td><b>Lote/série/kits</b></td><td><code>LOTE_PRODUTO</code>/<code>ESTOQUES_LOTE</code> · <code>SERIAIS</code> · <code>IDENTIFICADORES_LOTES</code> · <code>CAPA_KITS</code>/<code>ITENS_KITS</code></td></tr>
+        <tr><td><b>Fornecedores/preço</b></td><td><code>SIAC_PRODUTOS_FORNECEDORES</code> (630) · <code>ALT_PRECO_PRODUTOS</code> (765) · <code>PRODUTOS_SEGURADORAS</code> · <code>TABELA_PRECOS</code></td></tr>
+        <tr><td><b>Extensões</b></td><td>SIAI/PCP: <code>SIAI_PRODUTOS</code> + etapas/fichas · AgroReceita: <code>PRODUTOS_CULTURAS</code> · Mercado Livre: <code>*_TECNOSPEED</code> · <code>RELACIONAMENTOS_*</code>/<code>SIMILARES</code></td></tr>
+        <tr><td><b>Não-cadastro</b></td><td>~90 tabelas de movimentação/módulos que consomem <code>PRODUTOS</code> (66 FKs de entrada): pedidos, PCP, WMS, livros fiscais, API/marketplaces</td></tr>
+      </tbody>
+    </table></div>
+    <p class="muted">Forms ERP: <code>Produtos.pas</code> (ficha, 14.249 linhas) e <code>AltProdutos*</code> (alterações). No NewSiacDbManager: prévia de ativos + contagens por empresa, sem CRUD.</p>
+  </section>
+
+  <!-- SERVIÇOS -->
+  <section id="servicos" class="s-servicos" hidden>
+    <h2>Serviços — produto com <code>TIPO_CADASTRO='S'</code></h2>
+    <div class="flow">
+      <div class="box verde">PRODUTOS · 'P'<small>produto — 20.645 (SUP)</small></div>
+      <div class="box ambar">PRODUTOS · 'S'<small>serviço — 13 (SUP)</small></div><span class="arrow">+</span>
+      <div class="box ambar">PRODUTOS_EMPRESAS<small>ISSQN · PIS/COFINS · IBS/CBS por empresa</small></div><span class="arrow">→</span>
+      <div class="box ambar">OS_*<small>execução da ordem de serviço</small></div>
+    </div>
+    <div class="tbl"><table>
+      <thead><tr><th style="width:190px">Aspecto</th><th>Como funciona</th></tr></thead>
+      <tbody>
+        <tr><td><b>Cadastro</b></td><td>Form <code>CadastroServicos.pas</code> do ERP sobre <code>PRODUTOS</code> — <b>não existe tabela <code>SERVICOS</code></b> (a busca <code>%SERVI%</code> no ADMIN só encontra objetos do módulo OS e funções fiscais)</td></tr>
+        <tr><td><b>Campos próprios</b></td><td><code>TEMPO_PREVISTO</code>, comissão vista/prazo, <code>CLISTSERV</code>, <code>CNAE</code>, <code>CODIGO_OPERACAO_NFSE</code>, <code>TIPO_TRIBUTACAO_ISS</code>, retenções IR/CSLL/PIS-COFINS — visível quando <code>UTILIZA_MODULO_SERVICOS='S'</code></td></tr>
+        <tr><td><b>Execução (OS)</b></td><td><code>OS_CAPA_OS</code> (capa; cliente via <code>CADASTROS</code>) · <code>OS_ITENS_OS</code> · <code>OS_BENS</code> · contratos <code>OS_CONTRATOS_*</code> · view <code>OS_PRODUTOSERVICO</code> · agenda <code>OS_AGENDASERVICOS</code></td></tr>
+        <tr><td><b>Prestador</b></td><td>Sem papel em <code>TIPO_CADASTRO</code>; o executante é técnico/comissão da OS (<code>OS_TECNICO_COMISSAO</code>) — confirmar no app OS antes de modelar o vínculo</td></tr>
+      </tbody>
+    </table></div>
+    <div class="note"><b>Armadilha:</b> <code>PRODUTOS_EMPRESAS.TIPO_ITEM</code> é tipo fiscal SPED (00, 07…) — <b>não</b> distingue produto de serviço. Quem distingue é <code>PRODUTOS.TIPO_CADASTRO</code> P×S.</div>
+  </section>
+
+  <!-- RELAÇÕES -->
+  <section id="relacoes" hidden>
+    <h2>Relações entre os domínios</h2>
+    <div class="flow">
+      <div class="box azul">CADASTROS<small>pessoa PF/PJ</small></div><span class="arrow">← fabr./forn. —</span>
+      <div class="box verde">PRODUTOS<small>tipo P ou S</small></div><span class="arrow">— ×empresa →</span>
+      <div class="box verde">PRODUTOS_EMPRESAS<small>+ ESTOQUES</small></div><span class="arrow">— executa →</span>
+      <div class="box ambar">OS_*<small>ordem de serviço</small></div>
+    </div>
+    <div class="tbl"><table>
+      <thead><tr><th style="width:220px">Relação</th><th>Detalhe</th></tr></thead>
+      <tbody>
+        <tr><td>Produto → Pessoa</td><td><code>FABRICANTE_ID</code>/<code>FORNECEDOR_ID</code> (+ complementos) → PK de <code>CADASTROS</code></td></tr>
+        <tr><td>Pessoa × Empresa</td><td><code>CADASTROS.EMPRESA_ID</code> (principal) + N:N em <code>CADASTROS_EMPRESAS</code></td></tr>
+        <tr><td>Produto × Empresa</td><td><code>PRODUTOS_EMPRESAS</code> e <code>ESTOQUES</code>: 1 linha por produto×empresa (61.974 no SUP)</td></tr>
+        <tr><td>Serviço executado</td><td><code>OS_*</code> consomem <code>PRODUTOS</code> tipo <code>S</code>; a capa liga o cliente em <code>CADASTROS</code></td></tr>
+        <tr><td>Consumo geral</td><td>56 FKs → <code>CADASTROS</code> e 66 FKs → <code>PRODUTOS</code> (vendas, financeiro, fiscal, OS, kits, lotes…)</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>O que o banco não garante</h2>
+    <ul class="checks">
+      <li><code>CADASTROS1</code> <b>sem FK</b> — 2.212 órfãos no ADMIN íntegro no SUPPLEMENTO; join 1:1 seguro só lá.</li>
+      <li><code>UTILIZACOES_CADASTROS</code> morta (0 linhas, sem FK): papel real é <code>TIPO_CADASTRO</code>.</li>
+      <li><b>FKs lógicas ausentes:</b> <code>MARCAS</code>, <code>REGIAO_ID</code>, transportadora e contador no <code>CADASTROS1</code>, situações especiais fiscais, grupos fiscais (exceto ISSQN).</li>
+      <li><b>Duplicações entre tabelas:</b> última compra, trio de auditoria, prazos/descontos 1–6, endereços de referência, SUFRAMA — definir fonte canônica por campo.</li>
+      <li><code>SITUACAO</code> texto livre · <code>PRODUTOS</code> com 442 colunas mistura verticais (farma, pneus…) — telas devem filtrar por segmento/flag.</li>
+    </ul>
+    <p class="muted">Inventário completo (1.180 colunas): <code>docs/cadastro-banco-dados.md</code> · Imprimir tudo: Ctrl+P</p>
+  </section>
+
+</div></main>
+
+<footer><div class="wrap">
+  Gerado em 08/12/2026 de <code>docs/cadastro-banco-dados.md</code> · Oracle <code>ORCL</code> (ADMIN / SIAC_SIMPLES / SIAC_SUPLEMENTO) ·
+  ERP Siac em <code>C:\sistemas</code> · somente leitura, sem dados pessoais.
+</div></footer>
+
+<script>
+  const buttons = document.querySelectorAll('nav button');
+  buttons.forEach(btn => btn.addEventListener('click', () => {
+    buttons.forEach(b => b.setAttribute('aria-selected', String(b === btn)));
+    document.querySelectorAll('main section').forEach(s => s.hidden = s.id !== btn.dataset.tab);
+    window.scrollTo({top: 0});
+  }));
+</script>
+</body>
+</html>

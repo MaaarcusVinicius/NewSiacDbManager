@@ -132,7 +132,7 @@ describe("OracleProductsPage", () => {
     expect(screen.getByLabelText("Senha Oracle")).toHaveValue("");
   });
 
-  it("preloads all Oracle information after a direct connection", async () => {
+  it("connects without preloading Oracle information (loads on demand from Informações Oracle)", async () => {
     const user = userEvent.setup();
     vi.mocked(connectOracle).mockResolvedValue(connectedOracleResponse);
 
@@ -143,10 +143,10 @@ describe("OracleProductsPage", () => {
     await user.click(screen.getByRole("button", { name: "Conectar Oracle" }));
 
     expect(await screen.findByText("Conectado · Oracle 19.3.0.0.0")).toBeInTheDocument();
-    expect(getOracleInstanceInfo).toHaveBeenCalledOnce();
-    expect(getOracleParameters).toHaveBeenCalledOnce();
-    expect(getTablespaceSummary).toHaveBeenCalledOnce();
-    expect(getOracleDatafiles).toHaveBeenCalledOnce();
+    expect(getOracleInstanceInfo).not.toHaveBeenCalled();
+    expect(getOracleParameters).not.toHaveBeenCalled();
+    expect(getTablespaceSummary).not.toHaveBeenCalled();
+    expect(getOracleDatafiles).not.toHaveBeenCalled();
   });
 
   it("saves credentials only after an explicit click without connecting", async () => {
@@ -196,10 +196,10 @@ describe("OracleProductsPage", () => {
     );
     expect(connectSavedOracleConnection).toHaveBeenCalledWith(8);
     expect(connectOracle).not.toHaveBeenCalled();
-    expect(getOracleInstanceInfo).toHaveBeenCalledOnce();
-    expect(getOracleParameters).toHaveBeenCalledOnce();
-    expect(getTablespaceSummary).toHaveBeenCalledOnce();
-    expect(getOracleDatafiles).toHaveBeenCalledOnce();
+    expect(getOracleInstanceInfo).not.toHaveBeenCalled();
+    expect(getOracleParameters).not.toHaveBeenCalled();
+    expect(getTablespaceSummary).not.toHaveBeenCalled();
+    expect(getOracleDatafiles).not.toHaveBeenCalled();
   });
 
   it("keeps an unreadable saved connection and asks the user to enter its password again", async () => {

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-lock-agenda"
+description = "Enables the lock_agenda command without any pre-configured scope."
+commands.allow = ["lock_agenda"]
+
+[[permission]]
+identifier = "deny-lock-agenda"
+description = "Denies the lock_agenda command without any pre-configured scope."
+commands.deny = ["lock_agenda"]

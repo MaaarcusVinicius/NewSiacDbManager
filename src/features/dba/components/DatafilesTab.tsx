@@ -1,4 +1,3 @@
-import { useEffect } from "react";
 import { RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -16,11 +15,8 @@ export function DatafilesTab() {
   const errorMessage = useOracleInfoStore(
     (state) => state.datafiles.errorMessage,
   );
+  const isLoaded = useOracleInfoStore((state) => state.datafiles.isLoaded);
   const loadDatafiles = useOracleInfoStore((state) => state.loadDatafiles);
-
-  useEffect(() => {
-    void loadDatafiles();
-  }, [loadDatafiles]);
 
   return (
     <section
@@ -51,7 +47,7 @@ export function DatafilesTab() {
             aria-hidden="true"
             className={isLoading ? "animate-spin motion-reduce:animate-none" : undefined}
           />
-          Atualizar
+          {isLoaded ? "Atualizar" : "Carregar"}
         </Button>
       </header>
 
@@ -67,7 +63,13 @@ export function DatafilesTab() {
         </p>
       ) : null}
 
-      {!isLoading && !errorMessage && datafiles.length === 0 ? (
+      {!isLoaded && !isLoading ? (
+        <p aria-live="polite" className="text-sm text-muted-foreground" role="status">
+          As informações ainda não foram carregadas. Clique em &ldquo;Carregar&rdquo; ou em &ldquo;Carregar todas as opções&rdquo;.
+        </p>
+      ) : null}
+
+      {isLoaded && !isLoading && !errorMessage && datafiles.length === 0 ? (
         <p aria-live="polite" className="text-sm text-muted-foreground" role="status">
           Nenhum arquivo de dados foi encontrado.
         </p>

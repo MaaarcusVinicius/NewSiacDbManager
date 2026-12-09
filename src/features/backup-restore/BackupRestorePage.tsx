@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { ArchiveRestore, ChevronRight, FolderOpen, FolderInput, Loader2, Play, ShieldAlert } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ArchiveRestore, ChevronDown, ChevronRight, Flag, FolderOpen, FolderInput, Loader2, Play, Settings2, ShieldAlert } from "lucide-react";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -9,8 +9,11 @@ import { normalizeIpcError } from "@/infrastructure/tauri/errors";
 import {
   listBackupRestoreDirectories,
   listBackupRestoreSchemas,
+  listBackupRestoreTables,
   previewBackupRestoreCommand,
   type BackupRestoreCapabilities,
+  type BackupRestoreCompressionFormat,
+  type BackupRestoreExportOptions,
   type BackupRestoreJobSnapshot,
   type BackupRestoreMode,
   type BackupRestoreRequest,
@@ -72,6 +75,22 @@ export function BackupRestorePage() {
   const [exportBusy, setExportBusy] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const [exportPreview, setExportPreview] = useState<string | null>(null);
+  // Advanced export (table picker + object options + compression)
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [availableTables, setAvailableTables] = useState<string[]>([]);
+  const [tablesLoading, setTablesLoading] = useState(false);
+  const [tablesError, setTablesError] = useState<string | null>(null);
+  const [tableSearch, setTableSearch] = useState("");
+  const [selectedTables, setSelectedTables] = useState<string[]>([]);
+  const tableAnchorRef = useRef<string | null>(null);
+  const [advConstraints, setAdvConstraints] = useState(true);
+  const [advGrants, setAdvGrants] = useState(true);
+  const [advIndexes, setAdvIndexes] = useState(true);
+  const [advTriggers, setAdvTriggers] = useState(true);
+  const [advStatistics, setAdvStatistics] =
+    useState<BackupRestoreExportOptions["statistics"]>("none");
+  const [compression, setCompression] =
+    useState<BackupRestoreCompressionFormat | null>(null);
 
   // Import form
   const [importMode, setImportMode] = useState<BackupRestoreMode>("classic");
@@ -132,6 +151,69 @@ export function BackupRestorePage() {
     };
   }, [connection]);
 
+  useEffect(() => {
+    if (!connection || !exportSchema) {
+      setAvailableTables([]);
+      return;
+    }
+    let cancelled = false;
+    setTablesLoading(true);
+    setTablesError(null);
+    listBackupRestoreTables(exportSchema)
+      .then((tables) => {
+        if (cancelled) return;
+        setAvailableTables(tables);
+        setSelectedTables([]);
+        tableAnchorRef.current = null;
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          setAvailableTables([]);
+          setTablesError(normalizeIpcError(error));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setTablesLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [connection, exportSchema]);
+
+  const filteredTables = useMemo(() => {
+    const query = tableSearch.trim().toUpperCase();
+    return query
+      ? availableTables.filter((table) => table.includes(query))
+      : availableTables;
+  }, [availableTables, tableSearch]);
+
+  const selectedTableSet = useMemo(() => new Set(selectedTables), [selectedTables]);
+
+  function handleTableRowClick(tableName: string, event: { shiftKey: boolean }) {
+    const anchor = tableAnchorRef.current;
+    if (event.shiftKey && anchor && anchor !== tableName) {
+      const anchorIndex = filteredTables.indexOf(anchor);
+      const targetIndex = filteredTables.indexOf(tableName);
+      if (anchorIndex >= 0 && targetIndex >= 0) {
+        const [from, to] = [
+          Math.min(anchorIndex, targetIndex),
+          Math.max(anchorIndex, targetIndex),
+        ];
+        const range = filteredTables.slice(from, to + 1);
+        setSelectedTables((previous) =>
+          Array.from(new Set([...previous, ...range])),
+        );
+        return;
+      }
+    }
+    tableAnchorRef.current = tableName;
+    setSelectedTables((previous) =>
+      previous.includes(tableName)
+        ? previous.filter((table) => table !== tableName)
+        : [...previous, tableName],
+    );
+  }
+
   function handleExportDumpChange(value: string) {
     setExportLocalDump(value);
     if (!exportLogCustomized) setExportLocalLog(deriveLogPathFromDumpPath(value));
@@ -190,7 +272,17 @@ export function BackupRestorePage() {
   }
 
   function buildExportRequest(): BackupRestoreRequest {
-    const filter = buildTableFilter(exportFilterMode, exportTables).filter;
+    const filter =
+      selectedTables.length > 0
+        ? { kind: "tables" as const, tables: [...selectedTables].sort() }
+        : buildTableFilter(exportFilterMode, exportTables).filter;
+    const exportOptions: BackupRestoreExportOptions = {
+      constraints: advConstraints,
+      grants: advGrants,
+      indexes: advIndexes,
+      triggers: advTriggers,
+      statistics: advStatistics,
+    };
     return exportMode === "classic"
       ? {
           operation: "export",
@@ -200,6 +292,8 @@ export function BackupRestorePage() {
             filter,
             destination: { location: "local", dumpPath: exportLocalDump.trim(), logPath: exportLocalLog.trim() },
             overwriteExisting: exportOverwrite,
+            exportOptions,
+            compression: compression ?? null,
           },
         }
       : {
@@ -210,6 +304,8 @@ export function BackupRestorePage() {
             filter,
             destination: { location: "oracle_directory", directory: exportDirectory, dumpFilename: exportDumpName.trim(), logFilename: exportLogName.trim() },
             overwriteExisting: exportOverwrite,
+            exportOptions,
+            compression: null,
           },
         };
   }
@@ -223,7 +319,7 @@ export function BackupRestorePage() {
     if (!exportPassword) { setExportError("Informe a senha do banco para esta operação."); return false; }
     if (activeCount >= 2) { setExportError("Limite de 2 jobs ativos atingido."); return false; }
     const filterBuild = buildTableFilter(exportFilterMode, exportTables);
-    if (filterBuild.error) { setExportError(filterBuild.error); return false; }
+    if (selectedTables.length === 0 && filterBuild.error) { setExportError(filterBuild.error); return false; }
     if (exportMode === "classic") {
       if (!exportLocalDump.trim() || !exportLocalLog.trim()) { setExportError("Informe os caminhos locais do dump e do log."); return false; }
       if (exportOverwrite && !exportConfirmOverwrite) { setExportError("Confirme a sobrescrita do arquivo de dump."); return false; }
@@ -449,13 +545,13 @@ export function BackupRestorePage() {
             <p className="text-sm text-warning">Limitação herdada: estatísticas, índices e constraints ficam fora desta exportação — não é uma cópia completa do schema nem um backup físico/RMAN.</p>
             <div className="grid gap-4 md:grid-cols-2">
               <label className="space-y-1 text-sm">Modo
-                <select className="w-full rounded-[var(--radius-control)] border border-input bg-background px-3 py-2" value={exportMode} onChange={(e) => { const mode = e.target.value as BackupRestoreMode; setExportMode(mode); if (mode === "classic" && exportFilterMode === "exclude") setExportFilterMode("all"); }}>
+                <select className="w-full rounded-[var(--radius-control)] border border-input bg-background px-3 py-2" value={exportMode} onChange={(e) => { const mode = e.target.value as BackupRestoreMode; setExportMode(mode); if (mode === "classic" && exportFilterMode === "exclude") setExportFilterMode("all"); if (mode !== "classic") setCompression(null); }}>
                   <option value="classic">Clássico (exp/imp)</option>
                   <option value="data_pump">Data Pump (expdp/impdp)</option>
                 </select>
               </label>
               <label className="space-y-1 text-sm">Schema (owner)
-                <select className="w-full rounded-[var(--radius-control)] border border-input bg-background px-3 py-2" value={exportSchema} onChange={(e) => setExportSchema(e.target.value)} disabled={!connection || loadingMeta}>
+                <select className="w-full rounded-[var(--radius-control)] border border-input bg-background px-3 py-2" value={exportSchema} onChange={(e) => { setExportSchema(e.target.value); setSelectedTables([]); tableAnchorRef.current = null; }} disabled={!connection || loadingMeta}>
                   <option value="">Selecione...</option>
                   {schemas.map((s) => <option key={s} value={s}>{s}</option>)}
                 </select>
@@ -475,6 +571,111 @@ export function BackupRestorePage() {
                   <input className="w-full rounded-[var(--radius-control)] border border-input bg-background px-3 py-2" value={exportTables} onChange={(e) => setExportTables(e.target.value)} placeholder="TABELA1, TABELA2" />
                 </label>
               ) : <div />}
+            </div>
+
+            <div className="space-y-3 rounded-[var(--radius-surface)] border p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Button type="button" variant="outline" size="sm" onClick={() => setAdvancedOpen((open) => !open)} aria-expanded={advancedOpen}>
+                  <Settings2 className="size-4" /> Avançado Export
+                  <ChevronDown className={advancedOpen ? "size-4 rotate-180" : "size-4"} />
+                </Button>
+                <span className="text-xs text-muted-foreground">
+                  {selectedTables.length} selecionada(s)
+                  {selectedTables.length > 0 ? " — a seleção abaixo define o escopo da exportação" : ""}
+                </span>
+              </div>
+              {advancedOpen ? (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      aria-label="Buscar tabela"
+                      className="w-full max-w-xs rounded-[var(--radius-control)] border border-input bg-background px-3 py-2 text-sm"
+                      value={tableSearch}
+                      onChange={(e) => setTableSearch(e.target.value)}
+                      placeholder="Buscar tabela..."
+                    />
+                    <Button type="button" variant="outline" size="sm" onClick={() => setSelectedTables(filteredTables)}>
+                      Selecionar todas
+                    </Button>
+                    <Button type="button" variant="outline" size="sm" onClick={() => { setSelectedTables([]); tableAnchorRef.current = null; }}>
+                      Limpar seleção
+                    </Button>
+                  </div>
+                  {tablesError ? <p className="text-sm text-destructive">{tablesError}</p> : null}
+                  <div className="max-h-72 overflow-auto rounded-[var(--radius-surface)] border">
+                    <DataGrid aria-label="Tabelas do schema para exportação">
+                      <thead>
+                        <tr>
+                          <th scope="col" aria-label="Selecionada" />
+                          <th scope="col">Nome</th>
+                          <th scope="col">Tipo</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredTables.map((tableName) => {
+                          const selected = selectedTableSet.has(tableName);
+                          return (
+                            <tr
+                              key={tableName}
+                              aria-selected={selected}
+                              className={`cursor-pointer select-none ${selected ? "bg-primary/15" : ""}`}
+                              onClick={(event) => handleTableRowClick(tableName, event)}
+                            >
+                              <td className="w-10">
+                                {selected ? (
+                                  <Flag className="size-4 text-primary" fill="currentColor" aria-label="Selecionada" />
+                                ) : (
+                                  <Flag className="size-4 text-muted-foreground/30" aria-hidden="true" />
+                                )}
+                              </td>
+                              <td className="font-mono">{tableName}</td>
+                              <td>TABLE</td>
+                            </tr>
+                          );
+                        })}
+                        {tablesLoading ? (
+                          <tr><td colSpan={3} className="text-muted-foreground">Carregando tabelas...</td></tr>
+                        ) : null}
+                        {!tablesLoading && filteredTables.length === 0 ? (
+                          <tr><td colSpan={3} className="text-muted-foreground">Nenhuma tabela encontrada para o schema selecionado.</td></tr>
+                        ) : null}
+                      </tbody>
+                    </DataGrid>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    Clique no nome da tabela para marcar/desmarcar · Ctrl+clique alterna a seleção · Shift+clique marca o intervalo a partir da última tabela clicada.
+                  </p>
+                  <div className="grid gap-4 md:grid-cols-2">
+                    <div className="space-y-2 rounded-[var(--radius-surface)] border p-3">
+                      <p className="text-sm font-medium">Objetos da exportação</p>
+                      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={advConstraints} onChange={(e) => setAdvConstraints(e.target.checked)} /> Constraints</label>
+                      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={advGrants} onChange={(e) => setAdvGrants(e.target.checked)} /> Grants</label>
+                      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={advIndexes} onChange={(e) => setAdvIndexes(e.target.checked)} /> Indexes</label>
+                      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={advTriggers} onChange={(e) => setAdvTriggers(e.target.checked)} /> Triggers</label>
+                      <label className="flex items-center gap-2 text-sm">Statistics
+                        <select className="rounded-[var(--radius-control)] border border-input bg-background px-2 py-1" value={advStatistics} onChange={(e) => setAdvStatistics(e.target.value as BackupRestoreExportOptions["statistics"])}>
+                          <option value="none">None (padrão)</option>
+                          <option value="estimate">Estimate</option>
+                          <option value="compute">Compute</option>
+                        </select>
+                      </label>
+                    </div>
+                    <div className="space-y-2 rounded-[var(--radius-surface)] border p-3">
+                      <p className="text-sm font-medium">Compactar dump após exportar</p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button type="button" size="sm" variant={compression === "zip" ? "default" : "outline"} aria-pressed={compression === "zip"} disabled={exportMode !== "classic"} onClick={() => setCompression((current) => (current === "zip" ? null : "zip"))}>
+                          .ZIP
+                        </Button>
+                        {exportMode !== "classic" ? (
+                          <span className="text-xs text-muted-foreground">Disponível apenas no modo clássico (arquivo local).</span>
+                        ) : (
+                          <span className="text-xs text-muted-foreground">Clica novamente para desmarcar.</span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ) : null}
             </div>
 
             {exportMode === "classic" ? (

@@ -24,6 +24,69 @@ pub enum BackupRestoreRequest {
     Import(ImportRequest),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportStatistics {
+    #[default]
+    None,
+    Estimate,
+    Compute,
+}
+
+impl ExportStatistics {
+    pub fn as_exp_parameter(self) -> &'static str {
+        match self {
+            Self::None => "NONE",
+            Self::Estimate => "ESTIMATE",
+            Self::Compute => "COMPUTE",
+        }
+    }
+}
+
+/// Optional object-type toggles for an export. The `Default` preserves the
+/// legacy builder behavior (grants + triggers only, no indexes/constraints,
+/// no statistics) so payloads that omit the field keep working unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExportOptions {
+    #[serde(default)]
+    pub constraints: bool,
+    #[serde(default = "default_export_grants")]
+    pub grants: bool,
+    #[serde(default)]
+    pub indexes: bool,
+    #[serde(default = "default_export_triggers")]
+    pub triggers: bool,
+    #[serde(default)]
+    pub statistics: ExportStatistics,
+}
+
+fn default_export_grants() -> bool {
+    true
+}
+
+fn default_export_triggers() -> bool {
+    true
+}
+
+impl Default for ExportOptions {
+    fn default() -> Self {
+        Self {
+            constraints: false,
+            grants: true,
+            indexes: false,
+            triggers: true,
+            statistics: ExportStatistics::None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompressionFormat {
+    Zip,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExportRequest {
@@ -34,6 +97,10 @@ pub struct ExportRequest {
     pub destination: ExportDestination,
     #[serde(default)]
     pub overwrite_existing: bool,
+    #[serde(default)]
+    pub export_options: ExportOptions,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compression: Option<CompressionFormat>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,7 +117,12 @@ pub struct ImportRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "location", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(
+    tag = "location",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
 pub enum ExportDestination {
     Local {
         dump_path: AbsoluteLocalPath,
@@ -64,7 +136,12 @@ pub enum ExportDestination {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "location", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(
+    tag = "location",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
 pub enum ImportSource {
     Local {
         dump_path: AbsoluteLocalPath,
@@ -251,7 +328,7 @@ fn is_invalid_windows_local_filename(filename: &str) -> bool {
         .split('.')
         .next()
         .unwrap_or(filename)
-        .trim_end_matches(|character| character == '.' || character == ' ')
+        .trim_end_matches(['.', ' '])
         .to_ascii_uppercase();
 
     matches!(
@@ -300,6 +377,8 @@ pub enum BackupRestoreValidationError {
     ModeLocationMismatch,
     #[error("REPLACE is supported only for Data Pump imports")]
     ReplaceNotSupportedInClassicMode,
+    #[error("compression is supported only for classic-mode local exports")]
+    CompressionNotSupported,
 }
 
 impl BackupRestoreRequest {
@@ -307,7 +386,14 @@ impl BackupRestoreRequest {
         match self {
             Self::Export(request) => {
                 validate_location(request.mode, is_local_export(&request.destination))?;
-                validate_filter(request.mode, request.filter.as_ref())
+                validate_filter(request.mode, request.filter.as_ref())?;
+                if request.compression.is_some()
+                    && !(request.mode == BackupMode::Classic
+                        && is_local_export(&request.destination))
+                {
+                    return Err(BackupRestoreValidationError::CompressionNotSupported);
+                }
+                Ok(())
             }
             Self::Import(request) => {
                 validate_location(request.mode, is_local_import(&request.source))?;
@@ -380,13 +466,17 @@ impl JobState {
             (self, next),
             (
                 Self::Starting,
-                Self::Running | Self::CancellationRequested | Self::Failed
+                Self::Running
+                    | Self::CancellationRequested
+                    | Self::Failed
+                    | Self::OutcomeUnconfirmed
             ) | (
                 Self::Running,
                 Self::CancellationRequested
                     | Self::Success
                     | Self::CompletedWithWarnings
                     | Self::Failed
+                    | Self::OutcomeUnconfirmed
             ) | (
                 Self::CancellationRequested,
                 Self::Running
@@ -428,8 +518,9 @@ impl JobState {
 mod tests {
     use super::{
         AbsoluteLocalPath, BackupMode, BackupRestoreRequest, BackupRestoreValidationError,
-        ExportDestination, ExportRequest, ImportRequest, ImportSource, JobState,
-        MAX_ORACLE_IDENTIFIER_LENGTH, OracleIdentifier, SafeFilename, TableFilter,
+        CompressionFormat, ExportDestination, ExportOptions, ExportRequest, ExportStatistics,
+        ImportRequest, ImportSource, JobState, MAX_ORACLE_IDENTIFIER_LENGTH, OracleIdentifier,
+        SafeFilename, TableFilter,
     };
     use std::path::PathBuf;
 
@@ -455,6 +546,8 @@ mod tests {
                 log_path: local_path("siac-export.log"),
             },
             overwrite_existing: false,
+            export_options: ExportOptions::default(),
+            compression: None,
         })
     }
 
@@ -469,6 +562,8 @@ mod tests {
                 log_filename: filename("siac-export.log"),
             },
             overwrite_existing: false,
+            export_options: ExportOptions::default(),
+            compression: None,
         })
     }
 
@@ -499,6 +594,60 @@ mod tests {
             },
             replace_existing: false,
         })
+    }
+
+    #[test]
+    fn request_deserializes_the_exact_frontend_json_shape() {
+        // Shapes below mirror `BackupRestoreRequest` in
+        // `src/infrastructure/tauri/commands.ts` (`dumpPath`/`logPath`,
+        // `dumpFilename`/`logFilename` in camelCase).
+        let classic_export: BackupRestoreRequest = serde_json::from_str(
+            r#"{"operation":"export","request":{"mode":"classic","schema":"ADMIN","destination":{"location":"local","dumpPath":"D:/Backup/backup.dmp","logPath":"D:/Backup/backup.log"},"overwriteExisting":false}}"#,
+        )
+        .expect("classic export request from frontend JSON");
+        assert!(matches!(
+            classic_export,
+            BackupRestoreRequest::Export(ExportRequest {
+                destination: ExportDestination::Local { .. },
+                ..
+            })
+        ));
+
+        let datapump_export: BackupRestoreRequest = serde_json::from_str(
+            r#"{"operation":"export","request":{"mode":"data_pump","schema":"ADMIN","destination":{"location":"oracle_directory","directory":"BACKUP_DIR","dumpFilename":"backup.dmp","logFilename":"backup.log"}}}"#,
+        )
+        .expect("data pump export request from frontend JSON");
+        assert!(matches!(
+            datapump_export,
+            BackupRestoreRequest::Export(ExportRequest {
+                destination: ExportDestination::OracleDirectory { .. },
+                ..
+            })
+        ));
+
+        let classic_import: BackupRestoreRequest = serde_json::from_str(
+            r#"{"operation":"import","request":{"mode":"classic","sourceSchema":"ADMIN","destinationSchema":"ADMIN2","source":{"location":"local","dumpPath":"D:/Backup/backup.dmp","logPath":"D:/Backup/backup.log"}}}"#,
+        )
+        .expect("classic import request from frontend JSON");
+        assert!(matches!(
+            classic_import,
+            BackupRestoreRequest::Import(ImportRequest {
+                source: ImportSource::Local { .. },
+                ..
+            })
+        ));
+
+        let datapump_import: BackupRestoreRequest = serde_json::from_str(
+            r#"{"operation":"import","request":{"mode":"data_pump","sourceSchema":"ADMIN","destinationSchema":"ADMIN2","source":{"location":"oracle_directory","directory":"BACKUP_DIR","dumpFilename":"backup.dmp","logFilename":"backup.log"}}}"#,
+        )
+        .expect("data pump import request from frontend JSON");
+        assert!(matches!(
+            datapump_import,
+            BackupRestoreRequest::Import(ImportRequest {
+                source: ImportSource::OracleDirectory { .. },
+                ..
+            })
+        ));
     }
 
     #[test]
@@ -777,9 +926,51 @@ mod tests {
     }
 
     #[test]
+    fn export_options_default_to_legacy_behavior_when_omitted() {
+        let mut value = serde_json::to_value(local_export(None)).unwrap();
+        let request = value["request"].as_object_mut().unwrap();
+        request.remove("exportOptions");
+        request.remove("compression");
+
+        let BackupRestoreRequest::Export(request) =
+            serde_json::from_value::<BackupRestoreRequest>(value).unwrap()
+        else {
+            unreachable!()
+        };
+
+        assert_eq!(request.export_options, ExportOptions::default());
+        assert!(request.export_options.grants);
+        assert!(request.export_options.triggers);
+        assert!(!request.export_options.constraints);
+        assert!(!request.export_options.indexes);
+        assert_eq!(request.export_options.statistics, ExportStatistics::None);
+        assert_eq!(request.compression, None);
+    }
+
+    #[test]
+    fn compression_is_only_allowed_for_classic_local_exports() {
+        let BackupRestoreRequest::Export(mut classic) = local_export(None) else {
+            unreachable!()
+        };
+        classic.compression = Some(CompressionFormat::Zip);
+        assert!(BackupRestoreRequest::Export(classic).validate().is_ok());
+
+        let BackupRestoreRequest::Export(mut datapump) = datapump_export(None) else {
+            unreachable!()
+        };
+        datapump.compression = Some(CompressionFormat::Zip);
+        assert_eq!(
+            BackupRestoreRequest::Export(datapump).validate(),
+            Err(BackupRestoreValidationError::CompressionNotSupported)
+        );
+    }
+
+    #[test]
     fn job_states_allow_only_documented_transitions() {
         assert!(JobState::Starting.can_transition_to(JobState::Running));
         assert!(JobState::Starting.can_transition_to(JobState::CancellationRequested));
+        assert!(JobState::Starting.can_transition_to(JobState::OutcomeUnconfirmed));
+        assert!(JobState::Running.can_transition_to(JobState::OutcomeUnconfirmed));
         assert!(JobState::Running.can_transition_to(JobState::Success));
         assert!(JobState::Running.can_transition_to(JobState::CompletedWithWarnings));
         assert!(JobState::Running.can_transition_to(JobState::Failed));

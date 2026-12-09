@@ -19,6 +19,7 @@ serde_json = "1"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "macros", "migrate"] }
 tauri = { version = "2.13.0", features = [] }
 tauri-plugin-opener = "2.7.3"
+tauri-plugin-dialog = "2.9.0"
 thiserror = "2"
 tokio = { version = "1", features = ["fs", "macros", "rt-multi-thread", "sync"] }
 oracle = "0.6.3"
@@ -26,6 +27,9 @@ tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 zeroize = { version = "1", features = ["alloc"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+argon2 = "0.5"
+rand_core = { version = "0.6", features = ["getrandom"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Threading"] }

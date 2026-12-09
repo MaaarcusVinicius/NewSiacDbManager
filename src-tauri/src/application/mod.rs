@@ -1,3 +1,4 @@
+pub mod agenda;
 pub mod backup_restore;
 pub mod dba;
 pub mod diagnostics;

@@ -1,3 +1,5 @@
+pub mod agenda;
+pub mod backup_restore;
 pub mod backup_restore_command;
 pub mod backup_restore_process;
 pub mod oracle;

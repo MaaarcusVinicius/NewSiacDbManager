@@ -1,12 +1,13 @@
 use std::collections::{HashMap, VecDeque};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{application::oracle::OracleDiagnostic, domain::backup_restore::JobState};
 
 pub const MAX_ACTIVE_BACKUP_RESTORE_JOBS: usize = 2;
 pub const MAX_TERMINAL_BACKUP_RESTORE_JOBS: usize = 50;
+pub const BACKUP_RESTORE_EVENT_NAME: &str = "backup-restore://job-event";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BackupRestoreClassification {
@@ -167,13 +168,36 @@ pub struct ConnectionSnapshot {
     pub port: u16,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OracleDirectoryOption {
+    pub directory_name: String,
+    pub directory_path: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackupRestoreOperationKind {
+    Export,
+    Import,
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JobEvent {
     pub job_id: String,
+    pub sequence: u64,
+    pub timestamp_unix_ms: u64,
+    pub stage: String,
     pub state: JobState,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub safe_output: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub diagnostic: Option<OracleDiagnostic>,
+    /// Reliable percentage (0-100) when the current phase can measure it
+    /// (local compression); absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress_percent: Option<u8>,
 }
 
 impl std::fmt::Debug for JobEvent {
@@ -181,12 +205,56 @@ impl std::fmt::Debug for JobEvent {
         formatter
             .debug_struct("JobEvent")
             .field("job_id", &self.job_id)
+            .field("sequence", &self.sequence)
+            .field("timestamp_unix_ms", &self.timestamp_unix_ms)
+            .field("stage", &self.stage)
             .field("state", &self.state)
+            .field("safe_output", &self.safe_output)
+            .field("progress_percent", &self.progress_percent)
             .field(
                 "diagnostic",
                 &self.diagnostic.as_ref().map(|_| "[redacted]"),
             )
             .finish()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupRestoreJobSnapshot {
+    pub job_id: String,
+    pub operation: BackupRestoreOperationKind,
+    pub mode: String,
+    pub schema: String,
+    pub target_label: String,
+    pub connection: ConnectionSnapshot,
+    pub state: JobState,
+    pub sequence: u64,
+    pub stage: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub safe_output: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnostic: Option<OracleDiagnostic>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress_percent: Option<u8>,
+    pub started_at_unix_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finished_at_unix_ms: Option<u64>,
+}
+
+impl BackupRestoreJobSnapshot {
+    pub fn redacted_debug(&self) -> String {
+        format!(
+            "BackupRestoreJobSnapshot {{ job_id: {:?}, operation: {:?}, mode: {:?}, schema: {:?}, target_label: {:?}, state: {:?}, sequence: {}, diagnostic: {:?} }}",
+            self.job_id,
+            self.operation,
+            self.mode,
+            self.schema,
+            self.target_label,
+            self.state,
+            self.sequence,
+            self.diagnostic.as_ref().map(|_| "[redacted]")
+        )
     }
 }
 
@@ -276,11 +344,249 @@ impl JobRegistry {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct BackupRestoreJobRecord {
+    pub snapshot: BackupRestoreJobSnapshot,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct BackupRestoreJobStore {
+    registry: JobRegistry,
+    records: HashMap<String, BackupRestoreJobRecord>,
+    order: VecDeque<String>,
+}
+
+impl BackupRestoreJobStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.registry.active_count()
+    }
+
+    pub fn try_start(
+        &mut self,
+        operation: BackupRestoreOperationKind,
+        mode: String,
+        schema: String,
+        target_label: String,
+        connection: ConnectionSnapshot,
+        started_at_unix_ms: u64,
+    ) -> Result<BackupRestoreJobSnapshot, JobRegistryError> {
+        let job_id = self.registry.try_start()?;
+        let snapshot = BackupRestoreJobSnapshot {
+            job_id: job_id.clone(),
+            operation,
+            mode,
+            schema,
+            target_label,
+            connection,
+            state: JobState::Starting,
+            sequence: 0,
+            stage: "starting".to_owned(),
+            safe_output: None,
+            diagnostic: None,
+            progress_percent: None,
+            started_at_unix_ms,
+            finished_at_unix_ms: None,
+        };
+        self.order.push_back(job_id.clone());
+        self.records.insert(
+            job_id,
+            BackupRestoreJobRecord {
+                snapshot: snapshot.clone(),
+            },
+        );
+        Ok(snapshot)
+    }
+
+    pub fn snapshot(&self, job_id: &str) -> Option<BackupRestoreJobSnapshot> {
+        self.records
+            .get(job_id)
+            .map(|record| record.snapshot.clone())
+    }
+
+    pub fn snapshots(&self) -> Vec<BackupRestoreJobSnapshot> {
+        self.order
+            .iter()
+            .filter_map(|job_id| self.snapshot(job_id))
+            .collect()
+    }
+
+    pub fn active_job_ids(&self) -> Vec<String> {
+        self.order
+            .iter()
+            .filter(|job_id| self.registry.state(job_id).is_some_and(JobState::is_active))
+            .cloned()
+            .collect()
+    }
+
+    pub fn has_conflicting_import_target(
+        &self,
+        connection: &ConnectionSnapshot,
+        schema: &str,
+        tables: Option<&[String]>,
+    ) -> bool {
+        self.conflicting_import_job_id(connection, schema, tables)
+            .is_some()
+    }
+
+    pub fn conflicting_import_job_id(
+        &self,
+        connection: &ConnectionSnapshot,
+        schema: &str,
+        tables: Option<&[String]>,
+    ) -> Option<String> {
+        self.snapshots()
+            .into_iter()
+            .find(|job| {
+                if job.operation != BackupRestoreOperationKind::Import || !job.state.is_active() {
+                    return false;
+                }
+                if job.connection.generation != connection.generation
+                    || !job.schema.eq_ignore_ascii_case(schema)
+                {
+                    return false;
+                }
+                match tables {
+                    None => true,
+                    Some(requested) => {
+                        // Conservative: if existing job target label is whole-schema marker, conflict.
+                        if job.target_label == "*" {
+                            return true;
+                        }
+                        let existing: std::collections::HashSet<String> = job
+                            .target_label
+                            .split(',')
+                            .filter(|value| !value.is_empty())
+                            .map(|value| value.to_ascii_uppercase())
+                            .collect();
+                        requested
+                            .iter()
+                            .any(|table| existing.contains(&table.to_ascii_uppercase()))
+                    }
+                }
+            })
+            .map(|job| job.job_id)
+    }
+
+    pub fn apply_state(
+        &mut self,
+        job_id: &str,
+        next: JobState,
+        stage: impl Into<String>,
+        timestamp_unix_ms: u64,
+        safe_output: Option<String>,
+        diagnostic: Option<OracleDiagnostic>,
+    ) -> Result<JobEvent, JobRegistryError> {
+        self.registry.transition(job_id, next)?;
+        let record = self
+            .records
+            .get_mut(job_id)
+            .ok_or(JobRegistryError::UnknownJob)?;
+        record.snapshot.state = next;
+        record.snapshot.sequence = record.snapshot.sequence.saturating_add(1);
+        record.snapshot.stage = stage.into();
+        record.snapshot.safe_output = safe_output.clone();
+        record.snapshot.diagnostic = diagnostic.clone();
+        record.snapshot.progress_percent = None;
+        if next.is_terminal() {
+            record.snapshot.finished_at_unix_ms = Some(timestamp_unix_ms);
+        }
+        let event = JobEvent {
+            job_id: job_id.to_owned(),
+            sequence: record.snapshot.sequence,
+            timestamp_unix_ms,
+            stage: record.snapshot.stage.clone(),
+            state: next,
+            safe_output,
+            diagnostic,
+            progress_percent: None,
+        };
+        self.prune_terminal_records();
+        Ok(event)
+    }
+
+    pub fn request_cancel(
+        &mut self,
+        job_id: &str,
+        timestamp_unix_ms: u64,
+    ) -> Result<JobEvent, JobRegistryError> {
+        self.apply_state(
+            job_id,
+            JobState::CancellationRequested,
+            "cancellation_requested",
+            timestamp_unix_ms,
+            None,
+            None,
+        )
+    }
+
+    pub fn record_progress(
+        &mut self,
+        job_id: &str,
+        stage: impl Into<String>,
+        timestamp_unix_ms: u64,
+        safe_output: Option<String>,
+        diagnostic: Option<OracleDiagnostic>,
+        progress_percent: Option<u8>,
+    ) -> Result<JobEvent, JobRegistryError> {
+        let record = self
+            .records
+            .get_mut(job_id)
+            .ok_or(JobRegistryError::UnknownJob)?;
+        record.snapshot.sequence = record.snapshot.sequence.saturating_add(1);
+        record.snapshot.stage = stage.into();
+        if safe_output.is_some() {
+            record.snapshot.safe_output = safe_output.clone();
+        }
+        if diagnostic.is_some() {
+            record.snapshot.diagnostic = diagnostic.clone();
+        }
+        if let Some(percent) = progress_percent {
+            record.snapshot.progress_percent = Some(percent.min(100));
+        }
+        Ok(JobEvent {
+            job_id: job_id.to_owned(),
+            sequence: record.snapshot.sequence,
+            timestamp_unix_ms,
+            stage: record.snapshot.stage.clone(),
+            state: record.snapshot.state,
+            safe_output,
+            diagnostic,
+            progress_percent: record.snapshot.progress_percent,
+        })
+    }
+
+    fn prune_terminal_records(&mut self) {
+        while self.order.len() > MAX_TERMINAL_BACKUP_RESTORE_JOBS + MAX_ACTIVE_BACKUP_RESTORE_JOBS {
+            // The oldest entry may be active/unconfirmed; prune the oldest
+            // terminal (or registry-pruned) record wherever it sits instead
+            // of stalling behind the front job.
+            let position = self
+                .order
+                .iter()
+                .position(|job_id| match self.registry.state(job_id) {
+                    None => true,
+                    Some(state) => state.is_terminal(),
+                });
+            let Some(position) = position else {
+                break;
+            };
+            if let Some(job_id) = self.order.remove(position) {
+                self.records.remove(&job_id);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        ConnectionSnapshot, JobEvent, JobRegistry, JobRegistryError,
-        MAX_ACTIVE_BACKUP_RESTORE_JOBS, MAX_TERMINAL_BACKUP_RESTORE_JOBS,
+        BackupRestoreJobStore, BackupRestoreOperationKind, ConnectionSnapshot, JobEvent,
+        JobRegistry, JobRegistryError, MAX_ACTIVE_BACKUP_RESTORE_JOBS,
+        MAX_TERMINAL_BACKUP_RESTORE_JOBS,
     };
     use crate::{application::oracle::OracleDiagnostic, domain::backup_restore::JobState};
 
@@ -425,11 +731,16 @@ mod tests {
         );
         let event = JobEvent {
             job_id: "job-1".to_owned(),
+            sequence: 3,
+            timestamp_unix_ms: 123,
+            stage: "failed".to_owned(),
             state: JobState::Failed,
+            safe_output: Some("ORA-00942: table or view does not exist".to_owned()),
             diagnostic: Some(OracleDiagnostic::new(
                 Some("ORA-00942".to_owned()),
                 &message,
             )),
+            progress_percent: None,
         };
 
         let json = serde_json::to_string(&event).unwrap();
@@ -439,8 +750,331 @@ mod tests {
         assert!(!json.contains("password"));
         assert!(!debug.contains(&message));
         assert!(!debug.contains("sensitive-oracle-message"));
+        assert_eq!(value["jobId"], "job-1");
+        assert_eq!(value["sequence"], 3);
+        assert_eq!(value["timestampUnixMs"], 123);
+        assert_eq!(value["stage"], "failed");
+        assert_eq!(value["state"], "failed");
         assert_eq!(value["diagnostic"]["code"], "ORA-00942");
         assert_eq!(value["diagnostic"]["message"], message);
+    }
+
+    #[test]
+    fn job_store_keeps_per_job_snapshot_sequence_and_state_query_after_start() {
+        let mut store = BackupRestoreJobStore::new();
+        let snapshot = store
+            .try_start(
+                BackupRestoreOperationKind::Export,
+                "classic".to_owned(),
+                "SIAC".to_owned(),
+                "backup.dmp".to_owned(),
+                ConnectionSnapshot {
+                    generation: 7,
+                    username: "SIAC".to_owned(),
+                    server_ip: "127.0.0.1".to_owned(),
+                    service: "ORCL".to_owned(),
+                    port: 1521,
+                },
+                100,
+            )
+            .unwrap();
+
+        assert_eq!(snapshot.job_id, "backup-restore-1");
+        assert_eq!(snapshot.state, JobState::Starting);
+        assert_eq!(snapshot.sequence, 0);
+        assert_eq!(store.snapshot(&snapshot.job_id).unwrap().schema, "SIAC");
+        assert_eq!(
+            store.snapshot(&snapshot.job_id).unwrap().target_label,
+            "backup.dmp"
+        );
+
+        let event = store
+            .apply_state(
+                &snapshot.job_id,
+                JobState::Running,
+                "running",
+                110,
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(event.sequence, 1);
+        assert_eq!(store.snapshot(&snapshot.job_id).unwrap().sequence, 1);
+        assert_eq!(
+            store.snapshot(&snapshot.job_id).unwrap().state,
+            JobState::Running
+        );
+    }
+
+    #[test]
+    fn job_store_supports_cancel_by_id_and_keeps_jobs_isolated() {
+        let mut store = BackupRestoreJobStore::new();
+        let a = store
+            .try_start(
+                BackupRestoreOperationKind::Export,
+                "classic".to_owned(),
+                "A".to_owned(),
+                "a.dmp".to_owned(),
+                ConnectionSnapshot {
+                    generation: 1,
+                    username: "U".to_owned(),
+                    server_ip: "127.0.0.1".to_owned(),
+                    service: "ORCL".to_owned(),
+                    port: 1521,
+                },
+                1,
+            )
+            .unwrap();
+        let b = store
+            .try_start(
+                BackupRestoreOperationKind::Import,
+                "data_pump".to_owned(),
+                "B".to_owned(),
+                "b.dmp".to_owned(),
+                ConnectionSnapshot {
+                    generation: 1,
+                    username: "U".to_owned(),
+                    server_ip: "127.0.0.1".to_owned(),
+                    service: "ORCL".to_owned(),
+                    port: 1521,
+                },
+                2,
+            )
+            .unwrap();
+
+        store
+            .apply_state(&a.job_id, JobState::Running, "running", 10, None, None)
+            .unwrap();
+        store
+            .apply_state(&b.job_id, JobState::Running, "running", 11, None, None)
+            .unwrap();
+        store.request_cancel(&b.job_id, 12).unwrap();
+
+        assert_eq!(store.snapshot(&a.job_id).unwrap().state, JobState::Running);
+        assert_eq!(
+            store.snapshot(&b.job_id).unwrap().state,
+            JobState::CancellationRequested
+        );
+        assert_eq!(store.snapshot(&b.job_id).unwrap().sequence, 2);
+    }
+
+    #[test]
+    fn job_store_rejects_third_job_without_losing_existing_snapshots() {
+        let mut store = BackupRestoreJobStore::new();
+        let first = store
+            .try_start(
+                BackupRestoreOperationKind::Export,
+                "classic".into(),
+                "S1".into(),
+                "1.dmp".into(),
+                ConnectionSnapshot {
+                    generation: 1,
+                    username: "U".into(),
+                    server_ip: "127.0.0.1".into(),
+                    service: "ORCL".into(),
+                    port: 1521,
+                },
+                1,
+            )
+            .unwrap();
+        let _second = store
+            .try_start(
+                BackupRestoreOperationKind::Import,
+                "classic".into(),
+                "S2".into(),
+                "2.dmp".into(),
+                ConnectionSnapshot {
+                    generation: 1,
+                    username: "U".into(),
+                    server_ip: "127.0.0.1".into(),
+                    service: "ORCL".into(),
+                    port: 1521,
+                },
+                2,
+            )
+            .unwrap();
+        let err = store
+            .try_start(
+                BackupRestoreOperationKind::Export,
+                "classic".into(),
+                "S3".into(),
+                "3.dmp".into(),
+                ConnectionSnapshot {
+                    generation: 1,
+                    username: "U".into(),
+                    server_ip: "127.0.0.1".into(),
+                    service: "ORCL".into(),
+                    port: 1521,
+                },
+                3,
+            )
+            .unwrap_err();
+        assert_eq!(err, JobRegistryError::JobLimitReached);
+        assert!(store.snapshot(&first.job_id).is_some());
+        assert_eq!(store.active_count(), 2);
+    }
+
+    #[test]
+    fn job_store_reports_import_conflicts_and_close_cancellation_targets() {
+        let mut store = BackupRestoreJobStore::new();
+        let conn = ConnectionSnapshot {
+            generation: 9,
+            username: "U".into(),
+            server_ip: "127.0.0.1".into(),
+            service: "ORCL".into(),
+            port: 1521,
+        };
+        let import = store
+            .try_start(
+                BackupRestoreOperationKind::Import,
+                "classic".into(),
+                "SIAC".into(),
+                "CLIENTE,PRODUTO".into(),
+                conn.clone(),
+                1,
+            )
+            .unwrap();
+        store
+            .apply_state(&import.job_id, JobState::Running, "running", 2, None, None)
+            .unwrap();
+
+        assert!(store.has_conflicting_import_target(&conn, "SIAC", Some(&["CLIENTE".to_owned()])));
+        assert_eq!(
+            store.conflicting_import_job_id(&conn, "SIAC", Some(&["CLIENTE".to_owned()])),
+            Some(import.job_id.clone())
+        );
+        assert!(!store.has_conflicting_import_target(&conn, "SIAC", Some(&["VENDA".to_owned()])));
+        assert!(!store.has_conflicting_import_target(
+            &ConnectionSnapshot {
+                generation: 10,
+                ..conn.clone()
+            },
+            "SIAC",
+            Some(&["CLIENTE".to_owned()])
+        ));
+
+        let active = store.active_job_ids();
+        assert_eq!(active, vec![import.job_id.clone()]);
+        store.request_cancel(&import.job_id, 3).unwrap();
+        assert_eq!(
+            store.snapshot(&import.job_id).unwrap().state,
+            JobState::CancellationRequested
+        );
+    }
+
+    #[test]
+    fn job_store_prunes_terminal_records_behind_an_active_front_job() {
+        let mut store = BackupRestoreJobStore::new();
+        let conn = ConnectionSnapshot {
+            generation: 1,
+            username: "U".into(),
+            server_ip: "127.0.0.1".into(),
+            service: "ORCL".into(),
+            port: 1521,
+        };
+        let stuck = store
+            .try_start(
+                BackupRestoreOperationKind::Import,
+                "data_pump".into(),
+                "SIAC".into(),
+                "*".into(),
+                conn.clone(),
+                1,
+            )
+            .unwrap();
+        store
+            .apply_state(&stuck.job_id, JobState::Running, "running", 2, None, None)
+            .unwrap();
+        store
+            .apply_state(
+                &stuck.job_id,
+                JobState::OutcomeUnconfirmed,
+                "outcome_unconfirmed",
+                3,
+                None,
+                None,
+            )
+            .unwrap();
+
+        for index in 0..60u64 {
+            let job = store
+                .try_start(
+                    BackupRestoreOperationKind::Export,
+                    "classic".into(),
+                    "SIAC".into(),
+                    "b.dmp".into(),
+                    conn.clone(),
+                    10 + index,
+                )
+                .unwrap();
+            store
+                .apply_state(
+                    &job.job_id,
+                    JobState::Running,
+                    "running",
+                    20 + index,
+                    None,
+                    None,
+                )
+                .unwrap();
+            store
+                .apply_state(
+                    &job.job_id,
+                    JobState::Success,
+                    "success",
+                    30 + index,
+                    None,
+                    None,
+                )
+                .unwrap();
+        }
+
+        assert!(store.snapshot(&stuck.job_id).is_some());
+        assert!(
+            store.snapshots().len()
+                <= MAX_TERMINAL_BACKUP_RESTORE_JOBS + MAX_ACTIVE_BACKUP_RESTORE_JOBS
+        );
+    }
+
+    #[test]
+    fn job_store_records_outcome_unconfirmed_from_running_and_keeps_slot() {
+        let mut store = BackupRestoreJobStore::new();
+        let job = store
+            .try_start(
+                BackupRestoreOperationKind::Export,
+                "classic".into(),
+                "SIAC".into(),
+                "backup.dmp".into(),
+                ConnectionSnapshot {
+                    generation: 1,
+                    username: "U".into(),
+                    server_ip: "127.0.0.1".into(),
+                    service: "ORCL".into(),
+                    port: 1521,
+                },
+                1,
+            )
+            .unwrap();
+
+        store
+            .apply_state(&job.job_id, JobState::Running, "running", 10, None, None)
+            .unwrap();
+        let event = store
+            .apply_state(
+                &job.job_id,
+                JobState::OutcomeUnconfirmed,
+                "outcome_unconfirmed",
+                20,
+                Some("utility ended".to_owned()),
+                None,
+            )
+            .unwrap();
+
+        assert_eq!(event.state, JobState::OutcomeUnconfirmed);
+        let snapshot = store.snapshot(&job.job_id).unwrap();
+        assert_eq!(snapshot.state, JobState::OutcomeUnconfirmed);
+        assert_eq!(store.active_count(), 1);
+        assert!(snapshot.finished_at_unix_ms.is_none());
     }
 }
 

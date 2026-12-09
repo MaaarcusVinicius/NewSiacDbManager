@@ -22,6 +22,7 @@ const commandsMock = vi.hoisted(() => ({
     ],
   })),
   listJobs: vi.fn(async () => []),
+  listTables: vi.fn(async (): Promise<unknown[]> => []),
   startJob: vi.fn(),
   cancelJob: vi.fn(),
   preview: vi.fn(async () => String.raw`C:\oracle\bin\exp.exe USERID=SIAC@//192.168.0.10:1521/ORCL`),
@@ -57,6 +58,7 @@ vi.mock("@/infrastructure/tauri/commands", () => ({
   listBackupRestoreDirectories: commandsMock.listDirectories,
   getBackupRestoreCapabilities: commandsMock.getCapabilities,
   listBackupRestoreJobs: commandsMock.listJobs,
+  listBackupRestoreTables: commandsMock.listTables,
   startBackupRestoreJob: commandsMock.startJob,
   cancelBackupRestoreJob: commandsMock.cancelJob,
   previewBackupRestoreCommand: commandsMock.preview,
@@ -148,6 +150,7 @@ describe("BackupRestorePage", () => {
     commandsMock.listSchemas.mockResolvedValue(["SIAC"]);
     commandsMock.listDirectories.mockResolvedValue([]);
     commandsMock.listJobs.mockResolvedValue([]);
+    commandsMock.listTables.mockResolvedValue([]);
     commandsMock.preview.mockResolvedValue(
       String.raw`C:\oracle\bin\exp.exe USERID=SIAC@//192.168.0.10:1521/ORCL`,
     );
@@ -254,6 +257,87 @@ describe("BackupRestorePage", () => {
       ).not.toBeInTheDocument();
     });
     expect(commandsMock.startJob.mock.calls[1]?.[0]?.forceOverlap).toBe(true);
+  });
+
+  it("advanced export: flag selection with shift range, options and single compression format reach the preview request", async () => {
+    const user = userEvent.setup();
+    connectOracle();
+    commandsMock.listTables.mockResolvedValue([
+      "CLIENTES",
+      "EMPRESAS",
+      "PEDIDOS",
+    ]);
+    render(<BackupRestorePage />);
+    await user.click(
+      screen.getByRole("button", { name: "Utilitários detectados" }),
+    );
+    await screen.findByText("exp.exe");
+
+    await user.click(screen.getByRole("button", { name: /Avançado Export/ }));
+    await screen.findByText("EMPRESAS");
+
+    await user.click(screen.getByText("CLIENTES"));
+    expect(screen.getByText(/1 selecionada\(s\)/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("PEDIDOS"), { shiftKey: true });
+    expect(screen.getByText(/3 selecionada\(s\)/)).toBeInTheDocument();
+
+    await user.click(screen.getByText("EMPRESAS"));
+    expect(screen.getByText(/2 selecionada\(s\)/)).toBeInTheDocument();
+
+    await user.click(screen.getByLabelText("Indexes"));
+    await user.selectOptions(screen.getByLabelText(/Statistics/), "compute");
+
+    const zipButton = screen.getByRole("button", { name: ".ZIP" });
+    expect(
+      screen.queryByRole("button", { name: ".RAR" }),
+    ).not.toBeInTheDocument();
+    await user.click(zipButton);
+    expect(zipButton).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.change(
+      screen.getByPlaceholderText(String.raw`C:\backups\schema.dmp`),
+      { target: { value: String.raw`C:\backups\schema.dmp` } },
+    );
+    fireEvent.change(
+      screen.getByPlaceholderText(String.raw`C:\backups\schema.log`),
+      { target: { value: String.raw`C:\backups\schema.log` } },
+    );
+    const passwordInput = document.querySelector<HTMLInputElement>(
+      'input[type="password"]',
+    );
+    fireEvent.change(passwordInput!, { target: { value: "secret" } });
+
+    await user.click(
+      screen.getByRole("button", { name: /Iniciar exportação/ }),
+    );
+
+    await waitFor(() => expect(commandsMock.preview).toHaveBeenCalled());
+    const previewRequest = (
+      commandsMock.preview.mock.calls as unknown as Array<
+        [
+          {
+            request: {
+              filter: unknown;
+              exportOptions: unknown;
+              compression: unknown;
+            };
+          },
+        ]
+      >
+    )[0]![0];
+    expect(previewRequest.request.filter).toEqual({
+      kind: "tables",
+      tables: ["CLIENTES", "PEDIDOS"],
+    });
+    expect(previewRequest.request.exportOptions).toMatchObject({
+      constraints: true,
+      grants: true,
+      indexes: false,
+      triggers: true,
+      statistics: "compute",
+    });
+    expect(previewRequest.request.compression).toBe("zip");
   });
 
   it("shows the backend command preview and only starts after confirmation", async () => {

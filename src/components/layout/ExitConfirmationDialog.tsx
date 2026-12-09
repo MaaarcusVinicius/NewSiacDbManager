@@ -6,6 +6,7 @@ interface ExitConfirmationDialogProps {
   open: boolean;
   isExiting: boolean;
   errorMessage: string | null;
+  confirmLabel?: string | undefined;
   onOpenChange: (open: boolean) => void;
   onConfirm: () => void;
 }
@@ -14,6 +15,7 @@ export function ExitConfirmationDialog({
   open,
   isExiting,
   errorMessage,
+  confirmLabel,
   onOpenChange,
   onConfirm,
 }: ExitConfirmationDialogProps) {
@@ -90,7 +92,7 @@ export function ExitConfirmationDialog({
           type="button"
           className="w-full sm:w-auto"
         >
-          Sim (Enter)
+          {confirmLabel ?? "Sim (Enter)"}
         </Button>
         <Button
           disabled={isExiting}

@@ -12,11 +12,17 @@ import { useBackendActivityStore } from "@/stores/backend-activity-store";
 import { AppShell } from "./AppShell";
 
 const {
+  backupCancelAllMock,
+  backupHasActiveMock,
+  backupListJobsMock,
   destroyWindowMock,
   isTauriMock,
   onCloseRequestedMock,
   openUrlMock,
 } = vi.hoisted(() => ({
+  backupCancelAllMock: vi.fn(async () => true),
+  backupHasActiveMock: vi.fn(async () => false),
+  backupListJobsMock: vi.fn(async (): Promise<unknown[]> => []),
   destroyWindowMock: vi.fn(async () => undefined),
   isTauriMock: vi.fn(() => false),
   onCloseRequestedMock: vi.fn(
@@ -29,6 +35,11 @@ const {
 }));
 
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: openUrlMock }));
+vi.mock("@/infrastructure/tauri/commands", () => ({
+  cancelAllBackupRestoreJobs: backupCancelAllMock,
+  hasActiveBackupRestoreJobs: backupHasActiveMock,
+  listBackupRestoreJobs: backupListJobsMock,
+}));
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: isTauriMock }));
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({
@@ -57,6 +68,34 @@ afterAll(() => {
   delete (HTMLDialogElement.prototype as Partial<HTMLDialogElement>).close;
 });
 
+function backupJobFixture(
+  jobId: string,
+  state: string,
+  mode: string,
+) {
+  return {
+    jobId,
+    operation: "export",
+    mode,
+    schema: "SIAC",
+    targetLabel: "*",
+    connection: {
+      generation: 1,
+      username: "SIAC",
+      serverIp: "127.0.0.1",
+      service: "ORCL",
+      port: 1521,
+    },
+    state,
+    sequence: 1,
+    stage: state,
+    safeOutput: null,
+    diagnostic: null,
+    startedAtUnixMs: 1,
+    finishedAtUnixMs: null,
+  };
+}
+
 async function requestWindowClose() {
   await waitFor(() => expect(onCloseRequestedMock).toHaveBeenCalledOnce());
 
@@ -82,6 +121,9 @@ describe("AppShell", () => {
     destroyWindowMock.mockReset().mockResolvedValue(undefined);
     isTauriMock.mockReset().mockReturnValue(false);
     onCloseRequestedMock.mockReset().mockImplementation(async () => vi.fn());
+    backupCancelAllMock.mockReset().mockResolvedValue(true);
+    backupHasActiveMock.mockReset().mockResolvedValue(false);
+    backupListJobsMock.mockReset().mockResolvedValue([]);
   });
 
   it("locks the application shell while a backend command is pending", () => {
@@ -307,6 +349,117 @@ describe("AppShell", () => {
     );
     expect(screen.getByRole("alertdialog", { name: "Fechar sistema" })).toBeInTheDocument();
     expect(screen.queryByText("private IPC details")).not.toBeInTheDocument();
+  });
+
+  it("lists active backup jobs and offers cancellation-aware confirmation on close", async () => {
+    backupListJobsMock.mockResolvedValue([
+      backupJobFixture("backup-restore-7", "running", "classic"),
+    ]);
+    const user = userEvent.setup();
+    isTauriMock.mockReturnValue(true);
+    render(
+      <AppShell activeView="overview" onNavigate={vi.fn()}>
+        <div />
+      </AppShell>,
+    );
+
+    await requestWindowClose();
+
+    expect(
+      await screen.findByText(/1 job\(s\) ativo\(s\)/),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/backup-restore-7/)).toBeInTheDocument();
+    expect(
+      await screen.findByRole("button", { name: "Sim, cancelar e fechar" }),
+    ).toBeInTheDocument();
+    expect(destroyWindowMock).not.toHaveBeenCalled();
+    void user;
+  });
+
+  it("waits for active jobs to reach a final state before closing", async () => {
+    const user = userEvent.setup();
+    backupListJobsMock
+      .mockResolvedValueOnce([
+        backupJobFixture("backup-restore-1", "running", "classic"),
+      ])
+      .mockResolvedValueOnce([
+        backupJobFixture("backup-restore-1", "running", "classic"),
+      ])
+      .mockResolvedValueOnce([
+        backupJobFixture(
+          "backup-restore-1",
+          "cancellation_requested",
+          "classic",
+        ),
+      ])
+      .mockResolvedValue([]);
+    isTauriMock.mockReturnValue(true);
+    render(
+      <AppShell activeView="overview" onNavigate={vi.fn()}>
+        <div />
+      </AppShell>,
+    );
+
+    await requestWindowClose();
+    await user.click(
+      await screen.findByRole("button", { name: "Sim, cancelar e fechar" }),
+    );
+
+    await waitFor(() => expect(destroyWindowMock).toHaveBeenCalledOnce(), {
+      timeout: 5000,
+    });
+    expect(backupCancelAllMock).toHaveBeenCalled();
+  });
+
+  it("offers explicit force close only for an unconfirmed Data Pump job", async () => {
+    const user = userEvent.setup();
+    backupListJobsMock.mockResolvedValue([
+      backupJobFixture("backup-restore-9", "outcome_unconfirmed", "data_pump"),
+    ]);
+    isTauriMock.mockReturnValue(true);
+    render(
+      <AppShell activeView="overview" onNavigate={vi.fn()}>
+        <div />
+      </AppShell>,
+    );
+
+    await requestWindowClose();
+    await user.click(
+      await screen.findByRole("button", { name: "Sim, cancelar e fechar" }),
+    );
+
+    expect(
+      await screen.findByRole("button", { name: "Fechar mesmo assim" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/backup-restore-9/)).toBeInTheDocument();
+    expect(destroyWindowMock).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Fechar mesmo assim" }));
+
+    await waitFor(() => expect(destroyWindowMock).toHaveBeenCalledOnce(), {
+      timeout: 5000,
+    });
+  });
+
+  it("does not close when backup job status cannot be verified", async () => {
+    const user = userEvent.setup();
+    backupListJobsMock.mockRejectedValue(new Error("ipc down"));
+    isTauriMock.mockReturnValue(true);
+    render(
+      <AppShell activeView="overview" onNavigate={vi.fn()}>
+        <div />
+      </AppShell>,
+    );
+
+    await requestWindowClose();
+    await user.click(screen.getByRole("button", { name: "Sim (Enter)" }));
+
+    expect(
+      await screen.findByRole("alert"),
+    ).toHaveTextContent(
+      "Não foi possível verificar os jobs de backup/restauração. O sistema não será fechado.",
+    );
+    expect(destroyWindowMock).not.toHaveBeenCalled();
   });
 
   it("unregisters the native close handler when the shell unmounts", async () => {

@@ -23,6 +23,10 @@ import { useToastStore } from "@/stores/toast-store";
 import { App } from "./App";
 
 vi.mock("@/infrastructure/tauri/commands", () => ({
+  cancelAllBackupRestoreJobs: vi.fn().mockResolvedValue(false),
+  hasActiveBackupRestoreJobs: vi.fn().mockResolvedValue(false),
+  listBackupRestoreJobs: vi.fn().mockResolvedValue([]),
+  getBackupRestoreCapabilities: vi.fn().mockResolvedValue({ tools: [] }),
   connectOracle: vi.fn(),
   connectSavedOracleConnection: vi.fn(),
   deleteSavedOracleConnection: vi.fn(),
@@ -55,6 +59,7 @@ vi.mock("@/infrastructure/tauri/commands", () => ({
 
 vi.mock("@/infrastructure/tauri/events", () => ({
   listenBackendReady: vi.fn(async () => () => undefined),
+  listenBackupRestoreJobEvent: vi.fn(async () => () => undefined),
 }));
 
 const connectedOracleResponse = {
@@ -356,7 +361,7 @@ describe("App navigation", () => {
     ).toHaveTextContent("Remover");
   });
 
-  it("loads instance details on the separate information page and supports refresh", async () => {
+  it("loads instance details on demand from the separate information page and supports refresh", async () => {
     const user = userEvent.setup();
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -375,6 +380,10 @@ describe("App navigation", () => {
 
     await user.click(screen.getByRole("button", { name: "Informações Oracle" }));
 
+    expect(screen.getByText(/ainda não foram carregadas/)).toBeInTheDocument();
+    expect(getOracleInstanceInfo).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Carregar" }));
     expect(await screen.findByText("Oracle Database 19c")).toBeInTheDocument();
     expect(screen.getByText("ORCL.ORACLE")).toBeInTheDocument();
     expect(getOracleInstanceInfo).toHaveBeenCalledOnce();
@@ -401,12 +410,15 @@ describe("App navigation", () => {
     );
 
     await user.click(screen.getByRole("button", { name: "Informações Oracle" }));
-    expect(await screen.findByText("Oracle Database 19c")).toBeInTheDocument();
+    expect(getOracleInstanceInfo).not.toHaveBeenCalled();
+    expect(getTablespaceSummary).not.toHaveBeenCalled();
 
-    await user.click(screen.getByRole("button", { name: "Carregar tudo" }));
+    await user.click(
+      screen.getByRole("button", { name: "Carregar todas as opções" }),
+    );
 
     await waitFor(() => {
-      expect(getOracleInstanceInfo).toHaveBeenCalledTimes(2);
+      expect(getOracleInstanceInfo).toHaveBeenCalledOnce();
       expect(getTablespaceSummary).toHaveBeenCalledOnce();
       expect(getOracleDatafiles).toHaveBeenCalledOnce();
       expect(getOracleParameters).toHaveBeenCalledOnce();
@@ -441,9 +453,11 @@ describe("App navigation", () => {
     );
 
     await user.click(screen.getByRole("button", { name: "Informações Oracle" }));
-    expect(await screen.findByText("Oracle Database 19c")).toBeInTheDocument();
+    expect(getOracleInstanceInfo).not.toHaveBeenCalled();
 
-    await user.click(screen.getByRole("button", { name: "Carregar tudo" }));
+    await user.click(
+      screen.getByRole("button", { name: "Carregar todas as opções" }),
+    );
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Falha ao carregar: Tablespaces — Não foi possível consultar os tablespaces Oracle.",
@@ -485,11 +499,14 @@ describe("App navigation", () => {
     expect(tablespacesTab).toHaveAttribute("aria-selected", "true");
     expect(instanceTab).not.toHaveClass("oracle-info-tab-selected");
     expect(tablespacesTab).toHaveClass("oracle-info-tab-selected");
-    expect(getTablespaceSummary).toHaveBeenCalledOnce();
+    expect(getTablespaceSummary).not.toHaveBeenCalled();
     expect(screen.getByRole("tabpanel")).toHaveAttribute(
       "aria-labelledby",
       "oracle-info-tab-tablespaces",
     );
+
+    await user.click(screen.getByRole("button", { name: "Carregar" }));
+    expect(getTablespaceSummary).toHaveBeenCalledOnce();
   });
 
   it("keeps a tablespace query available when the instance query fails", async () => {
@@ -523,12 +540,13 @@ describe("App navigation", () => {
     );
 
     await user.click(screen.getByRole("button", { name: "Informações Oracle" }));
-    await user.click(await screen.findByRole("tab", { name: "Instância" }));
+    await user.click(screen.getByRole("button", { name: "Carregar" }));
     expect(
       await screen.findByText("Não foi possível consultar os dados da instância Oracle."),
     ).toBeInTheDocument();
 
     await user.click(screen.getByRole("tab", { name: "Tablespaces" }));
+    await user.click(screen.getByRole("button", { name: "Carregar" }));
     expect(await screen.findByText("DADOS")).toBeInTheDocument();
     expect(screen.getByText("0.00")).toBeInTheDocument();
     expect(
@@ -566,7 +584,9 @@ describe("App navigation", () => {
     await user.click(
       await screen.findByRole("tab", { name: "Arquivos de dados" }),
     );
+    expect(getOracleDatafiles).not.toHaveBeenCalled();
 
+    await user.click(screen.getByRole("button", { name: "Carregar" }));
     expect(
       await screen.findByText("C:\\ORACLE\\ORADATA\\ORCL\\DADOS01.DBF"),
     ).toBeInTheDocument();
@@ -602,7 +622,9 @@ describe("App navigation", () => {
     await user.click(
       await screen.findByRole("tab", { name: "Parâmetros Oracle" }),
     );
+    expect(getOracleParameters).not.toHaveBeenCalled();
 
+    await user.click(screen.getByRole("button", { name: "Carregar" }));
     const table = await screen.findByRole("table", {
       name: "Parâmetros Oracle",
     });
@@ -614,11 +636,21 @@ describe("App navigation", () => {
       name: /OPTIMIZER_MODE FIRST_ROWS/,
     });
     expect(validRow).toHaveAttribute("data-validation", "valid");
-    expect(validRow).toHaveStyle({ backgroundColor: "rgb(200, 230, 255)" });
+    expect(
+      within(validRow).getByTestId("validation-icon-valid"),
+    ).toBeInTheDocument();
+    expect(within(validRow).queryByText(/Esperado:/)).not.toBeInTheDocument();
     expect(invalidRow).toHaveAttribute("data-validation", "invalid");
-    expect(invalidRow).toHaveStyle({
+    expect(
+      within(invalidRow).getByTestId("validation-icon-invalid"),
+    ).toBeInTheDocument();
+    expect(within(invalidRow).getByText("Esperado:")).toBeInTheDocument();
+    expect(within(invalidRow).getByText("ALL_ROWS")).toBeInTheDocument();
+    expect(validRow).not.toHaveStyle({
+      backgroundColor: "rgb(200, 230, 255)",
+    });
+    expect(invalidRow).not.toHaveStyle({
       backgroundColor: "rgb(255, 200, 200)",
-      fontWeight: "700",
     });
     expect(within(table).getByText("5000")).toBeInTheDocument();
     expect(getOracleParameters).toHaveBeenCalledOnce();

@@ -1,4 +1,3 @@
-import { useEffect } from "react";
 import { RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,11 +14,8 @@ export function OracleInstanceTab() {
   const errorMessage = useOracleInfoStore(
     (state) => state.instance.errorMessage,
   );
+  const isLoaded = useOracleInfoStore((state) => state.instance.isLoaded);
   const loadInstance = useOracleInfoStore((state) => state.loadInstance);
-
-  useEffect(() => {
-    void loadInstance();
-  }, [loadInstance]);
 
   return (
     <section
@@ -50,7 +46,7 @@ export function OracleInstanceTab() {
             aria-hidden="true"
             className={isLoading ? "animate-spin motion-reduce:animate-none" : undefined}
           />
-          Atualizar
+          {isLoaded ? "Atualizar" : "Carregar"}
         </Button>
       </header>
 
@@ -66,7 +62,13 @@ export function OracleInstanceTab() {
         </p>
       ) : null}
 
-      {!isLoading && !errorMessage && !instance ? (
+      {!isLoaded && !isLoading ? (
+        <p aria-live="polite" className="text-sm text-muted-foreground" role="status">
+          As informações ainda não foram carregadas. Clique em &ldquo;Carregar&rdquo; ou em &ldquo;Carregar todas as opções&rdquo;.
+        </p>
+      ) : null}
+
+      {isLoaded && !isLoading && !errorMessage && !instance ? (
         <p aria-live="polite" className="text-sm text-muted-foreground" role="status">
           Nenhuma informação de instância foi retornada.
         </p>

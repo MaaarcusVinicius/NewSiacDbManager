@@ -117,6 +117,14 @@ fixos no backend. Lê no máximo 50 linhas, não grava dados e não imprime os v
 dos produtos. Credenciais são mantidas somente no ambiente do processo durante o
 teste; não as salve em `.env`, arquivos versionados ou logs.
 
+## Backup e restauração
+
+- Uso pessoal: não há verificação prévia (POC) por ferramenta. A execução de `exp/imp/expdp/impdp` exige apenas Oracle Client/binários instalados e encontrados no `PATH`; cada utilitário descoberto é usado diretamente.
+- O runner exige banner + prompt exatos antes de enviar a senha e trata os formatos reais observados nos utilitários (Oracle 19.3): clássico pede `Password: `; Data Pump pede `Username: ` → `Password: ` (após `UDE-00002`/`UDI-00002` para credencial inválida), com segredo não ecoado e `ORA-01017` preservado.
+- Streams reais: banner, erros e prompt `Username: ` saem no **stderr**; apenas `Password: ` sai no **stdout**. Os dois readers do runner compartilham flags de banner/prompts precoces para montar a sequência completa entre streams, e um novo `Username:` após a senha enviada é tratado como loop de falha de autenticação (falha imediata com o `ORA-` preservado, sem travar até o timeout de execução).
+- Antes de iniciar qualquer job, a UI pede confirmação com o comando exato montado pelo backend (`preview_backup_restore_command`, mesmo builder da execução); a senha nunca aparece no preview.
+
+
 ## Compilação e distribuição
 
 ```powershell

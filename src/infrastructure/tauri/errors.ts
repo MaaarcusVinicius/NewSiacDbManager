@@ -70,6 +70,50 @@ const SAFE_MESSAGES: Record<string, string> = {
     "Esta conexão salva precisa ser atualizada. Informe a senha e salve-a novamente.",
   SAVED_ORACLE_UNAVAILABLE:
     "Não foi possível conectar. A conexão salva foi mantida; confira os dados ou atualize a senha.",
+  BACKUP_RESTORE_JOB_LIMIT:
+    "Limite de 2 jobs de backup/restauração ativos atingido. Aguarde um job terminar.",
+  BACKUP_RESTORE_TOOL_UNAVAILABLE:
+    "Utilitário Oracle necessário não encontrado nesta máquina (verifique o Oracle Client no PATH).",
+  BACKUP_RESTORE_IMPORT_CONFLICT:
+    "Já existe uma importação ativa para o mesmo schema destino com tabelas sobrepostas.",
+  BACKUP_RESTORE_INVALID_REQUEST:
+    "Confira modo, schema, tabelas e destinos informados. Consulte os detalhes da falha.",
+  BACKUP_RESTORE_PASSWORD_REQUIRED:
+    "Informe a senha do banco para esta operação.",
+  BACKUP_RESTORE_DUMP_ALREADY_EXISTS:
+    "O arquivo de dump já existe. Escolha outro local ou confirme a sobrescrita explicitamente.",
+  BACKUP_RESTORE_DUMP_NOT_FOUND:
+    "O arquivo de dump informado não foi encontrado.",
+  BACKUP_RESTORE_LOCAL_DIRECTORY_NOT_FOUND:
+    "A pasta do arquivo local informado não existe.",
+  BACKUP_RESTORE_JOB_NOT_FOUND:
+    "Este job não foi encontrado. Atualize a lista de jobs.",
+  BACKUP_RESTORE_INVALID_TRANSITION:
+    "Este job não pode ser cancelado no estado atual.",
+  BACKUP_RESTORE_START_FAILED:
+    "Não foi possível iniciar o job de backup/restauração. Consulte os detalhes da falha.",
+  BACKUP_RESTORE_CANCEL_FAILED:
+    "Não foi possível cancelar o job. Consulte os detalhes da falha.",
+  AGENDA_DATABASE_UNAVAILABLE:
+    "A base local da Agenda não está disponível. Tente novamente.",
+  AGENDA_QUERY_FAILED:
+    "A operação na Agenda falhou. Consulte os detalhes da falha.",
+  AGENDA_VALIDATION_FAILED:
+    "Confira os campos informados na Agenda.",
+  AGENDA_NOT_FOUND:
+    "O registro não existe mais. Atualize a lista.",
+  AGENDA_CONFLICT:
+    "Já existe um compromisso sobreposto para esse profissional nesse horário.",
+  AGENDA_LOCKED:
+    "A Agenda está bloqueada. Informe a senha para continuar.",
+  AGENDA_INVALID_PASSWORD:
+    "Senha incorreta.",
+  AGENDA_PASSWORD_ALREADY_DEFINED:
+    "A senha da Agenda já está definida. Use alterar senha.",
+  AGENDA_PASSWORD_NOT_DEFINED:
+    "Nenhuma senha está definida para a Agenda.",
+  AGENDA_AUDIT_FAILED:
+    "Não foi possível registrar a auditoria da exclusão. Nada foi excluído.",
 };
 
 export function normalizeIpcError(error: unknown): string {

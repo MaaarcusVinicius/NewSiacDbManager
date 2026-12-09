@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-backup-restore-directories"
+description = "Enables the list_backup_restore_directories command without any pre-configured scope."
+commands.allow = ["list_backup_restore_directories"]
+
+[[permission]]
+identifier = "deny-list-backup-restore-directories"
+description = "Denies the list_backup_restore_directories command without any pre-configured scope."
+commands.deny = ["list_backup_restore_directories"]

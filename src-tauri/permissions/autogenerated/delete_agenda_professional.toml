@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-delete-agenda-professional"
+description = "Enables the delete_agenda_professional command without any pre-configured scope."
+commands.allow = ["delete_agenda_professional"]
+
+[[permission]]
+identifier = "deny-delete-agenda-professional"
+description = "Denies the delete_agenda_professional command without any pre-configured scope."
+commands.deny = ["delete_agenda_professional"]
