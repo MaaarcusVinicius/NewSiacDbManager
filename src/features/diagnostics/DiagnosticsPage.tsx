@@ -82,7 +82,7 @@ export function DiagnosticsPage() {
         >
           <RefreshCw
             aria-hidden="true"
-            className={diagnostics.isFetching ? "animate-spin" : ""}
+            className={diagnostics.isFetching ? "animate-spin motion-reduce:animate-none" : ""}
           />
           Atualizar diagnóstico
         </Button>

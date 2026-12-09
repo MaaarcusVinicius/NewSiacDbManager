@@ -443,7 +443,7 @@ export function DbaUsersPage() {
               >
                 <RefreshCw
                   aria-hidden="true"
-                  className={isLoading ? "animate-spin" : undefined}
+                  className={isLoading ? "animate-spin motion-reduce:animate-none" : undefined}
                 />
                 Atualizar
               </Button>
@@ -480,7 +480,7 @@ export function DbaUsersPage() {
                     <th className="font-medium" scope="col">Usuário</th>
                     <th className="font-medium" scope="col">Data Criação</th>
                     <th className="font-medium" scope="col">Último Login</th>
-                    <th className="font-medium" scope="col">Dias Sem Login</th>
+                    <th className="text-right font-medium" scope="col">Dias Sem Login</th>
                     <th className="text-right font-medium" scope="col">Tamanho GB</th>
                     <th className="font-medium" scope="col">Sessões</th>
                     <th className="text-right font-medium" scope="col">Ação</th>
@@ -498,7 +498,7 @@ export function DbaUsersPage() {
                           <td className="technical-label">{user.username}</td>
                           <td>{user.creationDate ?? "—"}</td>
                           <td>{user.lastLogin ?? "—"}</td>
-                          <td className="technical-label">
+                          <td className="technical-label text-right">
                             {user.daysWithoutLogin ?? "—"}
                           </td>
                           <td className="technical-label text-right">

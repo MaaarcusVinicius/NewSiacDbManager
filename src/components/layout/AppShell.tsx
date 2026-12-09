@@ -23,6 +23,63 @@ import { appRoutes, type AppView } from "@/app/routes";
 import { useBackendActivityStore } from "@/stores/backend-activity-store";
 import { useOracleSessionStore } from "@/stores/oracle-session-store";
 import { useToastStore } from "@/stores/toast-store";
+import {
+  cancelAllBackupRestoreJobs,
+  listBackupRestoreJobs,
+  type BackupRestoreJobSnapshot,
+} from "@/infrastructure/tauri/commands";
+
+const EXIT_POLL_INTERVAL_MS = 250;
+const EXIT_POLL_TIMEOUT_MS = 30_000;
+
+interface ExitJobAssessment {
+  cancellable: BackupRestoreJobSnapshot[];
+  unconfirmedDataPump: BackupRestoreJobSnapshot[];
+  unconfirmedClassic: BackupRestoreJobSnapshot[];
+}
+
+function assessJobsForExit(
+  jobs: BackupRestoreJobSnapshot[],
+): ExitJobAssessment {
+  const cancellable: BackupRestoreJobSnapshot[] = [];
+  const unconfirmedDataPump: BackupRestoreJobSnapshot[] = [];
+  const unconfirmedClassic: BackupRestoreJobSnapshot[] = [];
+  for (const job of jobs) {
+    if (
+      job.state === "starting" ||
+      job.state === "running" ||
+      job.state === "cancellation_requested"
+    ) {
+      cancellable.push(job);
+    } else if (job.state === "outcome_unconfirmed") {
+      if (job.mode === "data_pump") {
+        unconfirmedDataPump.push(job);
+      } else {
+        unconfirmedClassic.push(job);
+      }
+    }
+  }
+  return { cancellable, unconfirmedDataPump, unconfirmedClassic };
+}
+
+function describeJobsForExit(jobs: BackupRestoreJobSnapshot[]): string {
+  return jobs
+    .map((job) => `${job.jobId} (${job.state}, ${job.mode})`)
+    .join(", ");
+}
+
+function activeJobsWarning(jobs: BackupRestoreJobSnapshot[]): string | null {
+  const assessment = assessJobsForExit(jobs);
+  const active = [
+    ...assessment.cancellable,
+    ...assessment.unconfirmedDataPump,
+    ...assessment.unconfirmedClassic,
+  ];
+  if (active.length === 0) {
+    return null;
+  }
+  return `Existem ${active.length} job(s) ativo(s) de backup/restauração: ${describeJobsForExit(active)}. Ao confirmar, o app solicitará cancelamento e aguardará o estado final antes de fechar.`;
+}
 
 const footerLinks = [
   {
@@ -90,6 +147,8 @@ export function AppShell({
   const [isExitDialogOpen, setIsExitDialogOpen] = useState(false);
   const [isExiting, setIsExiting] = useState(false);
   const [exitError, setExitError] = useState<string | null>(null);
+  const [exitWarning, setExitWarning] = useState<string | null>(null);
+  const [forceCloseAllowed, setForceCloseAllowed] = useState(false);
   const exitInProgress = useRef(false);
   const isOracleConnectionHighlighted = useToastStore((state) =>
     state.toasts.some(
@@ -110,6 +169,12 @@ export function AppShell({
         getCurrentWindow().onCloseRequested((event) => {
           event.preventDefault();
           setExitError(null);
+          void listBackupRestoreJobs()
+            .then((jobs) => {
+              setForceCloseAllowed(false);
+              setExitWarning(activeJobsWarning(jobs));
+            })
+            .catch(() => undefined);
           setIsExitDialogOpen(true);
         }),
       )
@@ -145,6 +210,8 @@ export function AppShell({
       setIsExitDialogOpen(open);
       if (!open) {
         setExitError(null);
+        setExitWarning(null);
+        setForceCloseAllowed(false);
       }
     },
     [isExiting],
@@ -159,15 +226,117 @@ export function AppShell({
     setIsExiting(true);
     setExitError(null);
 
+    const stopExiting = () => {
+      exitInProgress.current = false;
+      setIsExiting(false);
+    };
+
     try {
-      const { getCurrentWindow } = await windowApiPromise;
-      await getCurrentWindow().destroy();
+      const destroyWindow = async () => {
+        const { getCurrentWindow } = await windowApiPromise;
+        await getCurrentWindow().destroy();
+      };
+
+      let jobs = await listBackupRestoreJobs().catch(() => null);
+      if (jobs === null) {
+        stopExiting();
+        setExitError(
+          "Não foi possível verificar os jobs de backup/restauração. O sistema não será fechado.",
+        );
+        return;
+      }
+
+      let assessment = assessJobsForExit(jobs);
+
+      // Force close is only legitimate when nothing locally cancellable
+      // remains; a Data Pump job with an unconfirmed outcome may still be
+      // running on the server and the user was warned about that explicitly.
+      if (forceCloseAllowed && assessment.cancellable.length === 0) {
+        await destroyWindow();
+        return;
+      }
+      if (forceCloseAllowed) {
+        setForceCloseAllowed(false);
+      }
+
+      if (
+        assessment.cancellable.length === 0 &&
+        assessment.unconfirmedDataPump.length === 0
+      ) {
+        await destroyWindow();
+        return;
+      }
+
+      if (assessment.cancellable.length === 0) {
+        setForceCloseAllowed(true);
+        setExitWarning(
+          `Há ${assessment.unconfirmedDataPump.length} job(s) Data Pump com resultado não confirmado: ${describeJobsForExit(assessment.unconfirmedDataPump)}. Você pode voltar ao app ou fechar mesmo assim; o job remoto pode continuar ativo no servidor.`,
+        );
+        stopExiting();
+        return;
+      }
+
+      setExitWarning(
+        `Solicitado o cancelamento dos jobs ativos: ${describeJobsForExit(assessment.cancellable)}. Aguardando o estado final antes de fechar...`,
+      );
+      const cancelled = await cancelAllBackupRestoreJobs().catch(() => null);
+      if (cancelled === null) {
+        stopExiting();
+        setExitError(
+          "Não foi possível solicitar o cancelamento dos jobs de backup/restauração. O sistema não será fechado.",
+        );
+        return;
+      }
+
+      const deadline = Date.now() + EXIT_POLL_TIMEOUT_MS;
+      for (;;) {
+        await new Promise((resolve) =>
+          setTimeout(resolve, EXIT_POLL_INTERVAL_MS),
+        );
+        const current = await listBackupRestoreJobs().catch(() => null);
+        if (current === null) {
+          stopExiting();
+          setExitError(
+            "Não foi possível verificar os jobs de backup/restauração. O sistema não será fechado.",
+          );
+          return;
+        }
+        jobs = current;
+        assessment = assessJobsForExit(jobs);
+
+        if (
+          assessment.cancellable.length === 0 &&
+          assessment.unconfirmedDataPump.length === 0
+        ) {
+          await destroyWindow();
+          return;
+        }
+        if (assessment.cancellable.length === 0) {
+          setForceCloseAllowed(true);
+          setExitWarning(
+            `Há ${assessment.unconfirmedDataPump.length} job(s) Data Pump com resultado não confirmado: ${describeJobsForExit(assessment.unconfirmedDataPump)}. Você pode voltar ao app ou fechar mesmo assim; o job remoto pode continuar ativo no servidor.`,
+          );
+          stopExiting();
+          return;
+        }
+        if (Date.now() >= deadline) {
+          setForceCloseAllowed(false);
+          setExitWarning(
+            `Ainda existem ${assessment.cancellable.length} job(s) ativo(s) após o cancelamento solicitado: ${describeJobsForExit(assessment.cancellable)}. Aguarde o término e tente novamente.`,
+          );
+          stopExiting();
+          return;
+        }
+        setExitWarning(
+          `Aguardando o estado final dos jobs: ${describeJobsForExit(assessment.cancellable)}.`,
+        );
+      }
     } catch {
       exitInProgress.current = false;
       setIsExiting(false);
       setExitError("Não foi possível fechar o sistema. Tente novamente.");
     }
-  }, []);
+  }, [forceCloseAllowed]);
 
   const handleFooterLinkClick = (
     event: MouseEvent<HTMLAnchorElement>,
@@ -226,7 +395,7 @@ export function AppShell({
         <div aria-hidden="true" className="sidebar-grid pointer-events-none" />
 
         <div className="relative flex h-[76px] shrink-0 items-center gap-3 px-6">
-          <div className="grid size-10 place-items-center rounded-[var(--radius-control)] bg-primary text-primary-foreground shadow-sm ring-1 ring-white/10">
+          <div className="grid size-10 place-items-center rounded-[var(--radius-control)] bg-primary text-primary-foreground shadow-sm ring-1 ring-primary-foreground/10">
             <Database aria-hidden="true" className="size-5" />
           </div>
           <div>
@@ -377,7 +546,14 @@ export function AppShell({
         </footer>
       </div>
       <ExitConfirmationDialog
-        errorMessage={exitError}
+        confirmLabel={
+          forceCloseAllowed
+            ? "Fechar mesmo assim"
+            : exitWarning
+              ? "Sim, cancelar e fechar"
+              : undefined
+        }
+        errorMessage={exitError ?? exitWarning}
         isExiting={isExiting}
         onConfirm={() => void handleConfirmExit()}
         onOpenChange={handleExitDialogOpenChange}

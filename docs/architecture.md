@@ -54,8 +54,8 @@ React (Presentation)
   de dados em abas. Após conexão direta ou salva, as quatro consultas são
   pré-carregadas em segundo plano; o botão mestre do hero força a atualização das
   quatro consultas e resume falhas parciais. As abas também oferecem atualização
-  manual, sem polling. A aba Parâmetros Oracle replica a validação legada: azul
-  para valores aceitos e vermelho/negrito para divergências.
+  manual, sem polling. A aba Parâmetros Oracle replica a validação legada por ícone: verde
+  para valores aceitos e vermelho para divergências (com o valor esperado), sem colorir o valor.
 - A tela DBA inclui o formulário de novo usuário com normalização para caixa
   alta e validação local de identificador/duplicidade. A prévia apresenta os
   tablespaces, profile, grants, desbloqueio e o uso de senha fixa do template,
@@ -209,6 +209,16 @@ os detalhes estruturados disponíveis.
 `tracing` grava logs JSON rotativos no diretório de logs do aplicativo.
 Credenciais, consultas com dados sensíveis e conteúdo de banco não devem ser
 registrados.
+
+## Backup e restauração Oracle
+
+- A página `Backup e Restauração` (abas Exportar/Restaurar) usa comandos Tauri nomeados; o React nunca envia SQL e nunca acessa Oracle diretamente.
+- Jobs são gerenciados no app (máx. 2 ativos), com ID, snapshot da conexão (`generation/username/serverIp/service/port`), estado auditável e eventos `backup-restore://job-event`.
+- Ferramentas suportadas: `exp/imp` (clássico, arquivos locais) e `expdp/impdp` (Data Pump, `DIRECTORY` Oracle no servidor, sem transferência automática).
+- O backend valida o request, resolve o endpoint pela sessão ativa (geração esperada), constrói argumentos tipados sem shell e executa o binário diretamente.
+- A listagem de schemas usa consulta fixa no Rust; a listagem de diretórios usa `DBA_DIRECTORIES` (não afirma permissão de filesystem).
+- Saída/erros exibidos são redigidos; progresso é por etapa (sem porcentagem fictícia). Resultado incerto permanece explícito.
+
 
 ## Decisões
 

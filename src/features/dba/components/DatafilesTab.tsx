@@ -49,7 +49,7 @@ export function DatafilesTab() {
         >
           <RefreshCw
             aria-hidden="true"
-            className={isLoading ? "animate-spin" : undefined}
+            className={isLoading ? "animate-spin motion-reduce:animate-none" : undefined}
           />
           Atualizar
         </Button>

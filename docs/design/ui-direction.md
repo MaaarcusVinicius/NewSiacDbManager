@@ -8,7 +8,7 @@
 
 | Dimensão | Nota | Justificativa |
 |---|---:|---|
-| Impacto estético | 4/5 | Contraste entre navegação verde-floresta e área de trabalho mineral clara. |
+| Impacto estético | 4/5 | Contraste entre navegação escura (sidebar do tema) e área de trabalho clara. |
 | Adequação ao contexto | 5/5 | A densidade e a linguagem visual remetem a uma ferramenta administrativa desktop. |
 | Viabilidade | 5/5 | CSS, Tailwind e componentes locais do shadcn/ui. |
 | Segurança de desempenho | 5/5 | Sem 3D, animações contínuas ou recursos remotos. |
@@ -18,15 +18,15 @@
 
 ## Sistema visual
 
-- **Tipografia:** DM Sans Variable para interface; DM Mono para rótulos e metadados técnicos.
-- **Paleta:** verde-floresta, branco mineral, cinzas esverdeados e lima para sinais positivos.
+- **Tipografia:** Segoe UI (padrão do tema SIAC, via `--font-app`) para a interface; utilitários `font-mono` usam a fonte mono do tema (`--theme-font-mono`). Rótulos técnicos (`.technical-label`) seguem a fonte da interface com numerais tabulares. Em caso de conflito, prevalece `docs/design-system.md`.
+- **Paleta:** tokens do tema ativo (padrão SIAC: teal `#006779`, destaque `#8be8cf`, sidebar `#24303d` e superfícies claras) e tokens semânticos globais `--success`, `--warning` e `--destructive`.
 - **Composição:** trilho lateral escuro, área de trabalho espaçosa e painéis com contornos finos.
 - **Movimento:** restrito a estados de interação e ao indicador de atualização; sem animação decorativa.
 - **Acessibilidade:** navegação por botões semânticos, foco visível, mensagens com `role` apropriado e respeito ao fluxo de leitura.
 
 ## Âncora de diferenciação
 
-Sem o logotipo, o aplicativo ainda é reconhecível pelo trilho verde escuro com grade de calibração, rótulos monoespaçados e sinais de estado em lima.
+Sem o logotipo, o aplicativo ainda é reconhecível pelo trilho de sidebar escuro com grade de calibração, rótulos técnicos espaçados e sinais de estado no accent/success do tema.
 
 ## Limite funcional
 

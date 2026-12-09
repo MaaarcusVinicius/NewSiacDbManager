@@ -412,7 +412,7 @@ export function OracleProductsPage() {
               >
                 <RefreshCw
                   aria-hidden="true"
-                  className={isLoadingProducts ? "animate-spin" : ""}
+                  className={isLoadingProducts ? "animate-spin motion-reduce:animate-none" : ""}
                 />
                 {isLoadingProducts ? "Consultando…" : "Consultar produtos ativos"}
               </Button>
@@ -437,7 +437,7 @@ export function OracleProductsPage() {
           <div
             aria-labelledby="remove-saved-connection-title"
             aria-modal="true"
-            className="w-full max-w-md rounded-xl border bg-card p-6 text-card-foreground shadow-xl"
+            className="w-full max-w-md rounded-[var(--radius-surface)] border bg-card p-6 text-card-foreground shadow-xl"
             role="alertdialog"
           >
             <h2

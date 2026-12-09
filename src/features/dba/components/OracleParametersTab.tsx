@@ -1,5 +1,5 @@
-import { useEffect } from "react";
-import { RefreshCw } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Check, RefreshCw, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -8,8 +8,63 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { DataGrid } from "@/components/ui/data-grid";
+import { cn } from "@/lib/utils";
 import { useOracleInfoStore } from "@/stores/oracle-info-store";
-import { getOracleParameterValidation } from "../oracle-parameter-validation";
+import {
+  getOracleParameterValidationResult,
+  type OracleParameterValidationResult,
+} from "../oracle-parameter-validation";
+
+const VALIDATION_TOOLTIP: Record<"valid" | "invalid", string> = {
+  valid: "Parâmetro validado",
+  invalid: "Valor fora da configuração recomendada para o SIAC.",
+};
+
+function ValidationStatusIcon({
+  validation,
+}: {
+  validation: OracleParameterValidationResult;
+}) {
+  const [revealed, setRevealed] = useState(false);
+
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => setRevealed(true));
+    return () => cancelAnimationFrame(frame);
+  }, []);
+
+  const isValid = validation.status === "valid";
+  const Icon = isValid ? Check : X;
+  const label = isValid
+    ? VALIDATION_TOOLTIP.valid
+    : `${VALIDATION_TOOLTIP.invalid} Esperado: ${validation.expected}.`;
+
+  return (
+    <span className="group relative inline-flex shrink-0 align-middle">
+      <button
+        aria-label={label}
+        className={cn(
+          "inline-flex size-5 items-center justify-center rounded-full border-0 bg-transparent p-0 outline-none transition-[opacity,transform,color,background-color] duration-300 ease-out motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-ring/60",
+          revealed
+            ? isValid
+              ? "scale-100 bg-success/12 text-success opacity-100"
+              : "scale-100 bg-destructive/12 text-destructive opacity-100"
+            : "scale-[0.65] bg-transparent text-muted-foreground/40 opacity-0",
+        )}
+        data-testid={`validation-icon-${validation.status}`}
+        data-validation-icon={validation.status}
+        type="button"
+      >
+        <Icon aria-hidden="true" className="size-3.5" strokeWidth={2.5} />
+      </button>
+      <span
+        className="pointer-events-none absolute left-1/2 top-full z-20 mt-2 w-max max-w-64 -translate-x-1/2 rounded-[var(--radius-control)] border border-border/70 bg-popover px-2.5 py-1.5 text-[11px] leading-4 text-popover-foreground opacity-0 shadow-md transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100"
+        role="tooltip"
+      >
+        {label}
+      </span>
+    </span>
+  );
+}
 
 export function OracleParametersTab() {
   const parameters = useOracleInfoStore((state) => state.parameters.data) ?? [];
@@ -54,7 +109,7 @@ export function OracleParametersTab() {
         >
           <RefreshCw
             aria-hidden="true"
-            className={isLoading ? "animate-spin" : undefined}
+            className={isLoading ? "animate-spin motion-reduce:animate-none" : undefined}
           />
           Atualizar
         </Button>
@@ -96,23 +151,10 @@ export function OracleParametersTab() {
               </thead>
               <tbody>
                 {parameters.map((entry, index) => {
-                  const validation = getOracleParameterValidation(
+                  const validation = getOracleParameterValidationResult(
                     entry.parameter,
                     entry.value,
                   );
-                  const validationStyle =
-                    validation === "valid"
-                      ? {
-                          backgroundColor: "rgb(200, 230, 255)",
-                          color: "#000000",
-                        }
-                      : validation === "invalid"
-                        ? {
-                            backgroundColor: "rgb(255, 200, 200)",
-                            color: "#000000",
-                            fontWeight: 700,
-                          }
-                        : undefined;
 
                   return (
                     <tr
@@ -121,22 +163,37 @@ export function OracleParametersTab() {
                           ? "bg-muted/50"
                           : undefined
                       }
-                      data-validation={validation ?? undefined}
+                      data-validation={validation?.status}
                       key={`${entry.parameter}-${index}`}
-                      style={validationStyle}
                     >
                       <td className="technical-label">{entry.parameter}</td>
                       <td className="break-all">
-                        {entry.value || "—"}
-                        {validation === "valid" ? (
+                        <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1 align-middle">
+                          <span className="break-all">{entry.value || "—"}</span>
+                          {validation ? (
+                            <span className="inline-flex items-center gap-1.5">
+                              <ValidationStatusIcon validation={validation} />
+                              {validation.status === "invalid" ? (
+                                <span className="text-xs text-muted-foreground">
+                                  Esperado:{" "}
+                                  <span className="font-medium text-foreground/80">
+                                    {validation.expected}
+                                  </span>
+                                </span>
+                              ) : null}
+                            </span>
+                          ) : null}
+                        </span>
+                        {validation?.status === "valid" ? (
                           <span className="sr-only">
                             {" "}
                             — valor validado para o SIAC.
                           </span>
-                        ) : validation === "invalid" ? (
+                        ) : validation?.status === "invalid" ? (
                           <span className="sr-only">
                             {" "}
-                            — valor fora da configuração recomendada para o SIAC.
+                            — valor fora da configuração recomendada para o SIAC.{" "}
+                            Esperado: {validation.expected}.
                           </span>
                         ) : null}
                       </td>

@@ -217,7 +217,7 @@ export function OverviewPage({ onNavigate }: OverviewPageProps) {
             >
               <RefreshCw
                 aria-hidden="true"
-                className={companiesQuery.isFetching ? "animate-spin" : ""}
+                className={companiesQuery.isFetching ? "animate-spin motion-reduce:animate-none" : ""}
               />
               Atualizar lista
             </Button>

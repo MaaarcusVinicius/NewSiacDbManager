@@ -85,6 +85,13 @@ Preferências persistidas em `localStorage`:
 | `--sidebar-primary` | `#8be8cf` | Destaque na sidebar |
 | `--sidebar-accent` | `#334553` | Hover e item ativo |
 
+Tokens semânticos globais (definidos em `src/styles/index.css`, independentes
+do tema): `--warning` (`#b45309` claro / `#fbbf24` escuro) e `--success`
+(`#047857` claro / `#34d399` escuro), expostos como `text-warning`,
+`bg-warning/10`, `text-success` etc. Use-os para estados de aviso/sucesso em
+vez de paletas fixas do Tailwind. Utilitários `font-mono` usam
+`--theme-font-mono` do tema ativo.
+
 Os demais temas estão em `src/styles/themes.css`.
 
 ## Tipografia

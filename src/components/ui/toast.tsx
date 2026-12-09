@@ -31,8 +31,8 @@ const variantConfig: Record<
   },
   warning: {
     icon: AlertTriangle,
-    iconClassName: "bg-amber-500/10 text-amber-700 dark:text-amber-300",
-    borderClassName: "border-amber-500/30",
+    iconClassName: "bg-warning/10 text-warning",
+    borderClassName: "border-warning/30",
   },
   destructive: {
     icon: AlertCircle,

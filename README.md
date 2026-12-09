@@ -73,7 +73,7 @@ Para criar o instalador NSIS, execute `npm run tauri:build`.
 - O submenu **DBA Oracle** mantém a tela atual de usuários e sessões, incluindo
   KILL de sessão com confirmação. O submenu irmão **Informações Oracle** oferece
   abas somente de leitura para instância (banner completo, nome global,
-  inicialização e dias online), parâmetros com validação visual azul/vermelha,
+  inicialização e dias online), parâmetros com validação visual por ícone (verde para válido, vermelho para divergente),
   resumo de tablespaces e arquivos de dados. As quatro consultas são
   pré-carregadas após conexão Oracle direta ou salva. O botão mestre no hero
   força a atualização das quatro abas; cada aba
