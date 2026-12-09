@@ -52,7 +52,10 @@ Para criar o instalador NSIS, execute `npm run tauri:build`.
 - Agenda: rota própria com página inicial em estado vazio, aguardando a
   definição dos compromissos e rotinas que serão cadastrados.
 - A Home mostra o estado da sessão e uma grade read-only de empresas Oracle
-  (cadastros, funcionários, financeiro, produtos e estoque).
+  (cadastros, funcionários, financeiro, produtos e estoque). Uma empresa pode
+  ser selecionada na grade (contexto somente em memória, limpo ao
+  conectar/desconectar) e o painel abaixo consulta/read-only os primeiros 200
+  títulos financeiros dela por vencimento.
 - Aparência: 44 temas (SIAC + presets do tweakcn), modo claro/escuro e fonte
   configurável, com preferências persistidas localmente.
 - Comunicação React/Rust implementada por `get_diagnostics` e pelo evento
@@ -61,9 +64,10 @@ Para criar o instalador NSIS, execute `npm run tauri:build`.
   para diagnóstico e conexões Oracle salvas protegidas por DPAPI.
 - Conexão Oracle via Rust informando somente o IPv4 do servidor; porta `1521` e
   serviço `ORCL` ficam fixos no backend. Prévia read-only limitada a 50 produtos.
-- A Home executa somente um `SELECT` fixo para o resumo das empresas. Limpeza de
-  movimentações, preservação cadastral e ajustes financeiros ainda são objetivos
-  planejados, não funcionalidades de execução.
+- A Home executa `SELECT`s fixos somente leitura para o resumo das empresas e,
+  para a empresa selecionada, a prévia financeira limitada a 200 títulos.
+  Limpeza de movimentações, preservação cadastral e ajustes financeiros
+  (escrita) ainda são objetivos planejados, não funcionalidades de execução.
 - DBA Oracle: grade de usuários com filtro `DEFAULT_TABLESPACE = 'DADOS'` e
   exclusão via `DROP USER ... CASCADE` protegida por dois modais. Com sessões
   ativas, o backend pode encerrá-las com `DISCONNECT SESSION IMMEDIATE` antes do
@@ -92,3 +96,13 @@ Para criar o instalador NSIS, execute `npm run tauri:build`.
 Veja [docs/architecture.md](docs/architecture.md) e
 [docs/security.md](docs/security.md). O mapa do legado e a avaliação de stack
 estão em [docs/legacy-migration-assessment.md](docs/legacy-migration-assessment.md).
+
+## Gestão do desenvolvimento (GitHub)
+
+O desenvolvimento segue o fluxo Issue → branch por tipo → implementação no
+escopo aprovado → validação → Pull Request, conforme as seções 7 a 10 do
+[AGENTS.md](AGENTS.md). Os templates de Issue/PR e o workflow de CI ficam em
+`.github/` na raiz do repositório (`C:\MyProjeto\.github`), único local
+reconhecido pelo GitHub, e estão descritos em
+[docs/github-management.md](docs/github-management.md). Commits, merge em
+branch principal e fechamento de Issues somente com autorização explícita.
