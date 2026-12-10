@@ -1,3 +1,5 @@
+import { useState } from "react";
+import type { FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowUpRight,
@@ -11,6 +13,9 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DataGrid } from "@/components/ui/data-grid";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
 import {
   Card,
   CardContent,
@@ -25,7 +30,11 @@ import {
 } from "@/infrastructure/tauri/commands";
 import type {
   CompanyFinancialMovement,
+  CompanyFinancialMovementsFilters,
   CompanySummary,
+  FinancialAccountTypeFilter,
+  FinancialPeriodDateType,
+  FinancialStatusFilter,
 } from "@/infrastructure/tauri/commands";
 import { normalizeIpcError } from "@/infrastructure/tauri/errors";
 import { useCompanySelectionStore } from "@/stores/company-selection-store";
@@ -190,17 +199,61 @@ function FinancialMovementsPanel() {
   );
   const selectedCompanyId = selectedCompany?.companyId ?? null;
 
+  // Filtros legados (FUNC 000014): tipo de movimento, status e período por
+  // um único tipo de data. Defaults reproduzem a consulta anterior.
+  const [accountType, setAccountType] =
+    useState<FinancialAccountTypeFilter>("ALL");
+  const [status, setStatus] = useState<FinancialStatusFilter>("ALL");
+  const [applyPeriod, setApplyPeriod] = useState(false);
+  const [periodDateType, setPeriodDateType] =
+    useState<FinancialPeriodDateType>("DUE");
+  const [periodStart, setPeriodStart] = useState("");
+  const [periodEnd, setPeriodEnd] = useState("");
+  const [filterError, setFilterError] = useState<string | null>(null);
+
+  const activeFilters: CompanyFinancialMovementsFilters = {
+    accountType,
+    status,
+    period: applyPeriod
+      ? {
+          dateType: periodDateType,
+          startDate: periodStart.trim(),
+          endDate: periodEnd.trim(),
+        }
+      : null,
+  };
+
   const movementsQuery = useQuery({
     queryKey: [
       "company-financial-movements",
       connectionRevision,
       selectedCompanyId,
+      activeFilters,
     ],
-    queryFn: () => getCompanyFinancialMovements(selectedCompanyId ?? ""),
+    queryFn: () =>
+      getCompanyFinancialMovements(selectedCompanyId ?? "", activeFilters),
     enabled: connection !== null && selectedCompanyId !== null,
     retry: false,
     staleTime: 30_000,
   });
+
+  const handleApplyFilters = (event: FormEvent) => {
+    event.preventDefault();
+    if (applyPeriod) {
+      if (!periodStart || !periodEnd) {
+        setFilterError("Informe a data inicial e a data final do período.");
+        return;
+      }
+      if (periodEnd < periodStart) {
+        setFilterError(
+          "A data final do período deve ser igual ou posterior à inicial.",
+        );
+        return;
+      }
+    }
+    setFilterError(null);
+    void movementsQuery.refetch();
+  };
 
   const movements = movementsQuery.data ?? [];
   const selectedLabel =
@@ -263,70 +316,172 @@ function FinancialMovementsPanel() {
           Nenhuma empresa selecionada. Use “Selecionar” em uma linha da grade
           de empresas para consultar o movimento financeiro dela.
         </p>
-      ) : movementsQuery.isPending ? (
-        <p className="p-8 text-sm text-muted-foreground" role="status">
-          Carregando movimento financeiro da empresa selecionada…
-        </p>
-      ) : movementsQuery.isError ? (
-        <div
-          aria-live="assertive"
-          className="flex flex-col items-start gap-3 p-6 sm:flex-row sm:items-center sm:justify-between sm:p-8"
-          role="alert"
-        >
-          <p className="text-sm text-destructive">
-            {normalizeIpcError(movementsQuery.error)}
-          </p>
-          <Button
-            onClick={() => void movementsQuery.refetch()}
-            size="sm"
-            variant="outline"
-          >
-            Tentar novamente
-          </Button>
-        </div>
-      ) : movements.length === 0 ? (
-        <p className="p-8 text-sm text-muted-foreground" role="status">
-          Nenhum título financeiro encontrado para a empresa selecionada.
-        </p>
       ) : (
-        <DataGrid
-          aria-label="Movimento financeiro da empresa selecionada"
-          className="min-w-[1180px]"
-        >
-          <thead>
-            <tr>
-              {[
-                "Tipo",
-                "Tipo doc.",
-                "Cliente",
-                "Documento",
-                "Pedido",
-                "Valor título",
-                "Status",
-                "Cadastro",
-                "Emissão",
-                "Vencimento",
-                "Baixa",
-              ].map((label) => (
-                <th
-                  className={`technical-label whitespace-nowrap text-[10px] font-semibold tracking-wide text-muted-foreground uppercase ${label === "Valor título" ? "text-right" : ""}`}
-                  key={label}
-                  scope="col"
-                >
-                  {label}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {movements.map((movement, index) => (
-              <FinancialMovementRow
-                key={`${movement.documentId ?? "titulo"}-${movement.dueDate ?? ""}-${index}`}
-                movement={movement}
+        <>
+          <form
+            className="flex flex-wrap items-end gap-3 border-b border-border/70 px-6 py-4 sm:px-8"
+            onSubmit={handleApplyFilters}
+          >
+            <div className="space-y-2">
+              <Label htmlFor="finance-account-type">Tipo de movimento</Label>
+              <Select
+                id="finance-account-type"
+                onChange={(event) =>
+                  setAccountType(
+                    event.target.value as FinancialAccountTypeFilter,
+                  )
+                }
+                value={accountType}
+              >
+                <option value="ALL">Todos os títulos</option>
+                <option value="RECEIVABLE">Contas a receber</option>
+                <option value="PAYABLE">Contas a pagar</option>
+              </Select>
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="finance-status">Status</Label>
+              <Select
+                id="finance-status"
+                onChange={(event) =>
+                  setStatus(event.target.value as FinancialStatusFilter)
+                }
+                value={status}
+              >
+                <option value="ALL">Todos</option>
+                <option value="OPEN">Abertos</option>
+                <option value="SETTLED_OR_CANCELLED">Baixado/Cancelado</option>
+                <option value="DISCOUNTED">Descontado</option>
+                <option value="EXTENDED">Prorrogado</option>
+              </Select>
+            </div>
+            <div className="flex items-center gap-2 pb-2">
+              <input
+                checked={applyPeriod}
+                id="finance-filter-period"
+                onChange={(event) => setApplyPeriod(event.target.checked)}
+                type="checkbox"
               />
-            ))}
-          </tbody>
-        </DataGrid>
+              <Label htmlFor="finance-filter-period">Filtrar por período</Label>
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="finance-period-type">Tipo de data</Label>
+              <Select
+                disabled={!applyPeriod}
+                id="finance-period-type"
+                onChange={(event) =>
+                  setPeriodDateType(
+                    event.target.value as FinancialPeriodDateType,
+                  )
+                }
+                value={periodDateType}
+              >
+                <option value="REGISTRATION">Cadastramento</option>
+                <option value="ISSUE">Emissão</option>
+                <option value="DUE">Vencimento</option>
+                <option value="SETTLEMENT">Baixa</option>
+              </Select>
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="finance-period-start">Data inicial</Label>
+              <Input
+                disabled={!applyPeriod}
+                id="finance-period-start"
+                onChange={(event) => setPeriodStart(event.target.value)}
+                type="date"
+                value={periodStart}
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="finance-period-end">Data final</Label>
+              <Input
+                disabled={!applyPeriod}
+                id="finance-period-end"
+                onChange={(event) => setPeriodEnd(event.target.value)}
+                type="date"
+                value={periodEnd}
+              />
+            </div>
+            <Button
+              disabled={movementsQuery.isFetching}
+              size="sm"
+              type="submit"
+              variant="outline"
+            >
+              Aplicar filtros
+            </Button>
+            {filterError ? (
+              <p className="text-sm text-destructive" role="alert">
+                {filterError}
+              </p>
+            ) : null}
+          </form>
+
+          {movementsQuery.isPending ? (
+            <p className="p-8 text-sm text-muted-foreground" role="status">
+              Carregando movimento financeiro da empresa selecionada…
+            </p>
+          ) : movementsQuery.isError ? (
+            <div
+              aria-live="assertive"
+              className="flex flex-col items-start gap-3 p-6 sm:flex-row sm:items-center sm:justify-between sm:p-8"
+              role="alert"
+            >
+              <p className="text-sm text-destructive">
+                {normalizeIpcError(movementsQuery.error)}
+              </p>
+              <Button
+                onClick={() => void movementsQuery.refetch()}
+                size="sm"
+                variant="outline"
+              >
+                Tentar novamente
+              </Button>
+            </div>
+          ) : movements.length === 0 ? (
+            <p className="p-8 text-sm text-muted-foreground" role="status">
+              Nenhum título financeiro encontrado para a empresa selecionada.
+            </p>
+          ) : (
+            <DataGrid
+              aria-label="Movimento financeiro da empresa selecionada"
+              className="min-w-[1180px]"
+            >
+              <thead>
+                <tr>
+                  {[
+                    "Tipo",
+                    "Tipo doc.",
+                    "Cliente",
+                    "Documento",
+                    "Pedido",
+                    "Valor título",
+                    "Status",
+                    "Cadastro",
+                    "Emissão",
+                    "Vencimento",
+                    "Baixa",
+                  ].map((label) => (
+                    <th
+                      className={`technical-label whitespace-nowrap text-[10px] font-semibold tracking-wide text-muted-foreground uppercase ${label === "Valor título" ? "text-right" : ""}`}
+                      key={label}
+                      scope="col"
+                    >
+                      {label}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {movements.map((movement, index) => (
+                  <FinancialMovementRow
+                    key={`${movement.documentId ?? "titulo"}-${movement.dueDate ?? ""}-${index}`}
+                    movement={movement}
+                  />
+                ))}
+              </tbody>
+            </DataGrid>
+          )}
+        </>
       )}
     </Card>
   );

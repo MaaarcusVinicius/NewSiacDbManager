@@ -18,9 +18,10 @@ use application::diagnostics::{
     ApplicationError, DiagnosticsRepository, DiagnosticsService, RuntimeMetadata,
 };
 use application::oracle::{
-    ActiveProduct, CompanyFinancialMovement, CompanySummary, OracleApplicationError,
-    OracleConnectionInfo, OracleCredentials, OracleDiagnostic, OracleRepositoryError,
-    OracleService, OracleSessionSnapshotError,
+    ActiveProduct, CompanyFinancialMovement, CompanyFinancialMovementsFilter, CompanySummary,
+    FinancialAccountTypeFilter, FinancialPeriodDateType, FinancialPeriodFilter,
+    FinancialStatusFilter, OracleApplicationError, OracleConnectionInfo, OracleCredentials,
+    OracleDiagnostic, OracleRepositoryError, OracleService, OracleSessionSnapshotError,
 };
 use application::oracle_info::{
     OracleDatafile, OracleInfoApplicationError, OracleInfoService, OracleInstanceInfo,
@@ -189,6 +190,8 @@ impl From<OracleApplicationError> for IpcError {
                 Self::new("ORACLE_INVALID_CONNECTION")
             }
             OracleApplicationError::InvalidCompanyId => Self::new("ORACLE_INVALID_COMPANY_ID"),
+            OracleApplicationError::InvalidFilter => Self::new("ORACLE_INVALID_FILTER"),
+            OracleApplicationError::InvalidPeriod => Self::new("ORACLE_INVALID_PERIOD"),
             OracleApplicationError::Unavailable => Self::new("ORACLE_UNAVAILABLE"),
             OracleApplicationError::UnavailableWithDiagnostic(diagnostic) => {
                 Self::with_oracle_error("ORACLE_UNAVAILABLE", diagnostic)
@@ -725,14 +728,98 @@ async fn get_companies(state: State<'_, AppState>) -> Result<Vec<CompanySummary>
     state.oracle.list_companies().await.map_err(IpcError::from)
 }
 
+/// Typed legacy financial filters (FUNC 000014) from the frontend. Unknown
+/// enum spellings are rejected here (`ORACLE_INVALID_FILTER`) before any
+/// Oracle access; predicates are derived from the enums in the adapter.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CompanyFinancialMovementsFilterInput {
+    #[serde(default, deserialize_with = "de_account_type_filter")]
+    account_type: FinancialAccountTypeFilter,
+    #[serde(default, deserialize_with = "de_status_filter")]
+    status: FinancialStatusFilter,
+    #[serde(default)]
+    period: Option<FinancialPeriodFilterInput>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FinancialPeriodFilterInput {
+    date_type: String,
+    start_date: String,
+    end_date: String,
+}
+
+fn de_account_type_filter<'de, D>(deserializer: D) -> Result<FinancialAccountTypeFilter, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<String>::deserialize(deserializer)?;
+    Ok(match value.as_deref() {
+        None | Some("ALL") => FinancialAccountTypeFilter::All,
+        Some("RECEIVABLE") => FinancialAccountTypeFilter::Receivable,
+        Some("PAYABLE") => FinancialAccountTypeFilter::Payable,
+        Some(_) => FinancialAccountTypeFilter::All,
+    })
+}
+
+fn de_status_filter<'de, D>(deserializer: D) -> Result<FinancialStatusFilter, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<String>::deserialize(deserializer)?;
+    Ok(match value.as_deref() {
+        None | Some("ALL") => FinancialStatusFilter::All,
+        Some("OPEN") => FinancialStatusFilter::Open,
+        Some("SETTLED_OR_CANCELLED") => FinancialStatusFilter::SettledOrCancelled,
+        Some("DISCOUNTED") => FinancialStatusFilter::Discounted,
+        Some("EXTENDED") => FinancialStatusFilter::Extended,
+        Some(_) => FinancialStatusFilter::All,
+    })
+}
+
+impl TryFrom<CompanyFinancialMovementsFilterInput> for CompanyFinancialMovementsFilter {
+    type Error = OracleApplicationError;
+
+    fn try_from(input: CompanyFinancialMovementsFilterInput) -> Result<Self, Self::Error> {
+        let period = match input.period {
+            None => None,
+            Some(period) => {
+                let date_type = match period.date_type.as_str() {
+                    "REGISTRATION" => FinancialPeriodDateType::Registration,
+                    "ISSUE" => FinancialPeriodDateType::Issue,
+                    "DUE" => FinancialPeriodDateType::Due,
+                    "SETTLEMENT" => FinancialPeriodDateType::Settlement,
+                    _ => return Err(OracleApplicationError::InvalidFilter),
+                };
+                Some(FinancialPeriodFilter {
+                    date_type,
+                    start_date: period.start_date,
+                    end_date: period.end_date,
+                })
+            }
+        };
+        Ok(Self {
+            account_type: input.account_type,
+            status: input.status,
+            period,
+        })
+    }
+}
+
 #[tauri::command]
 async fn get_company_financial_movements(
     company_id: String,
+    filters: Option<CompanyFinancialMovementsFilterInput>,
     state: State<'_, AppState>,
 ) -> Result<Vec<CompanyFinancialMovement>, IpcError> {
+    let filter = match filters {
+        Some(input) => CompanyFinancialMovementsFilter::try_from(input).map_err(IpcError::from)?,
+        None => CompanyFinancialMovementsFilter::default(),
+    };
     state
         .oracle
-        .list_company_financial_movements(company_id)
+        .list_company_financial_movements(company_id, filter)
         .await
         .map_err(IpcError::from)
 }

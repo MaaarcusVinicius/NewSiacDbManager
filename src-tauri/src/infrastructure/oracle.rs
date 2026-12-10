@@ -19,9 +19,11 @@ use crate::application::dba::{
     normalize_username,
 };
 use crate::application::oracle::{
-    ActiveProduct, CompanyFinancialMovement, CompanySummary, OracleConnectionInfo,
-    OracleCredentials, OracleDiagnostic, OracleRepository, OracleRepositoryError,
-    OracleSessionSnapshot, OracleSessionSnapshotError, validate_session_snapshot,
+    ActiveProduct, CompanyFinancialMovement, CompanyFinancialMovementsFilter, CompanySummary,
+    FinancialAccountTypeFilter, FinancialPeriodDateType, FinancialStatusFilter,
+    OracleConnectionInfo, OracleCredentials, OracleDiagnostic, OracleRepository,
+    OracleRepositoryError, OracleSessionSnapshot, OracleSessionSnapshotError,
+    validate_session_snapshot,
 };
 use crate::application::oracle_info::{
     OracleDatafile, OracleInfoRepository, OracleInfoRepositoryError, OracleInstanceInfo,
@@ -236,8 +238,17 @@ ORDER BY RAZAO_SOCIAL
 // Read-only preview of FINANCEIRO for one company. Column set and ordering
 // follow the legacy CarregarMovimentoFinanceiro (Classe.MovimentoFinanceiro.pas),
 // with the legacy `(+)` outer join written as LEFT JOIN, the company bound
-// as :1 and a hard row cap as :2 so no unbounded scan reaches the WebView.
-const COMPANY_FINANCIAL_MOVEMENTS_SQL: &str = r#"
+// as :1 and a hard row cap so no unbounded scan reaches the WebView.
+//
+// Legacy filters (FUNC 000014, spec 2026-12-09-financial-legacy-filters-spec):
+// the frontend sends only typed enums/dates; this adapter derives fixed
+// predicates from them. Bind positions are stable by construction:
+// :1 = company, optional :2.. for account-type/status literals, then the
+// period bounds (TO_DATE), and the final bind is always the row cap.
+// Period semantics: `TRUNC(F.<col>) BETWEEN :ini AND :fim` (day comparison),
+// matching the legacy `BETWEEN :ini AND :fim` on TDateTime midnight binds
+// for DATE columns and including the final day if a column carries time.
+const COMPANY_FINANCIAL_MOVEMENTS_SQL_HEAD: &str = r#"
 SELECT EMPRESA_ID, TIPO_CONTA, TIPO_DOC, CADASTRO_ID, CLIENTE,
        DOCUMENTO_ID, PEDIDO_ID, VLR_TITULO, STATUS,
        DT_CADASTRAMENTO, DT_EMISSAO, DT_VENCTO, DT_BAIXA
@@ -260,10 +271,102 @@ SELECT EMPRESA_ID, TIPO_CONTA, TIPO_DOC, CADASTRO_ID, CLIENTE,
             ON C.CADASTRO_ID = F.CADASTRO_ID
            AND C.COMPL_CADASTRO_ID = F.COMPL_CADASTRO_ID
          WHERE F.EMPRESA_ID = :1
+"#;
+
+const COMPANY_FINANCIAL_MOVEMENTS_SQL_TAIL: &str = r#"
          ORDER BY F.DT_VENCTO
        )
- WHERE ROWNUM <= :2
+ WHERE ROWNUM <= PLACEHOLDER_LIMIT
 "#;
+
+/// Builds the fixed SQL + bind values for the filtered preview. Predicates
+/// derive only from the typed enums (never from free text); bind positions
+/// follow the order in which predicates are appended, and the row cap is
+/// always the last bind.
+fn company_financial_movements_query(
+    filter: &CompanyFinancialMovementsFilter,
+) -> (String, Vec<CompanyFinancialMovementBind>) {
+    let mut predicates: Vec<String> = Vec::new();
+    let mut binds: Vec<CompanyFinancialMovementBind> = Vec::new();
+
+    let next_position = |binds: &Vec<CompanyFinancialMovementBind>| binds.len() + 2;
+
+    match filter.account_type {
+        FinancialAccountTypeFilter::All => {
+            predicates.push("AND F.TIPO_CONTA IN ('CR','CP')".to_owned());
+        }
+        FinancialAccountTypeFilter::Receivable => {
+            predicates.push("AND F.TIPO_CONTA = 'CR'".to_owned());
+        }
+        FinancialAccountTypeFilter::Payable => {
+            predicates.push("AND F.TIPO_CONTA = 'CP'".to_owned());
+        }
+    }
+
+    match filter.status {
+        FinancialStatusFilter::All => {}
+        FinancialStatusFilter::Open => {
+            predicates.push("AND F.STATUS = 'A'".to_owned());
+        }
+        FinancialStatusFilter::SettledOrCancelled => {
+            predicates.push("AND F.STATUS IN ('B','C')".to_owned());
+        }
+        FinancialStatusFilter::Discounted => {
+            predicates.push("AND F.STATUS = 'D'".to_owned());
+        }
+        FinancialStatusFilter::Extended => {
+            predicates.push("AND F.STATUS = 'P'".to_owned());
+        }
+    }
+
+    if let Some(period) = &filter.period {
+        let column = match period.date_type {
+            FinancialPeriodDateType::Registration => "DT_CADASTRAMENTO",
+            FinancialPeriodDateType::Issue => "DT_EMISSAO",
+            FinancialPeriodDateType::Due => "DT_VENCTO",
+            FinancialPeriodDateType::Settlement => "DT_BAIXA",
+        };
+        let start_position = next_position(&binds);
+        let end_position = start_position + 1;
+        predicates.push(format!(
+            "AND TRUNC(F.{column}) BETWEEN TO_DATE(:{start_position}, 'YYYY-MM-DD') AND TO_DATE(:{end_position}, 'YYYY-MM-DD')"
+        ));
+        binds.push(CompanyFinancialMovementBind::Text(
+            period.start_date.clone(),
+        ));
+        binds.push(CompanyFinancialMovementBind::Text(period.end_date.clone()));
+    }
+
+    binds.push(CompanyFinancialMovementBind::Limit(
+        COMPANY_FINANCIAL_MOVEMENTS_LIMIT,
+    ));
+    let limit_position = next_position(&binds) - 1;
+
+    let mut sql = String::with_capacity(
+        COMPANY_FINANCIAL_MOVEMENTS_SQL_HEAD.len()
+            + predicates.iter().map(|p| p.len() + 1).sum::<usize>()
+            + COMPANY_FINANCIAL_MOVEMENTS_SQL_TAIL.len(),
+    );
+    sql.push_str(COMPANY_FINANCIAL_MOVEMENTS_SQL_HEAD);
+    for predicate in &predicates {
+        sql.push_str(predicate);
+        sql.push('\n');
+    }
+    sql.push_str(
+        &COMPANY_FINANCIAL_MOVEMENTS_SQL_TAIL
+            .replace("PLACEHOLDER_LIMIT", &format!(":{limit_position}")),
+    );
+
+    (sql, binds)
+}
+
+/// One bind value for the financial-movements query. The company id is
+/// always bind `:1` and is prepended by the caller.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CompanyFinancialMovementBind {
+    Text(String),
+    Limit(i32),
+}
 
 const DBA_USERS_SQL: &str = r#"
 SELECT USERNAME, DT_CRIACAO, ULTIMO_LOGIN, DIAS_SEM_LOGIN, TAMANHO_GB
@@ -1088,6 +1191,7 @@ impl OracleRepository for OracleProductRepository {
     async fn list_company_financial_movements(
         &self,
         company_id: String,
+        filter: CompanyFinancialMovementsFilter,
     ) -> Result<Vec<CompanyFinancialMovement>, OracleRepositoryError> {
         let pool = self
             .pool
@@ -1109,11 +1213,24 @@ impl OracleRepository for OracleProductRepository {
                     ))
                 })?;
 
+            let (sql, filter_binds) = company_financial_movements_query(&filter);
+            let mut binds: Vec<&dyn oracle::sql_type::ToSql> = vec![&company_id];
+            let owned_text_binds: Vec<String> = filter_binds
+                .iter()
+                .map(|bind| match bind {
+                    CompanyFinancialMovementBind::Text(value) => value.clone(),
+                    CompanyFinancialMovementBind::Limit(_) => String::new(),
+                })
+                .collect();
+            for (bind, owned) in filter_binds.iter().zip(owned_text_binds.iter()) {
+                match bind {
+                    CompanyFinancialMovementBind::Text(_) => binds.push(owned),
+                    CompanyFinancialMovementBind::Limit(value) => binds.push(value),
+                }
+            }
+
             let rows = connection
-                .query_as::<CompanyFinancialMovementRow>(
-                    COMPANY_FINANCIAL_MOVEMENTS_SQL,
-                    &[&company_id, &COMPANY_FINANCIAL_MOVEMENTS_LIMIT],
-                )
+                .query_as::<CompanyFinancialMovementRow>(&sql, &binds[..])
                 .map_err(|error| {
                     OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
                         &error,
@@ -1779,16 +1896,20 @@ impl OracleInfoRepository for OracleProductRepository {
 #[cfg(test)]
 mod tests {
     use super::{
-        COMPANIES_SQL, COMPANY_FINANCIAL_MOVEMENTS_SQL, DBA_SESSION_TO_KILL_SQL, DBA_USERS_SQL,
-        ORACLE_DATAFILES_SQL, ORACLE_INSTANCE_INFO_SQL, ORACLE_PARAMETERS_SQL,
-        ORACLE_POOL_GET_MODE, ORACLE_POOL_MAX_CONNECTIONS, ORACLE_TABLESPACE_SUMMARY_SQL,
-        OracleProductRepository, clear_active_session, create_user_statements,
-        disconnect_session_sql, drop_user_sql, ensure_not_current_session, kill_session_sql,
-        make_connection_snapshot, next_oracle_generation, oracle_connect_string,
-        oracle_error_diagnostic, replace_active_session, split_sql_statements,
-        validate_live_session,
+        COMPANIES_SQL, COMPANY_FINANCIAL_MOVEMENTS_LIMIT, CompanyFinancialMovementBind,
+        DBA_SESSION_TO_KILL_SQL, DBA_USERS_SQL, ORACLE_DATAFILES_SQL, ORACLE_INSTANCE_INFO_SQL,
+        ORACLE_PARAMETERS_SQL, ORACLE_POOL_GET_MODE, ORACLE_POOL_MAX_CONNECTIONS,
+        ORACLE_TABLESPACE_SUMMARY_SQL, OracleProductRepository, clear_active_session,
+        company_financial_movements_query, create_user_statements, disconnect_session_sql,
+        drop_user_sql, ensure_not_current_session, kill_session_sql, make_connection_snapshot,
+        next_oracle_generation, oracle_connect_string, oracle_error_diagnostic,
+        replace_active_session, split_sql_statements, validate_live_session,
     };
     use crate::application::dba::DbaRepositoryError;
+    use crate::application::oracle::{
+        CompanyFinancialMovementsFilter, FinancialAccountTypeFilter, FinancialPeriodDateType,
+        FinancialPeriodFilter, FinancialStatusFilter,
+    };
     use crate::application::oracle::{
         OracleRepositoryError, OracleSessionSnapshot, OracleSessionSnapshotError,
         validate_session_snapshot,
@@ -1954,12 +2075,15 @@ mod tests {
 
     #[test]
     fn company_financial_movements_query_is_read_only_bounded_and_scoped_by_company() {
-        let normalized = COMPANY_FINANCIAL_MOVEMENTS_SQL.to_ascii_uppercase();
+        let (sql, binds) =
+            company_financial_movements_query(&CompanyFinancialMovementsFilter::default());
+        let normalized = sql.to_ascii_uppercase();
 
         for expected in [
             "FROM FINANCEIRO F",
             "LEFT JOIN CADASTROS C",
             "WHERE F.EMPRESA_ID = :1",
+            "AND F.TIPO_CONTA IN ('CR','CP')",
             "ORDER BY F.DT_VENCTO",
             "ROWNUM <= :2",
             "CADASTRO NÃO ENCONTRADO",
@@ -1967,11 +2091,53 @@ mod tests {
             assert!(normalized.contains(expected), "query is missing {expected}");
         }
 
+        assert_eq!(
+            binds,
+            vec![CompanyFinancialMovementBind::Limit(
+                COMPANY_FINANCIAL_MOVEMENTS_LIMIT
+            )]
+        );
         assert!(!normalized.contains("INSERT "));
         assert!(!normalized.contains("UPDATE "));
         assert!(!normalized.contains("DELETE "));
         assert!(!normalized.contains("DROP "));
         assert!(!normalized.contains("TRUNCATE "));
+    }
+
+    #[test]
+    fn company_financial_movements_query_derives_legacy_predicates_from_typed_filters() {
+        let (sql, binds) = company_financial_movements_query(&CompanyFinancialMovementsFilter {
+            account_type: FinancialAccountTypeFilter::Receivable,
+            status: FinancialStatusFilter::SettledOrCancelled,
+            period: Some(FinancialPeriodFilter {
+                date_type: FinancialPeriodDateType::Due,
+                start_date: "2026-01-01".to_owned(),
+                end_date: "2026-12-31".to_owned(),
+            }),
+        });
+        let normalized = sql.to_ascii_uppercase();
+
+        for expected in [
+            "AND F.TIPO_CONTA = 'CR'",
+            "AND F.STATUS IN ('B','C')",
+            "AND TRUNC(F.DT_VENCTO) BETWEEN TO_DATE(:2, 'YYYY-MM-DD') AND TO_DATE(:3, 'YYYY-MM-DD')",
+            "ROWNUM <= :4",
+        ] {
+            assert!(normalized.contains(expected), "query is missing {expected}");
+        }
+
+        assert_eq!(
+            binds,
+            vec![
+                CompanyFinancialMovementBind::Text("2026-01-01".to_owned()),
+                CompanyFinancialMovementBind::Text("2026-12-31".to_owned()),
+                CompanyFinancialMovementBind::Limit(COMPANY_FINANCIAL_MOVEMENTS_LIMIT),
+            ]
+        );
+        assert!(!normalized.contains("INSERT "));
+        assert!(!normalized.contains("UPDATE "));
+        assert!(!normalized.contains("DELETE "));
+        assert!(!normalized.contains("DROP "));
     }
 
     #[test]

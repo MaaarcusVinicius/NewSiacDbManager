@@ -183,14 +183,26 @@ datas — não verificado). Para não presumir:
 
 ## 3. Critérios de aceite da Issue de implementação
 
-- [ ] Filtros de tipo/status/período correspondem 1:1 aos predicados do
+- [x] Filtros de tipo/status/período correspondem 1:1 aos predicados do
       legado (matriz da §2.2 coberta por testes focais Rust + frontend).
-- [ ] Defaults reproduzem exatamente a consulta atual (sem filtro).
-- [ ] Período inválido/ausente é rejeitado no boundary sem acesso ao banco.
-- [ ] Nenhum SQL, identificador dinâmico ou texto livre do frontend chega
+- [x] Defaults reproduzem exatamente a consulta atual (sem filtro).
+- [x] Período inválido/ausente é rejeitado no boundary sem acesso ao banco.
+- [x] Nenhum SQL, identificador dinâmico ou texto livre do frontend chega
       ao adapter; predicados derivam só dos enums tipados.
-- [ ] Erros Oracle preservados com código/mensagem originais (§6).
-- [ ] Validação §2 verde (npm + cargo) registrada no PR.
+- [x] Erros Oracle preservados com código/mensagem originais (§6).
+- [x] Validação §2 verde (npm + cargo) registrada no PR.
+
+**Implementação (2026-12-09, piloto automático, Issue #3):** contrato
+`get_company_financial_movements(companyId, filters?)` com enums tipados
+(`ALL|RECEIVABLE|PAYABLE`, `ALL|OPEN|SETTLED_OR_CANCELLED|DISCOUNTED|EXTENDED`,
+período com um único tipo de data). Decisão da §2.3: comparação por dia
+(`TRUNC(F.<col>) BETWEEN TO_DATE(...) AND TO_DATE(...)`), registrada aqui
+porque a POC executada não confirmou os tipos das colunas `DT_*`; se forem
+`DATE` puro, é equivalente ao `BETWEEN` cru do legado. Erros tipados
+`ORACLE_INVALID_FILTER`/`ORACLE_INVALID_PERIOD` no boundary, incidentes
+mapeados em `saved_oracle_connections.rs` como `InvalidConnectionDetails`
+(inalcançáveis naquele fluxo). Gate pendente inalterado: POC em Oracle real
+autorizado (Issue #3) — fora do escopo desta implementação.
 
 ## 4. Fora do escopo
 

@@ -7,9 +7,11 @@ use std::{
 };
 
 use new_siac_db_manager_lib::application::oracle::{
-    ActiveProduct, CompanyFinancialMovement, CompanySummary, OracleApplicationError,
-    OracleConnectionInfo, OracleCredentials, OracleRepository, OracleRepositoryError,
-    OracleService, OracleSessionSnapshot, OracleSessionSnapshotError, validate_session_snapshot,
+    ActiveProduct, CompanyFinancialMovement, CompanyFinancialMovementsFilter, CompanySummary,
+    FinancialAccountTypeFilter, FinancialPeriodDateType, FinancialPeriodFilter,
+    FinancialStatusFilter, OracleApplicationError, OracleConnectionInfo, OracleCredentials,
+    OracleRepository, OracleRepositoryError, OracleService, OracleSessionSnapshot,
+    OracleSessionSnapshotError, validate_session_snapshot,
 };
 
 fn session_snapshot_fixture() -> OracleSessionSnapshot {
@@ -31,6 +33,7 @@ struct FakeOracleRepository {
     financial_movements_result: Result<Vec<CompanyFinancialMovement>, OracleRepositoryError>,
     connect_calls: Arc<AtomicUsize>,
     financial_company_ids: Arc<Mutex<Vec<String>>>,
+    financial_filters: Arc<Mutex<Vec<CompanyFinancialMovementsFilter>>>,
 }
 
 impl OracleRepository for FakeOracleRepository {
@@ -77,15 +80,18 @@ impl OracleRepository for FakeOracleRepository {
     fn list_company_financial_movements(
         &self,
         company_id: String,
+        filter: CompanyFinancialMovementsFilter,
     ) -> impl Future<Output = Result<Vec<CompanyFinancialMovement>, OracleRepositoryError>> + Send + '_
     {
         let result = self.financial_movements_result.clone();
         let company_ids = Arc::clone(&self.financial_company_ids);
+        let filters = Arc::clone(&self.financial_filters);
         async move {
             company_ids
                 .lock()
                 .expect("financial company ids lock")
                 .push(company_id);
+            filters.lock().expect("financial filters lock").push(filter);
             result
         }
     }
@@ -109,13 +115,18 @@ fn financial_movement_fixture() -> CompanyFinancialMovement {
     }
 }
 
+type FinancialFilters = Arc<Mutex<Vec<CompanyFinancialMovementsFilter>>>;
+type FinancialCompanyIds = Arc<Mutex<Vec<String>>>;
+
 fn service() -> (
     OracleService<FakeOracleRepository>,
     Arc<AtomicUsize>,
-    Arc<Mutex<Vec<String>>>,
+    FinancialCompanyIds,
+    FinancialFilters,
 ) {
     let connect_calls = Arc::new(AtomicUsize::new(0));
     let financial_company_ids = Arc::new(Mutex::new(Vec::new()));
+    let financial_filters = Arc::new(Mutex::new(Vec::new()));
     let repository = FakeOracleRepository {
         connect_result: Ok(OracleConnectionInfo {
             username: "ADMIN".to_owned(),
@@ -145,18 +156,20 @@ fn service() -> (
         financial_movements_result: Ok(vec![financial_movement_fixture()]),
         connect_calls: Arc::clone(&connect_calls),
         financial_company_ids: Arc::clone(&financial_company_ids),
+        financial_filters: Arc::clone(&financial_filters),
     };
 
     (
         OracleService::new(repository),
         connect_calls,
         financial_company_ids,
+        financial_filters,
     )
 }
 
 #[tokio::test]
 async fn rejects_incomplete_connection_details_before_opening_a_session() {
-    let (service, connect_calls, _) = service();
+    let (service, connect_calls, _, _) = service();
     let credentials = OracleCredentials::new(
         " ".to_owned(),
         "temporary-test-secret".to_owned(),
@@ -174,7 +187,7 @@ async fn rejects_incomplete_connection_details_before_opening_a_session() {
 
 #[tokio::test]
 async fn rejects_invalid_server_ip_before_opening_a_session() {
-    let (service, connect_calls, _) = service();
+    let (service, connect_calls, _, _) = service();
     let credentials = OracleCredentials::new(
         "ADMIN".to_owned(),
         "temporary-test-secret".to_owned(),
@@ -192,7 +205,7 @@ async fn rejects_invalid_server_ip_before_opening_a_session() {
 
 #[tokio::test]
 async fn connects_and_returns_only_non_secret_server_metadata() {
-    let (service, connect_calls, _) = service();
+    let (service, connect_calls, _, _) = service();
     let credentials = OracleCredentials::new(
         "ADMIN".to_owned(),
         "temporary-test-secret".to_owned(),
@@ -217,7 +230,7 @@ async fn connects_and_returns_only_non_secret_server_metadata() {
 
 #[tokio::test]
 async fn returns_typed_active_products_with_decimal_values_as_strings() {
-    let (service, _, _) = service();
+    let (service, _, _, _) = service();
 
     let result = service.list_active_products().await;
 
@@ -234,7 +247,7 @@ async fn returns_typed_active_products_with_decimal_values_as_strings() {
 
 #[tokio::test]
 async fn returns_company_summary_with_counts_and_stock_values_as_strings() {
-    let (service, _, _) = service();
+    let (service, _, _, _) = service();
 
     let result = service.list_companies().await;
 
@@ -263,6 +276,7 @@ async fn maps_a_missing_oracle_session_to_a_typed_application_error() {
         financial_movements_result: Err(OracleRepositoryError::NotConnected),
         connect_calls: Arc::new(AtomicUsize::new(0)),
         financial_company_ids: Arc::new(Mutex::new(Vec::new())),
+        financial_filters: Arc::new(Mutex::new(Vec::new())),
     };
     let service = OracleService::new(repository);
 
@@ -280,6 +294,7 @@ async fn maps_a_missing_oracle_session_for_companies_to_a_typed_error() {
         financial_movements_result: Err(OracleRepositoryError::NotConnected),
         connect_calls: Arc::new(AtomicUsize::new(0)),
         financial_company_ids: Arc::new(Mutex::new(Vec::new())),
+        financial_filters: Arc::new(Mutex::new(Vec::new())),
     };
     let service = OracleService::new(repository);
 
@@ -290,10 +305,13 @@ async fn maps_a_missing_oracle_session_for_companies_to_a_typed_error() {
 
 #[tokio::test]
 async fn returns_financial_movements_for_the_trimmed_company_id() {
-    let (service, _, financial_company_ids) = service();
+    let (service, _, financial_company_ids, financial_filters) = service();
 
     let result = service
-        .list_company_financial_movements("  TEST-COMPANY-001  ".to_owned())
+        .list_company_financial_movements(
+            "  TEST-COMPANY-001  ".to_owned(),
+            CompanyFinancialMovementsFilter::default(),
+        )
         .await;
 
     assert_eq!(
@@ -307,14 +325,78 @@ async fn returns_financial_movements_for_the_trimmed_company_id() {
             .as_slice(),
         ["TEST-COMPANY-001"]
     );
+    assert_eq!(
+        financial_filters
+            .lock()
+            .expect("financial filters lock")
+            .as_slice(),
+        [CompanyFinancialMovementsFilter::default()]
+    );
+}
+
+#[tokio::test]
+async fn forwards_typed_financial_filters_to_the_repository() {
+    let (service, _, _, financial_filters) = service();
+    let filter = CompanyFinancialMovementsFilter {
+        account_type: FinancialAccountTypeFilter::Receivable,
+        status: FinancialStatusFilter::SettledOrCancelled,
+        period: Some(FinancialPeriodFilter {
+            date_type: FinancialPeriodDateType::Due,
+            start_date: "2026-01-01".to_owned(),
+            end_date: "2026-12-31".to_owned(),
+        }),
+    };
+
+    let result = service
+        .list_company_financial_movements("TEST-COMPANY-001".to_owned(), filter.clone())
+        .await;
+
+    assert!(result.is_ok());
+    assert_eq!(
+        financial_filters
+            .lock()
+            .expect("financial filters lock")
+            .as_slice(),
+        [filter]
+    );
+}
+
+#[tokio::test]
+async fn rejects_an_invalid_period_before_calling_the_repository() {
+    let (service, _, financial_company_ids, _) = service();
+
+    let result = service
+        .list_company_financial_movements(
+            "TEST-COMPANY-001".to_owned(),
+            CompanyFinancialMovementsFilter {
+                period: Some(FinancialPeriodFilter {
+                    date_type: FinancialPeriodDateType::Due,
+                    start_date: "2026-12-31".to_owned(),
+                    end_date: "2026-01-01".to_owned(),
+                }),
+                ..Default::default()
+            },
+        )
+        .await;
+
+    assert!(matches!(result, Err(OracleApplicationError::InvalidPeriod)));
+    assert!(
+        financial_company_ids
+            .lock()
+            .expect("financial company ids lock")
+            .is_empty()
+    );
 }
 
 #[tokio::test]
 async fn rejects_a_blank_company_id_before_calling_the_repository() {
-    let (service, _, financial_company_ids) = service();
+    let (service, _, financial_company_ids, _) = service();
 
     let result = service
-        .list_company_financial_movements("   ".to_owned())
+        .list_company_financial_movements(
+            "   ".to_owned(),
+            CompanyFinancialMovementsFilter::default(),
+        )
         .await;
 
     assert!(matches!(

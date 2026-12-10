@@ -201,6 +201,7 @@ describe("OverviewPage", () => {
 
     expect(getCompanyFinancialMovements).toHaveBeenCalledWith(
       "01.368.970/0001-07",
+      { accountType: "ALL", status: "ALL", period: null },
     );
     expect(
       await screen.findByRole("table", {
@@ -246,6 +247,46 @@ describe("OverviewPage", () => {
       await screen.findByText("CLIENTE FICTICIO"),
     ).toBeInTheDocument();
     expect(getCompanyFinancialMovements).toHaveBeenCalledTimes(2);
+  });
+
+  it("applies legacy financial filters without querying before selection", async () => {
+    const user = userEvent.setup();
+    useOracleSessionStore.setState({
+      connection: connectedOracleResponse,
+    });
+    vi.mocked(getCompanies).mockResolvedValue([company]);
+    vi.mocked(getCompanyFinancialMovements).mockResolvedValue([
+      financialMovement,
+    ]);
+    renderOverview();
+
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Selecionar empresa SIAC SISTEMAS LTDA",
+      }),
+    );
+    expect(await screen.findByText("CLIENTE FICTICIO")).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText("Tipo de movimento"), "PAYABLE");
+    await user.selectOptions(screen.getByLabelText("Status"), "DISCOUNTED");
+    await user.click(screen.getByLabelText("Filtrar por período"));
+    await user.selectOptions(screen.getByLabelText("Tipo de data"), "ISSUE");
+    await user.type(screen.getByLabelText("Data inicial"), "2026-01-05");
+    await user.type(screen.getByLabelText("Data final"), "2026-02-10");
+    await user.click(screen.getByRole("button", { name: "Aplicar filtros" }));
+
+    expect(getCompanyFinancialMovements).toHaveBeenLastCalledWith(
+      "01.368.970/0001-07",
+      {
+        accountType: "PAYABLE",
+        status: "DISCOUNTED",
+        period: {
+          dateType: "ISSUE",
+          startDate: "2026-01-05",
+          endDate: "2026-02-10",
+        },
+      },
+    );
   });
 
   it("clears the company selection from the financial panel", async () => {

@@ -130,6 +130,104 @@ pub struct CompanyFinancialMovement {
     pub settlement_date: Option<String>,
 }
 
+/// Legacy financial filters (FUNC 000014) — typed contract from the frontend.
+/// The adapter derives fixed predicates from these enums only; no free text
+/// or SQL ever crosses the boundary (spec:
+/// `docs/plans/2026-12-09-financial-legacy-filters-spec.md`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum FinancialAccountTypeFilter {
+    #[default]
+    All,
+    Receivable,
+    Payable,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum FinancialStatusFilter {
+    #[default]
+    All,
+    Open,
+    SettledOrCancelled,
+    Discounted,
+    Extended,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FinancialPeriodDateType {
+    Registration,
+    Issue,
+    Due,
+    Settlement,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialPeriodFilter {
+    pub date_type: FinancialPeriodDateType,
+    pub start_date: String,
+    pub end_date: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CompanyFinancialMovementsFilter {
+    pub account_type: FinancialAccountTypeFilter,
+    pub status: FinancialStatusFilter,
+    pub period: Option<FinancialPeriodFilter>,
+}
+
+/// Validates a `YYYY-MM-DD` calendar date (strict shape + real day/month).
+fn is_valid_iso_date(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    if !value
+        .chars()
+        .enumerate()
+        .all(|(index, ch)| index == 4 || index == 7 || ch.is_ascii_digit())
+    {
+        return false;
+    }
+    let year: i64 = match value[0..4].parse() {
+        Ok(parsed) => parsed,
+        Err(_) => return false,
+    };
+    let month: u32 = match value[5..7].parse() {
+        Ok(parsed) => parsed,
+        Err(_) => return false,
+    };
+    let day: u32 = match value[8..10].parse() {
+        Ok(parsed) => parsed,
+        Err(_) => return false,
+    };
+    if !(1..=12).contains(&month) {
+        return false;
+    }
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let days_in_month = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        _ => 28,
+    };
+    (1..=days_in_month).contains(&day)
+}
+
+impl CompanyFinancialMovementsFilter {
+    /// Normalizes/validates the period at the application boundary — before
+    /// any Oracle call. Mirrors the legacy `MessageDlg` guards
+    /// (`Classe.MovimentoFinanceiro.pas:259,288`) with typed errors.
+    pub fn normalized(self) -> Result<Self, OracleApplicationError> {
+        if let Some(period) = &self.period
+            && (!is_valid_iso_date(&period.start_date)
+                || !is_valid_iso_date(&period.end_date)
+                || period.end_date < period.start_date)
+        {
+            return Err(OracleApplicationError::InvalidPeriod);
+        }
+        Ok(self)
+    }
+}
+
 /// The frontend sends only the selected company identifier; the adapter
 /// binds it to a fixed query. Reject blank/oversized/control-bearing values
 /// at the application boundary before any Oracle call.
@@ -166,6 +264,10 @@ pub enum OracleApplicationError {
     InvalidConnectionDetails,
     #[error("company identifier is invalid")]
     InvalidCompanyId,
+    #[error("financial filter is invalid")]
+    InvalidFilter,
+    #[error("financial period is invalid")]
+    InvalidPeriod,
     #[error("Oracle is unavailable")]
     Unavailable,
     #[error("Oracle is unavailable")]
@@ -202,6 +304,7 @@ pub trait OracleRepository: Send + Sync {
     fn list_company_financial_movements(
         &self,
         company_id: String,
+        filter: CompanyFinancialMovementsFilter,
     ) -> impl Future<Output = Result<Vec<CompanyFinancialMovement>, OracleRepositoryError>> + Send + '_;
 }
 
@@ -263,12 +366,14 @@ where
     pub async fn list_company_financial_movements(
         &self,
         company_id: String,
+        filter: CompanyFinancialMovementsFilter,
     ) -> Result<Vec<CompanyFinancialMovement>, OracleApplicationError> {
         let company_id =
             normalize_company_id(&company_id).ok_or(OracleApplicationError::InvalidCompanyId)?;
+        let filter = filter.normalized()?;
 
         self.repository
-            .list_company_financial_movements(company_id)
+            .list_company_financial_movements(company_id, filter)
             .await
             .map_err(map_repository_error)
     }

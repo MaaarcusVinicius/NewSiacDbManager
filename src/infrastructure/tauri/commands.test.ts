@@ -282,6 +282,34 @@ describe("backend command error notifications", () => {
 
     expect(invoke).toHaveBeenCalledWith("get_company_financial_movements", {
       companyId: "01.368.970/0001-07",
+      filters: null,
+    });
+  });
+
+  it("forwards typed legacy financial filters", async () => {
+    vi.mocked(invoke).mockResolvedValue([]);
+
+    await getCompanyFinancialMovements("01.368.970/0001-07", {
+      accountType: "RECEIVABLE",
+      status: "OPEN",
+      period: {
+        dateType: "DUE",
+        startDate: "2026-01-01",
+        endDate: "2026-12-31",
+      },
+    });
+
+    expect(invoke).toHaveBeenCalledWith("get_company_financial_movements", {
+      companyId: "01.368.970/0001-07",
+      filters: {
+        accountType: "RECEIVABLE",
+        status: "OPEN",
+        period: {
+          dateType: "DUE",
+          startDate: "2026-01-01",
+          endDate: "2026-12-31",
+        },
+      },
     });
   });
 });

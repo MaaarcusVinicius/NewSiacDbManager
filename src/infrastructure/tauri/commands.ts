@@ -224,12 +224,40 @@ export interface CompanyFinancialMovement {
   settlementDate: string | null;
 }
 
+/// Typed legacy financial filters (FUNC 000014). The frontend sends only
+/// these enums/dates; the Rust adapter derives fixed predicates from them.
+export type FinancialAccountTypeFilter = "ALL" | "RECEIVABLE" | "PAYABLE";
+export type FinancialStatusFilter =
+  | "ALL"
+  | "OPEN"
+  | "SETTLED_OR_CANCELLED"
+  | "DISCOUNTED"
+  | "EXTENDED";
+export type FinancialPeriodDateType =
+  | "REGISTRATION"
+  | "ISSUE"
+  | "DUE"
+  | "SETTLEMENT";
+
+export interface FinancialPeriodFilter {
+  dateType: FinancialPeriodDateType;
+  startDate: string;
+  endDate: string;
+}
+
+export interface CompanyFinancialMovementsFilters {
+  accountType?: FinancialAccountTypeFilter;
+  status?: FinancialStatusFilter;
+  period?: FinancialPeriodFilter | null;
+}
+
 export function getCompanyFinancialMovements(
   companyId: string,
+  filters?: CompanyFinancialMovementsFilters,
 ): Promise<CompanyFinancialMovement[]> {
   return invokeBackend<CompanyFinancialMovement[]>(
     "get_company_financial_movements",
-    { companyId },
+    { companyId, filters: filters ?? null },
   );
 }
 

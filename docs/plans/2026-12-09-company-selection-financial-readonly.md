@@ -53,10 +53,14 @@ migração: contexto explícito de empresa antes de qualquer escrita.
   autorizada e conferir colunas/valores com o legado. A query reproduz as
   colunas e a ordenação do legado e está travada por teste de constante,
   mas nenhum acesso ao Oracle foi feito nesta task.
-- **Filtros legados especificados (2026-12-09, Issue #3):** matriz completa
-  tipo/status/período a partir do legado em
-  `docs/plans/2026-12-09-financial-legacy-filters-spec.md`. A implementação
-  dos filtros é a próxima Issue, após a POC.
+- **Filtros legados especificados e implementados (2026-12-09, Issue #3,
+  piloto automático):** matriz completa tipo/status/período a partir do
+  legado em `docs/plans/2026-12-09-financial-legacy-filters-spec.md`;
+  implementação entregue na mesma data no command
+  `get_company_financial_movements(companyId, filters?)` (enums tipados,
+  período por um único tipo de data com comparação por dia, teto de 200 e
+  ordenação por vencimento preservados). A POC em Oracle real autorizado
+  segue como gate pendente da Issue #3.
 
 ## Critérios de aceite
 
