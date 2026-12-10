@@ -1,8 +1,8 @@
 # 01 — Análise visual (capturas de tela)
 
-> **Fonte:** `C:\MyProjeto\Agenda\ScreenShot\` (11 arquivos).
+> **Fonte:** `C:\SiacDBManager\Agenda\ScreenShot\` (11 arquivos).
 > **Método:** leitura direta das imagens + conferência dos `.dfm`/`.pas` citados em
-> `C:\MyProjeto\Agenda\fontes\`. As imagens são evidência complementar: nenhuma regra
+> `C:\SiacDBManager\Agenda\fontes\`. As imagens são evidência complementar: nenhuma regra
 > de negócio foi deduzida apenas da aparência (ver `02-functional-analysis.md`).
 > **Privacidade:** nomes/telefones de exemplo são resumidos genericamente; senhas
 > **não** são transcritas. Na imagem da configuração do servidor, a senha da

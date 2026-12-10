@@ -1,7 +1,7 @@
 # NewAgenda — Engenharia reversa do Agenda p/ NewSiacDBManager
 
 Repositório central da engenharia reversa do projeto **Agenda** (Delphi/VCL/MySQL,
-`C:\MyProjeto\Agenda`) e do planejamento da sua reprodução no
+`C:\SiacDBManager\Agenda`) e do planejamento da sua reprodução no
 **NewSiacDBManager** (React + Tauri + Rust).
 
 > **Fase atual:** implementação concluída (2026-12-09) nas telas sob **Agenda**

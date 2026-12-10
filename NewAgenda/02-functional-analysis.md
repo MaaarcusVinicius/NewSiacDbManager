@@ -1,7 +1,7 @@
 # 02 — Análise funcional e regras de negócio
 
 > **Método:** cada comportamento abaixo indica o arquivo/procedimento que o
-> comprova em `C:\MyProjeto\Agenda\fontes\`. Somente o que está codificado é
+> comprova em `C:\SiacDBManager\Agenda\fontes\`. Somente o que está codificado é
 > regra; ausências são registradas como lacunas (§8), nunca como regra presumida.
 > Credenciais literais são omitidas.
 > **Estado:** concluído em 2026-12-09.

@@ -1,6 +1,6 @@
 # 03 — Análise técnica (implementação original)
 
-> **Base:** `C:\MyProjeto\Agenda\fontes\` (26 `.pas`, 17 `.dfm`) e
+> **Base:** `C:\SiacDBManager\Agenda\fontes\` (26 `.pas`, 17 `.dfm`) e
 > `Script Banco de dados\`. Referências no formato `arquivo:procedimento (linhas)`.
 > Credenciais literais omitidas.
 > **Estado:** concluído em 2026-12-09.
