@@ -914,6 +914,19 @@ async fn create_agenda_appointment(
 }
 
 #[tauri::command]
+async fn update_agenda_appointment(
+    id: i64,
+    input: AppointmentInput,
+    state: State<'_, AppState>,
+) -> Result<AppointmentRecord, IpcError> {
+    state
+        .agenda
+        .update_appointment(id, input)
+        .await
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
 async fn delete_agenda_appointment(id: i64, state: State<'_, AppState>) -> Result<(), IpcError> {
     state
         .agenda
@@ -1166,6 +1179,7 @@ pub fn run() {
             delete_agenda_professional,
             list_agenda_appointments,
             create_agenda_appointment,
+            update_agenda_appointment,
             delete_agenda_appointment,
             get_agenda_password_status,
             set_agenda_password,

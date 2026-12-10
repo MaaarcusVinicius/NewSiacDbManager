@@ -666,6 +666,13 @@ export function createAgendaAppointment(
   return invokeBackend<AgendaAppointment>("create_agenda_appointment", { input });
 }
 
+export function updateAgendaAppointment(
+  id: number,
+  input: AgendaAppointmentInput,
+): Promise<AgendaAppointment> {
+  return invokeBackend<AgendaAppointment>("update_agenda_appointment", { id, input });
+}
+
 export function deleteAgendaAppointment(id: number): Promise<void> {
   return invokeBackend<void>("delete_agenda_appointment", { id });
 }

@@ -178,6 +178,7 @@ pub struct AppointmentRecord {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppointmentInput {
+    pub id: Option<i64>,
     pub kind: String,
     pub title: Option<String>,
     pub client_id: Option<i64>,
@@ -275,6 +276,16 @@ pub trait AgendaRepository: Send + Sync {
         &self,
         input: AppointmentInput,
     ) -> impl Future<Output = std::result::Result<AppointmentRecord, AgendaRepositoryError>> + Send + '_;
+    fn appointment_by_id(
+        &self,
+        id: i64,
+    ) -> impl Future<Output = std::result::Result<Option<AppointmentRecord>, AgendaRepositoryError>>
+    + Send
+    + '_;
+    fn update_appointment(
+        &self,
+        input: AppointmentInput,
+    ) -> impl Future<Output = std::result::Result<bool, AgendaRepositoryError>> + Send + '_;
     fn delete_appointment(
         &self,
         id: i64,
@@ -284,6 +295,7 @@ pub trait AgendaRepository: Send + Sync {
         professional_id: i64,
         starts_at: String,
         ends_at: String,
+        exclude_id: Option<i64>,
     ) -> impl Future<Output = std::result::Result<i64, AgendaRepositoryError>> + Send + '_;
     fn password_hash(
         &self,
@@ -565,11 +577,15 @@ where
             .into_app()
     }
 
-    pub async fn create_appointment(
+    /// Normaliza e valida um compromisso (criação e edição compartilham as
+    /// mesmas regras): tipo, datetimes livres, fim >= início e, para
+    /// profissional, bloqueio duro de sobreposição do mesmo profissional.
+    /// `exclude_id` ignora o próprio registro na contagem (edição).
+    async fn normalize_appointment(
         &self,
         mut input: AppointmentInput,
-    ) -> Result<AppointmentRecord> {
-        self.require_unlocked().await?;
+        exclude_id: Option<i64>,
+    ) -> Result<AppointmentInput> {
         let kind = AppointmentKind::parse(&input.kind).ok_or_else(|| {
             AgendaApplicationError::Validation("Tipo de compromisso inválido.".to_owned())
         })?;
@@ -595,6 +611,7 @@ where
                         professional_id,
                         input.starts_at.clone(),
                         input.ends_at.clone(),
+                        exclude_id,
                     )
                     .await
                     .into_app()?;
@@ -616,7 +633,47 @@ where
             }
         }
         input.note = optional_trimmed(&input.note);
+        Ok(input)
+    }
+
+    pub async fn create_appointment(&self, input: AppointmentInput) -> Result<AppointmentRecord> {
+        self.require_unlocked().await?;
+        let input = self.normalize_appointment(input, None).await?;
         self.repository.insert_appointment(input).await.into_app()
+    }
+
+    /// Edição de compromisso (D5 decidido no piloto automático de
+    /// 2026-12-09): mesmas validações da criação, com o próprio registro
+    /// excluído da contagem de sobreposição. Auditoria prévia obrigatória,
+    /// como nas exclusões; registro inexistente retorna `NotFound`.
+    pub async fn update_appointment(
+        &self,
+        id: i64,
+        input: AppointmentInput,
+    ) -> Result<AppointmentRecord> {
+        self.require_unlocked().await?;
+        if id <= 0 {
+            return Err(AgendaApplicationError::NotFound);
+        }
+        if self
+            .repository
+            .appointment_by_id(id)
+            .await
+            .into_app()?
+            .is_none()
+        {
+            return Err(AgendaApplicationError::NotFound);
+        }
+        let input = self.normalize_appointment(input, Some(id)).await?;
+        self.append_audit("update_appointment", id)?;
+        if !self.repository.update_appointment(input).await.into_app()? {
+            return Err(AgendaApplicationError::NotFound);
+        }
+        self.repository
+            .appointment_by_id(id)
+            .await
+            .into_app()?
+            .ok_or(AgendaApplicationError::NotFound)
     }
 
     pub async fn delete_appointment(&self, id: i64) -> Result<()> {
@@ -855,6 +912,8 @@ mod tests {
         recovery: std::sync::Mutex<Option<(String, String)>>,
         smtp_password: std::sync::Mutex<Option<String>>,
         overlapping: i64,
+        appointments: std::sync::Mutex<Vec<AppointmentRecord>>,
+        updated_inputs: std::sync::Mutex<Vec<AppointmentInput>>,
     }
 
     impl FakeRepository {
@@ -865,6 +924,19 @@ mod tests {
                 // Fake com SMTP "pronto" p/ os testes de envio usarem o mailer.
                 smtp_password: std::sync::Mutex::new(Some("smtp-pass".to_owned())),
                 overlapping,
+                appointments: std::sync::Mutex::new(vec![AppointmentRecord {
+                    id: 1,
+                    kind: "professional".to_owned(),
+                    title: None,
+                    client_id: None,
+                    client_name: None,
+                    professional_id: Some(7),
+                    professional_name: None,
+                    starts_at: "2026-12-10T09:00:00".to_owned(),
+                    ends_at: "2026-12-10T10:00:00".to_owned(),
+                    note: None,
+                }]),
+                updated_inputs: std::sync::Mutex::new(Vec::new()),
             }
         }
     }
@@ -956,6 +1028,37 @@ mod tests {
                 note: input.note.clone(),
             })
         }
+        async fn appointment_by_id(
+            &self,
+            id: i64,
+        ) -> std::result::Result<Option<AppointmentRecord>, AgendaRepositoryError> {
+            Ok(self
+                .appointments
+                .lock()
+                .expect("lock")
+                .iter()
+                .find(|record| record.id == id)
+                .cloned())
+        }
+        async fn update_appointment(
+            &self,
+            input: AppointmentInput,
+        ) -> std::result::Result<bool, AgendaRepositoryError> {
+            let id = input.id.unwrap_or(0);
+            let mut records = self.appointments.lock().expect("lock");
+            let Some(record) = records.iter_mut().find(|record| record.id == id) else {
+                return Ok(false);
+            };
+            record.kind = input.kind.clone();
+            record.title = input.title.clone();
+            record.client_id = input.client_id;
+            record.professional_id = input.professional_id;
+            record.starts_at = input.starts_at.clone();
+            record.ends_at = input.ends_at.clone();
+            record.note = input.note.clone();
+            self.updated_inputs.lock().expect("lock").push(input);
+            Ok(true)
+        }
         async fn delete_appointment(
             &self,
             _id: i64,
@@ -967,6 +1070,7 @@ mod tests {
             _professional_id: i64,
             _starts_at: String,
             _ends_at: String,
+            _exclude_id: Option<i64>,
         ) -> std::result::Result<i64, AgendaRepositoryError> {
             Ok(self.overlapping)
         }
@@ -1064,6 +1168,7 @@ mod tests {
 
     fn appointment_input(kind: &str) -> AppointmentInput {
         AppointmentInput {
+            id: None,
             kind: kind.to_owned(),
             title: None,
             client_id: None,
@@ -1096,6 +1201,40 @@ mod tests {
         assert_eq!(record.professional_id, None);
         assert_eq!(record.client_id, None);
         assert_eq!(record.title.as_deref(), Some("Dentista"));
+    }
+
+    #[tokio::test]
+    async fn update_appointment_persists_and_returns_saved_record() {
+        let service = AgendaService::new(FakeRepository::new(0), FakeMailer::default());
+        let mut input = appointment_input("personal");
+        input.id = Some(1);
+        input.title = Some("  Dentista-editado  ".to_owned());
+        input.starts_at = "2026-12-11T14:00".to_owned();
+        input.ends_at = "2026-12-11T15:00".to_owned();
+
+        let record = service
+            .update_appointment(1, input)
+            .await
+            .expect("update succeeds with zero overlap for other records");
+
+        assert_eq!(record.id, 1);
+        assert_eq!(record.kind, "personal");
+        assert_eq!(record.title.as_deref(), Some("Dentista-editado"));
+        assert_eq!(record.starts_at, "2026-12-11T14:00:00");
+        assert_eq!(record.professional_id, None);
+    }
+
+    #[tokio::test]
+    async fn update_appointment_rejects_missing_record() {
+        let service = AgendaService::new(FakeRepository::new(0), FakeMailer::default());
+        let mut input = appointment_input("professional");
+        input.id = Some(999);
+
+        let error = service
+            .update_appointment(999, input)
+            .await
+            .expect_err("missing appointment must be NotFound");
+        assert!(matches!(error, AgendaApplicationError::NotFound));
     }
 
     #[tokio::test]

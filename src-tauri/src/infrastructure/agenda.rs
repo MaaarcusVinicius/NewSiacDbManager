@@ -328,6 +328,47 @@ impl AgendaRepository for AgendaSqliteRepository {
         .map_err(failed)
     }
 
+    async fn appointment_by_id(&self, id: i64) -> RepoResult<Option<AppointmentRecord>> {
+        sqlx::query_as::<_, AppointmentRow>(
+            "SELECT a.id, a.kind, a.title, a.client_id, \
+                c.name AS client_name, a.professional_id, \
+                p.name AS professional_name, a.starts_at, a.ends_at, a.note \
+             FROM agenda_appointments a \
+             LEFT JOIN agenda_clients c ON c.id = a.client_id \
+             LEFT JOIN agenda_professionals p ON p.id = a.professional_id \
+             WHERE a.id = ?",
+        )
+        .bind(id)
+        .fetch_optional(self.pool()?)
+        .await
+        .map(|row| row.map(AppointmentRecord::from))
+        .map_err(failed)
+    }
+
+    async fn update_appointment(&self, input: AppointmentInput) -> RepoResult<bool> {
+        let id = input.id.filter(|value| *value > 0).ok_or_else(|| {
+            AgendaRepositoryError::Failed("appointment id is required for update".to_owned())
+        })?;
+        let result = sqlx::query(
+            "UPDATE agenda_appointments \
+             SET kind = ?, title = ?, client_id = ?, professional_id = ?, \
+                 starts_at = ?, ends_at = ?, note = ? \
+             WHERE id = ?",
+        )
+        .bind(&input.kind)
+        .bind(&input.title)
+        .bind(input.client_id)
+        .bind(input.professional_id)
+        .bind(&input.starts_at)
+        .bind(&input.ends_at)
+        .bind(&input.note)
+        .bind(id)
+        .execute(self.pool()?)
+        .await
+        .map_err(failed)?;
+        Ok(result.rows_affected() > 0)
+    }
+
     async fn delete_appointment(&self, id: i64) -> RepoResult<bool> {
         let result = sqlx::query("DELETE FROM agenda_appointments WHERE id = ?")
             .bind(id)
@@ -342,15 +383,20 @@ impl AgendaRepository for AgendaSqliteRepository {
         professional_id: i64,
         starts_at: String,
         ends_at: String,
+        exclude_id: Option<i64>,
     ) -> RepoResult<i64> {
         // Sobreposição [start, end): existente.start < novo.end AND novo.start < existente.end.
+        // Na edição, o próprio registro é excluído da contagem.
         sqlx::query_scalar(
             "SELECT COUNT(*) FROM agenda_appointments \
-             WHERE professional_id = ? AND starts_at < ? AND ? < ends_at",
+             WHERE professional_id = ? AND starts_at < ? AND ? < ends_at \
+               AND (? IS NULL OR id != ?)",
         )
         .bind(professional_id)
         .bind(ends_at)
         .bind(starts_at)
+        .bind(exclude_id)
+        .bind(exclude_id)
         .fetch_one(self.pool()?)
         .await
         .map_err(failed)
@@ -644,6 +690,7 @@ mod tests {
         assert_eq!(professional.contact.as_deref(), Some("11999990000"));
 
         let base = AppointmentInput {
+            id: None,
             kind: "professional".to_owned(),
             title: None,
             client_id: None,
@@ -675,6 +722,7 @@ mod tests {
 
         let personal = service
             .create_appointment(AppointmentInput {
+                id: None,
                 kind: "personal".to_owned(),
                 title: Some("Almoço".to_owned()),
                 client_id: None,

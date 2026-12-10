@@ -38,6 +38,7 @@ fn main() {
             "delete_agenda_professional",
             "list_agenda_appointments",
             "create_agenda_appointment",
+            "update_agenda_appointment",
             "delete_agenda_appointment",
             "get_agenda_password_status",
             "set_agenda_password",

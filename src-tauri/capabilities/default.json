@@ -41,6 +41,7 @@
     "allow-delete-agenda-professional",
     "allow-list-agenda-appointments",
     "allow-create-agenda-appointment",
+    "allow-update-agenda-appointment",
     "allow-delete-agenda-appointment",
     "allow-get-agenda-password-status",
     "allow-set-agenda-password",

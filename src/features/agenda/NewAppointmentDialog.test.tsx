@@ -4,12 +4,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createAgendaAppointment,
   listAgendaAppointments,
+  updateAgendaAppointment,
 } from "@/infrastructure/tauri/commands";
 import { NewAppointmentDialog } from "./NewAppointmentDialog";
 
 vi.mock("../../infrastructure/tauri/commands", () => ({
   createAgendaAppointment: vi.fn(),
   listAgendaAppointments: vi.fn(),
+  updateAgendaAppointment: vi.fn(),
 }));
 
 const existing = {
@@ -33,6 +35,12 @@ describe("NewAppointmentDialog", () => {
       id: 6,
       kind: "personal",
       title: "Novo pessoal",
+    });
+    vi.mocked(updateAgendaAppointment).mockResolvedValue({
+      ...existing,
+      title: "Almoço editado",
+      startsAt: "2026-12-10T11:00:00",
+      endsAt: "2026-12-10T12:00:00",
     });
   });
 
@@ -78,6 +86,50 @@ describe("NewAppointmentDialog", () => {
         endsAt: "2026-12-10T10:30",
       }),
     );
+    expect(onCreated).toHaveBeenCalledOnce();
+  });
+
+  it("edits an existing appointment and ignores itself in overlap checks", async () => {
+    const onCreated = vi.fn();
+    render(
+      <NewAppointmentDialog
+        appointment={existing}
+        clients={[]}
+        onClose={vi.fn()}
+        onCreated={onCreated}
+        professionals={[]}
+      />,
+    );
+
+    expect(
+      screen.getByRole("heading", { name: "Editar compromisso" }),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("Título *")).toHaveValue("Almoço");
+
+    fireEvent.change(screen.getByLabelText("Título *"), {
+      target: { value: "Almoço editado" },
+    });
+    fireEvent.change(screen.getByLabelText("Início *"), {
+      target: { value: "2026-12-10T11:00" },
+    });
+    fireEvent.change(screen.getByLabelText("Fim *"), {
+      target: { value: "2026-12-10T12:00" },
+    });
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Gravar alterações" }),
+    );
+
+    expect(updateAgendaAppointment).toHaveBeenCalledWith(
+      existing.id,
+      expect.objectContaining({
+        kind: "personal",
+        title: "Almoço editado",
+        startsAt: "2026-12-10T11:00",
+        endsAt: "2026-12-10T12:00",
+      }),
+    );
+    expect(createAgendaAppointment).not.toHaveBeenCalled();
     expect(onCreated).toHaveBeenCalledOnce();
   });
 });

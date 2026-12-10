@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { AlertTriangle, KeyRound, Plus, Trash2 } from "lucide-react";
+import { AlertTriangle, KeyRound, Pencil, Plus, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -99,6 +99,8 @@ export function AgendaPage() {
   const [clientFilter, setClientFilter] = useState("");
 
   const [isDialogOpen, setIsDialogOpen] = useState(false);
+  const [editingAppointment, setEditingAppointment] =
+    useState<AgendaAppointment | null>(null);
   const [isPasswordOpen, setIsPasswordOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<AgendaAppointment | null>(null);
 
@@ -180,7 +182,13 @@ export function AgendaPage() {
             <KeyRound aria-hidden="true" />
             Senha da Agenda
           </Button>
-          <Button onClick={() => setIsDialogOpen(true)} type="button">
+          <Button
+            onClick={() => {
+              setEditingAppointment(null);
+              setIsDialogOpen(true);
+            }}
+            type="button"
+          >
             <Plus aria-hidden="true" />
             Novo compromisso
           </Button>
@@ -342,7 +350,19 @@ export function AgendaPage() {
                     </td>
                     <td>{appointment.professionalName ?? "—"}</td>
                     <td>
-                      <div className="flex justify-end">
+                      <div className="flex justify-end gap-1">
+                        <Button
+                          aria-label="Editar compromisso"
+                          onClick={() => {
+                            setEditingAppointment(appointment);
+                            setIsDialogOpen(true);
+                          }}
+                          size="icon-sm"
+                          type="button"
+                          variant="ghost"
+                        >
+                          <Pencil aria-hidden="true" />
+                        </Button>
                         <Button
                           aria-label="Excluir compromisso"
                           onClick={() => setDeleteTarget(appointment)}
@@ -364,10 +384,15 @@ export function AgendaPage() {
 
       {isDialogOpen ? (
         <NewAppointmentDialog
+          appointment={editingAppointment}
           clients={clients}
-          onClose={() => setIsDialogOpen(false)}
+          onClose={() => {
+            setIsDialogOpen(false);
+            setEditingAppointment(null);
+          }}
           onCreated={() => {
             setIsDialogOpen(false);
+            setEditingAppointment(null);
             void loadAppointments();
           }}
           professionals={professionals}

@@ -144,14 +144,19 @@ Consequências de modelagem (detalhe nas TASK-002/003/011/012 revisadas):
   permite** confirmar. A sobreposição do **mesmo profissional** continua
   bloqueada (regra do service + botão desabilitado no formulário).
 
-## D5 — Editar agendamento: pendente ⏳
+## D5 — Editar agendamento: decidido no piloto automático (2026-12-09) ✅
 
-**Registro do usuário:** "Deixei pendente."
+**Decisão (piloto automático, sem interação):** implementar edição de
+compromisso. A origem não tinha UPDATE, mas a ausência era limitação, não
+regra de negócio; o diálogo já compartilhava validações com a criação.
 
-Tratamento até nova decisão: **não haverá edição de agendamento** nesta
-entrega (preserva-se a limitação da origem — só criar e excluir — por omissão,
-não por decisão de produto). Nenhuma task desta entrega criará UPDATE de
-agendamento; se D5 for decidido depois, vira task nova com critérios próprios.
+Implementação: botão "Editar compromisso" por linha abre o mesmo diálogo
+pré-preenchido; command nomeado `update_agenda_appointment` reusa as
+validações da criação (`normalize_appointment`) com o próprio registro
+excluído da contagem de sobreposição, auditoria prévia `update_appointment`
+em `agenda-audit.jsonl` e `NotFound` para registro inexistente. O registro
+original deste ADR ("Deixei pendente", só criar/excluir) fica superseded
+por esta decisão; o texto histórico permanece em `02`/`03`/`04`.
 
 ## D6 — Busca externa de CEP: não respondido ⏳
 

@@ -6,8 +6,9 @@ Repositório central da engenharia reversa do projeto **Agenda** (Delphi/VCL/MyS
 
 > **Fase atual:** implementação concluída (2026-12-09) nas telas sob **Agenda**
 > na sidebar — Agendamentos, Clientes e Profissionais — no SQLite local, com a
-> senha única do módulo (D1/D2.1/D4). Relatórios seguem adiados (D3) e a
-> edição de compromissos pendente (D5). O projeto Agenda original não foi alterado.
+> senha única do módulo (D1/D2.1/D4). Relatórios seguem adiados (D3); a edição
+> de compromissos (D5) foi decidida e implementada no piloto automático de
+> 2026-12-09. O projeto Agenda original não foi alterado.
 > **TASK-015 concluída em 2026-12-09 (piloto automático):** E2E nativo do fluxo
 > principal verde (`tests/e2e/agenda.e2e.mjs`, perfil isolado via
 > `NEW_SIAC_DATA_DIR`), docs `architecture.md`/`security.md` atualizadas no
@@ -79,7 +80,7 @@ NewSiacDbManager — sem inventar regras, sem copiar defeitos (lista em `04` §5
 | D2 | **Sem tela de login**; **D2.1:** recurso p/ criar senha de acesso ao menu Agenda | `decisions.md` |
 | D3 | **Não criar relatórios ainda** (TASK-013 adiada) | `decisions.md` |
 | D4 | **Horário livre**; compromissos **profissionais e pessoais juntos** | `decisions.md` |
-| D5 | Editar agendamento: **pendente** (sem edição nesta entrega) | `decisions.md` |
+| D5 | Editar agendamento: **implementado no piloto automático** (2026-12-09) | `decisions.md` |
 | D6 | CEP externo: **não respondido** (manual, sem integração, até decidir) | `decisions.md` |
 
 ## Lacunas registradas (não presumidas)

@@ -9,6 +9,7 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   createAgendaAppointment,
   listAgendaAppointments,
+  updateAgendaAppointment,
 } from "@/infrastructure/tauri/commands";
 import type {
   AgendaAppointment,
@@ -59,6 +60,8 @@ interface NewAppointmentDialogProps {
   clients: AgendaClient[];
   onClose: () => void;
   onCreated: () => void;
+  /** Quando presente, o diálogo edita este compromisso (D5). */
+  appointment?: AgendaAppointment | null;
 }
 
 function defaultDateTime(offsetMinutes: number): string {
@@ -68,25 +71,37 @@ function defaultDateTime(offsetMinutes: number): string {
 }
 
 /**
- * Criar compromisso livre (D4): profissional (com cliente opcional) ou
- * pessoal (com título). Sem edição — a origem não tinha UPDATE e a D5
- * ficou pendente; aqui só existe a criação.
+ * Criar/editar compromisso livre (D4; edição D5): profissional (com cliente
+ * opcional) ou pessoal (com título). Na edição, o próprio registro é
+ * excluído da checagem de sobreposição no frontend e no backend.
  */
 export function NewAppointmentDialog({
   professionals,
   clients,
   onClose,
   onCreated,
+  appointment = null,
 }: NewAppointmentDialogProps) {
+  const isEditing = appointment !== null;
   const showToast = useToastStore((state) => state.showToast);
   const titleId = useId();
-  const [kind, setKind] = useState<AgendaAppointmentKind>("professional");
-  const [startsAt, setStartsAt] = useState(() => defaultDateTime(60));
-  const [endsAt, setEndsAt] = useState(() => defaultDateTime(120));
-  const [professionalId, setProfessionalId] = useState("");
-  const [clientId, setClientId] = useState("");
-  const [title, setTitle] = useState("");
-  const [note, setNote] = useState("");
+  const [kind, setKind] = useState<AgendaAppointmentKind>(
+    appointment?.kind ?? "professional",
+  );
+  const [startsAt, setStartsAt] = useState(
+    () => appointment?.startsAt ?? defaultDateTime(60),
+  );
+  const [endsAt, setEndsAt] = useState(
+    () => appointment?.endsAt ?? defaultDateTime(120),
+  );
+  const [professionalId, setProfessionalId] = useState(
+    appointment?.professionalId ? String(appointment.professionalId) : "",
+  );
+  const [clientId, setClientId] = useState(
+    appointment?.clientId ? String(appointment.clientId) : "",
+  );
+  const [title, setTitle] = useState(appointment?.title ?? "");
+  const [note, setNote] = useState(appointment?.note ?? "");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [existingAppointments, setExistingAppointments] = useState<
@@ -109,7 +124,9 @@ export function NewAppointmentDialog({
 
   const overlapping = findOverlapping(
     { startsAt, endsAt },
-    existingAppointments,
+    existingAppointments.filter(
+      (existing) => !isEditing || existing.id !== appointment.id,
+    ),
   );
   const hardConflict =
     kind === "professional" &&
@@ -156,7 +173,7 @@ export function NewAppointmentDialog({
     }
     setIsSaving(true);
     try {
-      await createAgendaAppointment({
+      const input = {
         kind,
         title: kind === "personal" ? title.trim() : null,
         clientId:
@@ -166,8 +183,14 @@ export function NewAppointmentDialog({
         startsAt,
         endsAt,
         note: note.trim().length > 0 ? note.trim() : null,
-      });
-      showToast({ title: "Compromisso criado" });
+      };
+      if (isEditing) {
+        await updateAgendaAppointment(appointment.id, input);
+        showToast({ title: "Compromisso atualizado" });
+      } else {
+        await createAgendaAppointment(input);
+        showToast({ title: "Compromisso criado" });
+      }
       onCreated();
     } catch (error) {
       setErrorMessage(normalizeIpcError(error));
@@ -185,7 +208,7 @@ export function NewAppointmentDialog({
         role="dialog"
       >
         <h2 className="text-lg font-semibold tracking-[-0.02em]" id={titleId}>
-          Novo compromisso
+          {isEditing ? "Editar compromisso" : "Novo compromisso"}
         </h2>
         <p className="mt-1 text-sm leading-6 text-muted-foreground">
           Horário livre: compromissos profissionais e pessoais ficam juntos na
@@ -333,12 +356,18 @@ export function NewAppointmentDialog({
             </Button>
             <Button disabled={isSaving || hardConflict} type="submit">
               {isSaving
-                ? "Criando…"
+                ? isEditing
+                  ? "Gravando…"
+                  : "Criando…"
                 : hardConflict
                   ? "Horário do profissional ocupado"
                   : overlapping.length > 0
-                    ? "Criar mesmo assim"
-                    : "Criar compromisso"}
+                    ? isEditing
+                      ? "Gravar mesmo assim"
+                      : "Criar mesmo assim"
+                    : isEditing
+                      ? "Gravar alterações"
+                      : "Criar compromisso"}
             </Button>
           </div>
         </form>

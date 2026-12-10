@@ -13,6 +13,7 @@ vi.mock("../../infrastructure/tauri/commands", () => ({
   listAgendaProfessionals: vi.fn(),
   deleteAgendaAppointment: vi.fn(),
   createAgendaAppointment: vi.fn(),
+  updateAgendaAppointment: vi.fn(),
 }));
 
 describe("AgendaPage", () => {
