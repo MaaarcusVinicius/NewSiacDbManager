@@ -4,10 +4,14 @@ import {
   lazy,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
 import {
+  ArrowDown,
+  ArrowUp,
+  ChevronsUpDown,
   Eye,
   EyeOff,
   RefreshCw,
@@ -67,6 +71,141 @@ interface CreateUserNotice {
   message: string;
 }
 
+type UserSortColumn =
+  | "username"
+  | "creationDate"
+  | "lastLogin"
+  | "daysWithoutLogin"
+  | "sizeGb"
+  | "sessions";
+
+type UserSortDirection = "asc" | "desc";
+
+interface UserSort {
+  column: UserSortColumn;
+  direction: UserSortDirection;
+}
+
+function parseUserDate(value: string | null): number | null {
+  if (!value) {
+    return null;
+  }
+  const match = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(value.trim());
+  if (!match) {
+    return null;
+  }
+  return Date.UTC(Number(match[3]), Number(match[2]) - 1, Number(match[1]));
+}
+
+function parseUserNumber(value: string | null): number | null {
+  if (!value?.trim()) {
+    return null;
+  }
+  const parsed = Number(value.trim().replace(",", "."));
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function getNumericUserSortValue(
+  user: DbaUser,
+  column: UserSortColumn,
+): number | null {
+  switch (column) {
+    case "creationDate":
+      return parseUserDate(user.creationDate);
+    case "lastLogin":
+      return parseUserDate(user.lastLogin);
+    case "daysWithoutLogin":
+      return parseUserNumber(user.daysWithoutLogin);
+    case "sizeGb":
+      return parseUserNumber(user.sizeGb);
+    default:
+      return null;
+  }
+}
+
+function compareDbaUsers(
+  left: DbaUser,
+  right: DbaUser,
+  sort: UserSort,
+): number {
+  let comparison: number;
+
+  if (sort.column === "username") {
+    comparison = left.username.localeCompare(right.username, "pt-BR");
+  } else if (sort.column === "sessions") {
+    comparison = left.activeSessions.length - right.activeSessions.length;
+  } else {
+    const leftValue = getNumericUserSortValue(left, sort.column);
+    const rightValue = getNumericUserSortValue(right, sort.column);
+    if (leftValue === null && rightValue === null) {
+      comparison = 0;
+    } else if (leftValue === null) {
+      return 1;
+    } else if (rightValue === null) {
+      return -1;
+    } else {
+      comparison = leftValue - rightValue;
+    }
+  }
+
+  if (comparison !== 0) {
+    return sort.direction === "asc" ? comparison : -comparison;
+  }
+  return left.username.localeCompare(right.username, "pt-BR");
+}
+
+interface SortableColumnHeaderProps {
+  align?: "left" | "right";
+  column: UserSortColumn;
+  label: string;
+  onSort: (column: UserSortColumn) => void;
+  sort: UserSort;
+}
+
+function SortableColumnHeader({
+  align = "left",
+  column,
+  label,
+  onSort,
+  sort,
+}: SortableColumnHeaderProps) {
+  const active = sort.column === column;
+
+  return (
+    <th
+      aria-sort={
+        active
+          ? sort.direction === "asc"
+            ? "ascending"
+            : "descending"
+          : "none"
+      }
+      className={align === "right" ? "text-right font-medium" : "font-medium"}
+      scope="col"
+    >
+      <button
+        className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-1 py-0.5 transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        onClick={() => onSort(column)}
+        type="button"
+      >
+        {label}
+        {active ? (
+          sort.direction === "asc" ? (
+            <ArrowUp aria-hidden="true" className="size-3.5" />
+          ) : (
+            <ArrowDown aria-hidden="true" className="size-3.5" />
+          )
+        ) : (
+          <ChevronsUpDown
+            aria-hidden="true"
+            className="size-3.5 opacity-60"
+          />
+        )}
+      </button>
+    </th>
+  );
+}
+
 export function DbaUsersPage() {
   const connection = useOracleSessionStore((state) => state.connection);
   const [users, setUsers] = useState<DbaUser[]>([]);
@@ -78,6 +217,10 @@ export function DbaUsersPage() {
   const [isCreateUserDialogOpen, setIsCreateUserDialogOpen] = useState(false);
   const [step, setStep] = useState<DialogStep>("none");
   const [expandedUsername, setExpandedUsername] = useState<string | null>(null);
+  const [sort, setSort] = useState<UserSort>({
+    column: "username",
+    direction: "asc",
+  });
   const [selectedSession, setSelectedSession] =
     useState<KillSessionTarget | null>(null);
   const [isKillingSession, setIsKillingSession] = useState(false);
@@ -382,19 +525,35 @@ export function DbaUsersPage() {
     setIsCreateUserDialogOpen(false);
   }, []);
 
+  const sortedUsers = useMemo(
+    () => [...users].sort((left, right) => compareDbaUsers(left, right, sort)),
+    [sort, users],
+  );
+
+  const handleSort = useCallback((column: UserSortColumn) => {
+    setSort((current) =>
+      current.column === column
+        ? {
+            column,
+            direction: current.direction === "asc" ? "desc" : "asc",
+          }
+        : { column, direction: "asc" },
+    );
+  }, []);
+
   const connected = connection !== null;
 
   return (
     <section aria-labelledby="dba-title" className="space-y-7">
       <header className="space-y-3">
         <p className="technical-label text-[11px] font-medium tracking-[0.22em] text-muted-foreground uppercase">
-          Dados / Conexão Oracle / DBA
+          Dados / Conexão Oracle / Usuários Oracle
         </p>
         <h1
           className="text-3xl font-semibold tracking-[-0.045em] sm:text-4xl"
           id="dba-title"
         >
-          DBA Oracle
+          Usuários Oracle
         </h1>
         <p className="max-w-2xl text-sm leading-6 text-muted-foreground">
           Usuários com tablespace padrão DADOS. A exclusão é irreversível e
@@ -477,17 +636,49 @@ export function DbaUsersPage() {
             >
                 <thead>
                   <tr className="text-xs text-muted-foreground">
-                    <th className="font-medium" scope="col">Usuário</th>
-                    <th className="font-medium" scope="col">Data Criação</th>
-                    <th className="font-medium" scope="col">Último Login</th>
-                    <th className="text-right font-medium" scope="col">Dias Sem Login</th>
-                    <th className="text-right font-medium" scope="col">Tamanho GB</th>
-                    <th className="font-medium" scope="col">Sessões</th>
+                    <SortableColumnHeader
+                      column="username"
+                      label="Usuário"
+                      onSort={handleSort}
+                      sort={sort}
+                    />
+                    <SortableColumnHeader
+                      column="creationDate"
+                      label="Data Criação"
+                      onSort={handleSort}
+                      sort={sort}
+                    />
+                    <SortableColumnHeader
+                      column="lastLogin"
+                      label="Último Login"
+                      onSort={handleSort}
+                      sort={sort}
+                    />
+                    <SortableColumnHeader
+                      align="right"
+                      column="daysWithoutLogin"
+                      label="Dias Sem Login"
+                      onSort={handleSort}
+                      sort={sort}
+                    />
+                    <SortableColumnHeader
+                      align="right"
+                      column="sizeGb"
+                      label="Tamanho GB"
+                      onSort={handleSort}
+                      sort={sort}
+                    />
+                    <SortableColumnHeader
+                      column="sessions"
+                      label="Sessões"
+                      onSort={handleSort}
+                      sort={sort}
+                    />
                     <th className="text-right font-medium" scope="col">Ação</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {users.map((user, index) => {
+                  {sortedUsers.map((user, index) => {
                     const selected = selectedUser?.username === user.username;
                     const sessionsExpanded = expandedUsername === user.username;
                     const sessionDetailsId = `dba-sessions-${index}`;

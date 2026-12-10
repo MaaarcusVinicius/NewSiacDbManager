@@ -70,7 +70,7 @@ export const appRoutes = [
   },
   {
     id: "oracle-dba",
-    label: "DBA Oracle",
+    label: "Usuários Oracle",
     eyebrow: "Dados / Oracle",
     icon: ShieldCheck,
     parentId: "oracle",

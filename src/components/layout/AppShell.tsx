@@ -460,7 +460,7 @@ export function AppShell({
       showToast({
         title: "Conexão Oracle necessária",
         description:
-          "Para acessar o DBA Oracle, informe usuário, senha e IP do servidor na tela Conectar a um servidor Oracle.",
+          "Para acessar Usuários Oracle, informe usuário, senha e IP do servidor na tela Conectar a um servidor Oracle.",
         variant: "warning",
         duration: 4500,
         highlightTarget: "oracle-connection",

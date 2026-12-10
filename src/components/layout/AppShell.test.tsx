@@ -176,7 +176,7 @@ describe("AppShell", () => {
     ).toBeInTheDocument();
   });
 
-  it("renders DBA Oracle as a submenu under Conexão Oracle", () => {
+  it("renders Usuários Oracle as a submenu under Conexão Oracle", () => {
     render(
       <AppShell activeView="oracle-dba" onNavigate={vi.fn()}>
         <div />
@@ -184,7 +184,7 @@ describe("AppShell", () => {
     );
 
     const parent = screen.getByRole("button", { name: "Conexão Oracle" });
-    const submenu = screen.getByRole("button", { name: "DBA Oracle" });
+    const submenu = screen.getByRole("button", { name: "Usuários Oracle" });
 
     expect(parent.compareDocumentPosition(submenu) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(submenu).toHaveAttribute("aria-current", "page");
@@ -209,12 +209,12 @@ describe("AppShell", () => {
       // escuro e o texto sumia em temas de acento claro (Catppuccin).
       "dark:hover:bg-sidebar-accent",
     );
-    expect(screen.getByRole("button", { name: "DBA Oracle" })).toHaveClass(
+    expect(screen.getByRole("button", { name: "Usuários Oracle" })).toHaveClass(
       "sidebar-nav-item",
     );
   });
 
-  it("renders Informações Oracle beside DBA Oracle under Conexão Oracle", () => {
+  it("renders Informações Oracle beside Usuários Oracle under Conexão Oracle", () => {
     render(
       <AppShell activeView="oracle-info" onNavigate={vi.fn()}>
         <div />
@@ -222,7 +222,7 @@ describe("AppShell", () => {
     );
 
     const parent = screen.getByRole("button", { name: "Conexão Oracle" });
-    const dba = screen.getByRole("button", { name: "DBA Oracle" });
+    const dba = screen.getByRole("button", { name: "Usuários Oracle" });
     const info = screen.getByRole("button", { name: "Informações Oracle" });
 
     expect(parent.compareDocumentPosition(dba) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -301,7 +301,7 @@ describe("AppShell", () => {
     );
 
     expect(
-      screen.queryByRole("button", { name: "DBA Oracle" }),
+      screen.queryByRole("button", { name: "Usuários Oracle" }),
     ).not.toBeInTheDocument();
 
     const expandToggle = screen.getByRole("button", {
@@ -317,7 +317,7 @@ describe("AppShell", () => {
 
     expect(onNavigate).not.toHaveBeenCalled();
     expect(
-      screen.getByRole("button", { name: "DBA Oracle" }),
+      screen.getByRole("button", { name: "Usuários Oracle" }),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Recolher Conexão Oracle" }),
@@ -328,7 +328,7 @@ describe("AppShell", () => {
     );
 
     expect(
-      screen.queryByRole("button", { name: "DBA Oracle" }),
+      screen.queryByRole("button", { name: "Usuários Oracle" }),
     ).not.toBeInTheDocument();
   });
 
@@ -345,7 +345,7 @@ describe("AppShell", () => {
       screen.getByRole("button", { name: "Retrair sidebar" }),
     );
     expect(
-      screen.queryByRole("button", { name: "DBA Oracle" }),
+      screen.queryByRole("button", { name: "Usuários Oracle" }),
     ).not.toBeInTheDocument();
 
     await user.click(
@@ -359,7 +359,7 @@ describe("AppShell", () => {
       }),
     ).toHaveAttribute("data-sidebar-state", "expanded");
     expect(
-      screen.getByRole("button", { name: "DBA Oracle" }),
+      screen.getByRole("button", { name: "Usuários Oracle" }),
     ).toBeInTheDocument();
   });
 

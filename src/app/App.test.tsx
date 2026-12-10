@@ -355,7 +355,7 @@ describe("App navigation", () => {
     ).toBeInTheDocument();
   });
 
-  it("blocks DBA Oracle without a connection and directs to the Oracle screen", async () => {
+  it("blocks Usuários Oracle without a connection and directs to the Oracle screen", async () => {
     const user = userEvent.setup();
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -374,7 +374,7 @@ describe("App navigation", () => {
     await user.click(
       screen.getByRole("button", { name: "Expandir Conexão Oracle" }),
     );
-    await user.click(screen.getByRole("button", { name: "DBA Oracle" }));
+    await user.click(screen.getByRole("button", { name: "Usuários Oracle" }));
 
     expect(
       screen.getByText("Conexão Oracle necessária"),
@@ -449,10 +449,10 @@ describe("App navigation", () => {
     await user.click(
       screen.getByRole("button", { name: "Expandir Conexão Oracle" }),
     );
-    await user.click(screen.getByRole("button", { name: "DBA Oracle" }));
+    await user.click(screen.getByRole("button", { name: "Usuários Oracle" }));
 
     expect(
-      await screen.findByRole("heading", { name: "DBA Oracle" }),
+      await screen.findByRole("heading", { name: "Usuários Oracle" }),
     ).toBeInTheDocument();
     expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
     expect(

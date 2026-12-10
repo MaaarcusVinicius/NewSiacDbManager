@@ -73,7 +73,7 @@ React (Presentation)
   créditos e a grade legada com `COMPL`/`ROWID`; Movimentação concentra a
   análise de tabelas do schema conectado, a lista de protegidas/deletáveis e
   a limpeza das tabelas selecionadas.
-- O submenu DBA Oracle mantém a tela atual de usuários e sessões. O submenu
+- O submenu Usuários Oracle mantém a tela atual de usuários e sessões. O submenu
   irmão Informações Oracle organiza instância, parâmetros, tablespaces e arquivos
   de dados em abas. Após conexão direta ou salva, as quatro consultas são
   pré-carregadas em segundo plano; o botão mestre do hero força a atualização das
@@ -141,9 +141,12 @@ além de exclusões de usuários e encerramentos de sessões, no diretório de l
    `delete_company_financial_movements`, `alter_company_financial_movements` e
    `delete_company_financial_credits` — sempre com binds, transação,
    confirmação na UI, rollback com erro Oracle original e auditoria.
-5. O submenu `DBA Oracle` chama `get_dba_users`; o backend consulta usuários e
+5. O submenu `Usuários Oracle` chama `get_dba_users`; o backend consulta usuários e
    sessões com SQL fixo e devolve DTOs tipados. O olho expande o array
-   `activeSessions` no frontend, sem nova chamada Oracle.
+   `activeSessions` no frontend, sem nova chamada Oracle. A ordenação da grade
+   de usuários também é somente no frontend, pelos cabeçalhos das colunas de
+   dados (datas cronológicas `DD/MM/YYYY`, valores numéricos e `null` por
+   último), sem nova consulta nem alteração do SQL.
 6. O diálogo de criação mostra o username normalizado e os efeitos do template.
    Após a confirmação, React chama `create_oracle_user` enviando somente
    `username`. Rust revalida o identificador, consulta `ALL_USERS` com bind,

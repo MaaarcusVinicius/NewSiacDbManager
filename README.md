@@ -4,7 +4,7 @@ Aplicativo desktop Windows para reconstruir gradualmente o SIAC DBManager com
 Rust, Tauri 2, React e TypeScript.
 
 Esta entrega estabelece o shell desktop, as camadas Rust, o diagnóstico local, a
-conexão Oracle, conexões salvas protegidas por DPAPI e o módulo DBA Oracle.
+conexão Oracle, conexões salvas protegidas por DPAPI e o módulo de usuários Oracle.
 SQLite guarda dados locais e a senha das conexões somente como blob cifrado pelo
 Windows. A exclusão de usuário é a única operação Oracle destrutiva implementada
 e exige confirmação, validação e auditoria local.
@@ -48,7 +48,7 @@ Para criar o instalador NSIS, execute `npm run tauri:build`.
 ## Escopo funcional atual
 
 - Navegação entre Visão geral, Agenda, Movimento (Financeiro e Movimentação),
-  Conexão Oracle (com submenu DBA Oracle), Diagnóstico técnico e Aparência.
+  Conexão Oracle (com submenu Usuários Oracle), Diagnóstico técnico e Aparência.
 - Agenda: rota própria com página inicial em estado vazio, aguardando a
   definição dos compromissos e rotinas que serão cadastrados.
 - A Home mostra o estado da sessão e uma grade read-only de empresas Oracle
@@ -73,15 +73,17 @@ Para criar o instalador NSIS, execute `npm run tauri:build`.
 - A Home executa `SELECT`s fixos somente leitura para o resumo das empresas.
   A prévia financeira limitada fica em **Movimento / Financeiro**.
   Preservação cadastral e demais fluxos legados seguem planejados.
-- DBA Oracle: grade de usuários com filtro `DEFAULT_TABLESPACE = 'DADOS'` e
-  exclusão via `DROP USER ... CASCADE` protegida por dois modais. Com sessões
+- Usuários Oracle: grade de usuários ordenável pelos cabeçalhos das colunas
+  de dados (usuário, datas, dias sem login, tamanho e sessões), com filtro
+  `DEFAULT_TABLESPACE = 'DADOS'` e exclusão via `DROP USER ... CASCADE`
+  protegida por dois modais. Com sessões
   ativas, o backend pode encerrá-las com `DISCONNECT SESSION IMMEDIATE` antes do
   drop, nunca encerrando a sessão usada pelo aplicativo.
 - Ícone de olho expande, por usuário, os detalhes read-only das sessões:
   SID, serial, usuário, status, OS user, máquina, terminal, programa, módulo e
   horário de login. Cada sessão tem a ação “Remover” na coluna KILL, com
   confirmação, revalidação de SID/serial/usuário no backend e auditoria.
-- O submenu **DBA Oracle** mantém a tela atual de usuários e sessões, incluindo
+- O submenu **Usuários Oracle** mantém a tela atual de usuários e sessões, incluindo
   KILL de sessão com confirmação. O submenu irmão **Informações Oracle** oferece
   abas somente de leitura para instância (banner completo, nome global,
   inicialização e dias online), parâmetros com validação visual por ícone (verde para válido, vermelho para divergente),

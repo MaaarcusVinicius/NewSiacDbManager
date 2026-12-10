@@ -132,9 +132,9 @@ describe("NewSiacDbManager desktop shell", () => {
     );
 
     const dbaSubmenu = await driver.findElement(
-      By.xpath("//button[normalize-space(.)='DBA Oracle']"),
+      By.xpath("//button[normalize-space(.)='Usuários Oracle']"),
     );
-    assert.ok(await dbaSubmenu.isDisplayed(), "DBA Oracle submenu is visible");
+    assert.ok(await dbaSubmenu.isDisplayed(), "Usuários Oracle submenu is visible");
 
     await dbaSubmenu.click();
     await driver.wait(

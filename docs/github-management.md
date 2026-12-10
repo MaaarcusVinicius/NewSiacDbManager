@@ -79,7 +79,7 @@ depende de autorização explícita (§10) — criadas em 2026-12-09 via API
 | `type:improvement` | Melhoria (`improvement.md`) |
 | `type:refactor` | Refatoração (`refactor.md`) |
 | `area:oracle` | Conexão/consultas Oracle, backend Rust |
-| `area:dba` | Módulo DBA Oracle |
+| `area:dba` | Módulo Usuários Oracle (DBA) |
 | `area:overview` | Visão geral/Home |
 | `area:agenda` | Agenda |
 | `area:backup-restore` | Backup e restauração |

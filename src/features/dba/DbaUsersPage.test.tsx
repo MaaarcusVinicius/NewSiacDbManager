@@ -116,6 +116,142 @@ describe("DbaUsersPage", () => {
     expect(getDbaUsers).toHaveBeenCalledOnce();
   });
 
+  it("sorts users when a column header is clicked and exposes aria-sort", async () => {
+    const user = userEvent.setup();
+    render(<DbaUsersPage />);
+
+    await screen.findByText("ADMIN");
+    const table = screen.getByRole("table", { name: "Usuários Oracle" });
+    const rowOrder = () =>
+      within(table)
+        .getAllByRole("button", { name: /Excluir usuário/ })
+        .map((button) => button.getAttribute("aria-label"));
+
+    expect(rowOrder()).toEqual([
+      "Excluir usuário ADMIN",
+      "Excluir usuário EMILIOR",
+    ]);
+    expect(
+      screen.getByRole("columnheader", { name: "Usuário" }),
+    ).toHaveAttribute("aria-sort", "ascending");
+
+    await user.click(screen.getByRole("button", { name: "Usuário" }));
+
+    expect(rowOrder()).toEqual([
+      "Excluir usuário EMILIOR",
+      "Excluir usuário ADMIN",
+    ]);
+    expect(
+      screen.getByRole("columnheader", { name: "Usuário" }),
+    ).toHaveAttribute("aria-sort", "descending");
+
+    await user.click(screen.getByRole("button", { name: "Usuário" }));
+
+    expect(rowOrder()).toEqual([
+      "Excluir usuário ADMIN",
+      "Excluir usuário EMILIOR",
+    ]);
+    expect(
+      screen.getByRole("columnheader", { name: "Usuário" }),
+    ).toHaveAttribute("aria-sort", "ascending");
+  });
+
+  it("sorts dates chronologically, numbers numerically and nulls last", async () => {
+    const user = userEvent.setup();
+    const sortableUsers: DbaUser[] = [
+      {
+        username: "ZULU",
+        creationDate: "03/12/2026",
+        lastLogin: null,
+        daysWithoutLogin: "9",
+        sizeGb: "9",
+        activeSessions: [],
+      },
+      {
+        username: "MIKE",
+        creationDate: "27/11/2026",
+        lastLogin: "14/11/2026",
+        daysWithoutLogin: "24",
+        sizeGb: "0.69",
+        activeSessions: [session, secondSession],
+      },
+      {
+        username: "ALFA",
+        creationDate: "05/01/2025",
+        lastLogin: "01/01/2026",
+        daysWithoutLogin: "100",
+        sizeGb: "10",
+        activeSessions: [],
+      },
+    ];
+    vi.mocked(getDbaUsers).mockResolvedValue(sortableUsers);
+    render(<DbaUsersPage />);
+
+    await screen.findByText("ZULU");
+    const table = screen.getByRole("table", { name: "Usuários Oracle" });
+    const rowOrder = () =>
+      within(table)
+        .getAllByRole("button", { name: /Excluir usuário/ })
+        .map((button) => button.getAttribute("aria-label"));
+
+    // Ordem inicial: usuário ascendente, independente da ordem de entrada.
+    expect(rowOrder()).toEqual([
+      "Excluir usuário ALFA",
+      "Excluir usuário MIKE",
+      "Excluir usuário ZULU",
+    ]);
+
+    // Cronológica: 05/01/2025 < 27/11/2026 < 03/12/2026 (não lexicográfica).
+    await user.click(screen.getByRole("button", { name: "Data Criação" }));
+    expect(rowOrder()).toEqual([
+      "Excluir usuário ALFA",
+      "Excluir usuário MIKE",
+      "Excluir usuário ZULU",
+    ]);
+
+    // Numérica: 0.69 < 9 < 10 (não "0.69" < "10" < "9" como texto).
+    await user.click(screen.getByRole("button", { name: "Tamanho GB" }));
+    expect(rowOrder()).toEqual([
+      "Excluir usuário MIKE",
+      "Excluir usuário ZULU",
+      "Excluir usuário ALFA",
+    ]);
+
+    // Numérica: 9 < 24 < 100 (não "100" < "24" < "9" como texto).
+    await user.click(screen.getByRole("button", { name: "Dias Sem Login" }));
+    expect(rowOrder()).toEqual([
+      "Excluir usuário ZULU",
+      "Excluir usuário MIKE",
+      "Excluir usuário ALFA",
+    ]);
+
+    // Contagem de sessões; empate em 0 desempata por usuário ascendente.
+    await user.click(screen.getByRole("button", { name: "Sessões" }));
+    expect(rowOrder()).toEqual([
+      "Excluir usuário ALFA",
+      "Excluir usuário ZULU",
+      "Excluir usuário MIKE",
+    ]);
+
+    // Último login ascendente/descendente mantém o valor ausente por último.
+    await user.click(screen.getByRole("button", { name: "Último Login" }));
+    expect(rowOrder()).toEqual([
+      "Excluir usuário ALFA",
+      "Excluir usuário MIKE",
+      "Excluir usuário ZULU",
+    ]);
+
+    await user.click(screen.getByRole("button", { name: "Último Login" }));
+    expect(rowOrder()).toEqual([
+      "Excluir usuário MIKE",
+      "Excluir usuário ALFA",
+      "Excluir usuário ZULU",
+    ]);
+    expect(
+      screen.getByRole("columnheader", { name: "Último Login" }),
+    ).toHaveAttribute("aria-sort", "descending");
+  });
+
   it("opens the create-user form with the SIAC database defaults", async () => {
     const user = userEvent.setup();
     render(<DbaUsersPage />);

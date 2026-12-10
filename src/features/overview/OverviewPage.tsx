@@ -441,7 +441,7 @@ export function OverviewPage({ onNavigate }: OverviewPageProps) {
               variant="outline"
             >
               <ShieldCheck aria-hidden="true" />
-              Gestão DBA Oracle
+              Gestão de Usuários Oracle
             </Button>
             <Button
               onClick={() => onNavigate("movement-financial")}
@@ -456,7 +456,7 @@ export function OverviewPage({ onNavigate }: OverviewPageProps) {
         <CardContent>
           <p className="text-xs leading-5 text-muted-foreground">
             A prévia de produtos é somente leitura. As ações de exclusão de
-            usuários DBA têm confirmação e validações de segurança.
+            usuários Oracle têm confirmação e validações de segurança.
           </p>
         </CardContent>
       </Card>
