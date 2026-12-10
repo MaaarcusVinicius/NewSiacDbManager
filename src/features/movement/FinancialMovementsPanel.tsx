@@ -631,6 +631,15 @@ export function FinancialMovementsPanel() {
                   Sem período, a exclusão abrange todos os créditos da empresa
                   selecionada. Com período, usa a data de cadastramento.
                 </p>
+                <Button
+                  disabled={!deleteCredits || isWriting}
+                  onClick={() => setPendingAction("delete-credits")}
+                  type="button"
+                  variant="destructive"
+                >
+                  <Trash2 aria-hidden="true" />
+                  Excluir Créditos
+                </Button>
               </fieldset>
             </div>
 
@@ -673,15 +682,6 @@ export function FinancialMovementsPanel() {
               >
                 <Pencil aria-hidden="true" />
                 Alterar Títulos
-              </Button>
-              <Button
-                disabled={!deleteCredits || isWriting}
-                onClick={() => setPendingAction("delete-credits")}
-                type="button"
-                variant="destructive"
-              >
-                <Trash2 aria-hidden="true" />
-                Excluir Créditos
               </Button>
               <span className="ml-auto flex items-center gap-2 text-sm text-warning">
                 <AlertTriangle aria-hidden="true" className="size-4" />

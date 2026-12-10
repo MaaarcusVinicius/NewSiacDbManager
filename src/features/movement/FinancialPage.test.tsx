@@ -125,6 +125,11 @@ describe("FinancialPage (Movimento / Financeiro)", () => {
     expect(screen.getByText("CLIENTE FICTICIO")).toBeInTheDocument();
     expect(screen.getByText("1250.50")).toBeInTheDocument();
     expect(screen.getByText("10/01/2027")).toBeInTheDocument();
+    expect(
+      screen
+        .getByRole("button", { name: "Excluir Créditos" })
+        .closest("fieldset")?.textContent,
+    ).toContain("Configuração Base para Exclusão dos Créditos");
   });
 
   it("shows a safe financial query error and lets the user retry", async () => {
