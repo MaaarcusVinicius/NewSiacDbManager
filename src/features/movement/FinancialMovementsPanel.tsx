@@ -51,6 +51,19 @@ function displayValue(value: string | null) {
   return value?.trim() || "—";
 }
 
+function validatePeriod(
+  enabled: boolean,
+  start: string,
+  end: string,
+): string | null {
+  if (!enabled) return null;
+  if (!start || !end) return "Informe a data inicial e a data final do período.";
+  if (end < start) {
+    return "A data final do período deve ser igual ou posterior à inicial.";
+  }
+  return null;
+}
+
 function FinancialMovementRow({
   movement,
 }: {
@@ -161,6 +174,12 @@ export function FinancialMovementsPanel() {
     limit: effectiveLimit,
   };
 
+  const titlesPeriodError = validatePeriod(
+    applyPeriod,
+    periodStart.trim(),
+    periodEnd.trim(),
+  );
+
   const movementsQuery = useQuery({
     queryKey: [
       "company-financial-movements",
@@ -170,7 +189,10 @@ export function FinancialMovementsPanel() {
     ],
     queryFn: () =>
       getCompanyFinancialMovements(selectedCompanyId ?? "", activeFilters),
-    enabled: connection !== null && selectedCompanyId !== null,
+    enabled:
+      connection !== null &&
+      selectedCompanyId !== null &&
+      titlesPeriodError === null,
     retry: false,
     staleTime: 30_000,
   });
@@ -184,19 +206,6 @@ export function FinancialMovementsPanel() {
     selectedCompany?.tradeName ??
     selectedCompanyId ??
     "—";
-
-  const validatePeriod = (
-    enabled: boolean,
-    start: string,
-    end: string,
-  ): string | null => {
-    if (!enabled) return null;
-    if (!start || !end) return "Informe a data inicial e a data final do período.";
-    if (end < start) {
-      return "A data final do período deve ser igual ou posterior à inicial.";
-    }
-    return null;
-  };
 
   const handleProcess = (event: FormEvent) => {
     event.preventDefault();
@@ -729,7 +738,11 @@ export function FinancialMovementsPanel() {
             </div>
           </CardHeader>
 
-          {movementsQuery.isPending ? (
+          {titlesPeriodError ? (
+            <p className="p-8 text-sm text-muted-foreground" role="status">
+              {titlesPeriodError}
+            </p>
+          ) : movementsQuery.isPending ? (
             <p className="p-8 text-sm text-muted-foreground" role="status">
               Carregando movimento financeiro da empresa selecionada…
             </p>
