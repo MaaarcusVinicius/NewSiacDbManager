@@ -18,7 +18,7 @@ use application::diagnostics::{
     ApplicationError, DiagnosticsRepository, DiagnosticsService, RuntimeMetadata,
 };
 use application::oracle::{
-    ActiveProduct, CompanyFinancialMovement, CompanyFinancialMovementsFilter, CompanySummary,
+    ActiveProduct, CompanyFinancialMovementsFilter, CompanyFinancialMovementsPage, CompanySummary,
     FinancialAccountTypeFilter, FinancialCreditDeletionResult, FinancialDocumentIdMode,
     FinancialMovementAlteration, FinancialMovementWriteResult, FinancialPeriodDateType,
     FinancialPeriodFilter, FinancialStatusFilter, MovementCleanupAnalysis, MovementCleanupResult,
@@ -761,7 +761,9 @@ struct CompanyFinancialMovementsFilterInput {
     #[serde(default)]
     period: Option<FinancialPeriodFilterInput>,
     #[serde(default)]
-    limit: Option<i32>,
+    page: Option<i32>,
+    #[serde(default)]
+    page_size: Option<i32>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -825,7 +827,8 @@ impl TryFrom<CompanyFinancialMovementsFilterInput> for CompanyFinancialMovements
             account_type: input.account_type,
             status: input.status,
             period,
-            limit: input.limit,
+            page: input.page,
+            page_size: input.page_size,
         })
     }
 }
@@ -835,7 +838,7 @@ async fn get_company_financial_movements(
     company_id: String,
     filters: Option<CompanyFinancialMovementsFilterInput>,
     state: State<'_, AppState>,
-) -> Result<Vec<CompanyFinancialMovement>, IpcError> {
+) -> Result<CompanyFinancialMovementsPage, IpcError> {
     let filter = match filters {
         Some(input) => CompanyFinancialMovementsFilter::try_from(input).map_err(IpcError::from)?,
         None => CompanyFinancialMovementsFilter::default(),
@@ -921,7 +924,8 @@ async fn delete_company_financial_credits(
                     account_type: FinancialAccountTypeFilter::All,
                     status: FinancialStatusFilter::All,
                     period: Some(period),
-                    limit: None,
+                    page: None,
+                    page_size: None,
                 })
                 .map_err(IpcError::from)?;
             filter.period

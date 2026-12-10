@@ -7,13 +7,13 @@ use std::{
 };
 
 use new_siac_db_manager_lib::application::oracle::{
-    ActiveProduct, CompanyFinancialMovement, CompanyFinancialMovementsFilter, CompanySummary,
-    FinancialAccountTypeFilter, FinancialCreditDeletionResult, FinancialDocumentIdMode,
-    FinancialMovementAlteration, FinancialMovementWriteResult, FinancialPeriodDateType,
-    FinancialPeriodFilter, FinancialStatusFilter, MovementCleanupAnalysis, MovementCleanupResult,
-    OracleApplicationError, OracleConnectionInfo, OracleCredentials, OracleRepository,
-    OracleRepositoryError, OracleService, OracleSessionSnapshot, OracleSessionSnapshotError,
-    validate_session_snapshot,
+    ActiveProduct, CompanyFinancialMovement, CompanyFinancialMovementsFilter,
+    CompanyFinancialMovementsPage, CompanySummary, FinancialAccountTypeFilter,
+    FinancialCreditDeletionResult, FinancialDocumentIdMode, FinancialMovementAlteration,
+    FinancialMovementWriteResult, FinancialPeriodDateType, FinancialPeriodFilter,
+    FinancialStatusFilter, MovementCleanupAnalysis, MovementCleanupResult, OracleApplicationError,
+    OracleConnectionInfo, OracleCredentials, OracleRepository, OracleRepositoryError,
+    OracleService, OracleSessionSnapshot, OracleSessionSnapshotError, validate_session_snapshot,
 };
 
 fn session_snapshot_fixture() -> OracleSessionSnapshot {
@@ -32,7 +32,7 @@ struct FakeOracleRepository {
     connect_result: Result<OracleConnectionInfo, OracleRepositoryError>,
     products_result: Result<Vec<ActiveProduct>, OracleRepositoryError>,
     companies_result: Result<Vec<CompanySummary>, OracleRepositoryError>,
-    financial_movements_result: Result<Vec<CompanyFinancialMovement>, OracleRepositoryError>,
+    financial_movements_result: Result<CompanyFinancialMovementsPage, OracleRepositoryError>,
     connect_calls: Arc<AtomicUsize>,
     financial_company_ids: Arc<Mutex<Vec<String>>>,
     financial_filters: Arc<Mutex<Vec<CompanyFinancialMovementsFilter>>>,
@@ -83,7 +83,7 @@ impl OracleRepository for FakeOracleRepository {
         &self,
         company_id: String,
         filter: CompanyFinancialMovementsFilter,
-    ) -> impl Future<Output = Result<Vec<CompanyFinancialMovement>, OracleRepositoryError>> + Send + '_
+    ) -> impl Future<Output = Result<CompanyFinancialMovementsPage, OracleRepositoryError>> + Send + '_
     {
         let result = self.financial_movements_result.clone();
         let company_ids = Arc::clone(&self.financial_company_ids);
@@ -208,7 +208,12 @@ fn service() -> (
             product_count: Some("5".to_owned()),
             stock_quantity: Some("6.0000".to_owned()),
         }]),
-        financial_movements_result: Ok(vec![financial_movement_fixture()]),
+        financial_movements_result: Ok(CompanyFinancialMovementsPage {
+            items: vec![financial_movement_fixture()],
+            total_count: 1,
+            page: 1,
+            page_size: 50,
+        }),
         connect_calls: Arc::clone(&connect_calls),
         financial_company_ids: Arc::clone(&financial_company_ids),
         financial_filters: Arc::clone(&financial_filters),
@@ -371,7 +376,12 @@ async fn returns_financial_movements_for_the_trimmed_company_id() {
 
     assert_eq!(
         result.expect("financial movements are returned"),
-        vec![financial_movement_fixture()]
+        CompanyFinancialMovementsPage {
+            items: vec![financial_movement_fixture()],
+            total_count: 1,
+            page: 1,
+            page_size: 50,
+        }
     );
     assert_eq!(
         financial_company_ids
@@ -386,7 +396,8 @@ async fn returns_financial_movements_for_the_trimmed_company_id() {
             .expect("financial filters lock")
             .as_slice(),
         [CompanyFinancialMovementsFilter {
-            limit: Some(200),
+            page: Some(1),
+            page_size: Some(50),
             ..Default::default()
         }]
     );
@@ -403,7 +414,8 @@ async fn forwards_typed_financial_filters_to_the_repository() {
             start_date: "2026-01-01".to_owned(),
             end_date: "2026-12-31".to_owned(),
         }),
-        limit: None,
+        page: None,
+        page_size: None,
     };
 
     let result = service
@@ -417,9 +429,52 @@ async fn forwards_typed_financial_filters_to_the_repository() {
             .expect("financial filters lock")
             .as_slice(),
         [CompanyFinancialMovementsFilter {
-            limit: Some(200),
+            page: Some(1),
+            page_size: Some(50),
             ..filter
         }]
+    );
+}
+
+#[tokio::test]
+async fn normalizes_financial_pagination_before_calling_the_repository() {
+    let (service, _, _, financial_filters) = service();
+
+    for filter in [
+        CompanyFinancialMovementsFilter {
+            page: Some(3),
+            page_size: Some(5_000),
+            ..Default::default()
+        },
+        CompanyFinancialMovementsFilter {
+            page: Some(-2),
+            page_size: Some(0),
+            ..Default::default()
+        },
+    ] {
+        let result = service
+            .list_company_financial_movements("TEST-COMPANY-001".to_owned(), filter)
+            .await;
+        assert!(result.is_ok());
+    }
+
+    assert_eq!(
+        financial_filters
+            .lock()
+            .expect("financial filters lock")
+            .as_slice(),
+        [
+            CompanyFinancialMovementsFilter {
+                page: Some(3),
+                page_size: Some(50),
+                ..Default::default()
+            },
+            CompanyFinancialMovementsFilter {
+                page: Some(1),
+                page_size: Some(50),
+                ..Default::default()
+            },
+        ]
     );
 }
 

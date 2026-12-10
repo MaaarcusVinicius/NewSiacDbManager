@@ -1,8 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   AlertTriangle,
+  ChevronLeft,
+  ChevronRight,
   FileX2,
   Pencil,
   Play,
@@ -44,8 +46,7 @@ import { useToastStore } from "@/stores/toast-store";
 type FinancialProcedure = "delete" | "alter";
 type FinancialAction = "delete-titles" | "alter-titles" | "delete-credits" | null;
 
-const DEFAULT_LIMIT = 200;
-const MAX_LIMIT = 5000;
+const PAGE_SIZE = 50;
 
 function displayValue(value: string | null) {
   return value?.trim() || "—";
@@ -140,7 +141,7 @@ export function FinancialMovementsPanel() {
     useState<FinancialPeriodDateType>("DUE");
   const [periodStart, setPeriodStart] = useState("");
   const [periodEnd, setPeriodEnd] = useState("");
-  const [limit, setLimit] = useState(String(DEFAULT_LIMIT));
+  const [page, setPage] = useState(1);
   const [procedure, setProcedure] = useState<FinancialProcedure>("delete");
   const [clearOrderId, setClearOrderId] = useState(false);
   const [clearOurNumber, setClearOurNumber] = useState(false);
@@ -156,11 +157,6 @@ export function FinancialMovementsPanel() {
   const [pendingAction, setPendingAction] = useState<FinancialAction>(null);
   const [isWriting, setIsWriting] = useState(false);
 
-  const parsedLimit = Number(limit);
-  const effectiveLimit = Number.isFinite(parsedLimit) && parsedLimit > 0
-    ? Math.min(Math.trunc(parsedLimit), MAX_LIMIT)
-    : DEFAULT_LIMIT;
-
   const activeFilters: CompanyFinancialMovementsFilters = {
     accountType,
     status,
@@ -171,7 +167,8 @@ export function FinancialMovementsPanel() {
           endDate: periodEnd.trim(),
         }
       : null,
-    limit: effectiveLimit,
+    page,
+    pageSize: PAGE_SIZE,
   };
 
   const titlesPeriodError = validatePeriod(
@@ -179,6 +176,24 @@ export function FinancialMovementsPanel() {
     periodStart.trim(),
     periodEnd.trim(),
   );
+
+  // Voltar para a primeira página sempre que empresa/filtros mudam (o
+  // ajuste durante a renderização evita buscar a página antiga com o
+  // filtro novo antes do reset).
+  const filterKey = JSON.stringify([
+    selectedCompanyId,
+    accountType,
+    status,
+    applyPeriod,
+    periodDateType,
+    periodStart.trim(),
+    periodEnd.trim(),
+  ]);
+  const [lastFilterKey, setLastFilterKey] = useState(filterKey);
+  if (filterKey !== lastFilterKey) {
+    setLastFilterKey(filterKey);
+    setPage(1);
+  }
 
   const movementsQuery = useQuery({
     queryKey: [
@@ -197,7 +212,20 @@ export function FinancialMovementsPanel() {
     staleTime: 30_000,
   });
 
-  const movements = movementsQuery.data ?? [];
+  const movements = movementsQuery.data?.items ?? [];
+  const totalCount = movementsQuery.data?.totalCount ?? 0;
+  const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
+  const currentPage = Math.min(page, totalPages);
+
+  // Se o total encolher (ex.: após excluir títulos da última página),
+  // volta para a última página válida e busca essa página. Só com a
+  // query em sucesso: durante o carregamento de uma página nova o total
+  // ainda não chegou e não deve clampá-la de volta.
+  useEffect(() => {
+    if (movementsQuery.isSuccess && page > totalPages) {
+      setPage(totalPages);
+    }
+  }, [movementsQuery.isSuccess, page, totalPages]);
   const writableRowIds = movements
     .map((movement) => movement.rowId?.trim())
     .filter((rowId): rowId is string => Boolean(rowId));
@@ -305,13 +333,13 @@ export function FinancialMovementsPanel() {
     pendingAction === "delete-titles"
       ? {
           title: "Excluir títulos",
-          description: `Deseja realmente excluir ${movements.length} título(s) exibido(s) da empresa ${selectedLabel}? Os registros vinculados em FINANCEIRO_FLUXO também serão removidos. A operação é transacional e auditada.`,
+          description: `Deseja realmente excluir ${movements.length} título(s) desta página da empresa ${selectedLabel}? Os registros vinculados em FINANCEIRO_FLUXO também serão removidos. A operação é transacional e auditada.`,
           confirmLabel: "Excluir títulos",
         }
       : pendingAction === "alter-titles"
         ? {
             title: "Alterar títulos",
-            description: `Aplicar ${alterationSummary} em ${movements.length} título(s) exibido(s) da empresa ${selectedLabel}? A operação é transacional e auditada.`,
+            description: `Aplicar ${alterationSummary} em ${movements.length} título(s) desta página da empresa ${selectedLabel}? A operação é transacional e auditada.`,
             confirmLabel: "Aplicar alterações",
           }
         : pendingAction === "delete-credits"
@@ -336,7 +364,7 @@ export function FinancialMovementsPanel() {
           </CardTitle>
           <CardDescription>
             {selectedCompany
-              ? `${selectedLabel} · consulta somente leitura até o limite informado.`
+              ? `${selectedLabel} · consulta somente leitura paginada (50 títulos por página).`
               : "Selecione uma empresa para processar os títulos."}
           </CardDescription>
         </CardHeader>
@@ -567,21 +595,6 @@ export function FinancialMovementsPanel() {
                   </div>
                 </fieldset>
 
-                <div className="max-w-44 space-y-2">
-                  <Label htmlFor="finance-limit">Limite de títulos</Label>
-                  <Input
-                    id="finance-limit"
-                    inputMode="numeric"
-                    max={MAX_LIMIT}
-                    min={1}
-                    onChange={(event) => setLimit(event.target.value)}
-                    type="number"
-                    value={limit}
-                  />
-                  <p className="text-xs text-muted-foreground">
-                    Máximo de {MAX_LIMIT} linhas por processamento.
-                  </p>
-                </div>
               </fieldset>
 
               <fieldset className="space-y-4 self-start rounded-[var(--radius-surface)] border border-border/70 p-4">
@@ -709,15 +722,15 @@ export function FinancialMovementsPanel() {
                 Movimento financeiro da empresa selecionada
               </CardTitle>
               <CardDescription>
-                {selectedLabel} · limite de {effectiveLimit} títulos por
+                {selectedLabel} · {PAGE_SIZE} títulos por página por
                 vencimento.
               </CardDescription>
             </div>
             <div className="flex items-center gap-2">
               {movementsQuery.isSuccess ? (
                 <Badge variant="secondary">
-                  {movements.length}{" "}
-                  {movements.length === 1 ? "título" : "títulos"}
+                  {totalCount}{" "}
+                  {totalCount === 1 ? "título" : "títulos"}
                 </Badge>
               ) : null}
               <Button
@@ -811,6 +824,45 @@ export function FinancialMovementsPanel() {
               </tbody>
             </DataGrid>
           )}
+
+          {movementsQuery.isSuccess && totalCount > 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/70 px-4 py-3 sm:px-6">
+              <p className="text-xs text-muted-foreground" role="status">
+                {(currentPage - 1) * PAGE_SIZE + 1}–
+                {Math.min(currentPage * PAGE_SIZE, totalCount)} de {totalCount}{" "}
+                títulos
+              </p>
+              <div className="flex items-center gap-2">
+                <Button
+                  aria-label="Página anterior"
+                  disabled={currentPage <= 1 || movementsQuery.isFetching}
+                  onClick={() => setPage(currentPage - 1)}
+                  size="sm"
+                  type="button"
+                  variant="outline"
+                >
+                  <ChevronLeft aria-hidden="true" />
+                  Anterior
+                </Button>
+                <span aria-live="polite" className="text-sm tabular-nums">
+                  Página {currentPage} de {totalPages}
+                </span>
+                <Button
+                  aria-label="Próxima página"
+                  disabled={
+                    currentPage >= totalPages || movementsQuery.isFetching
+                  }
+                  onClick={() => setPage(currentPage + 1)}
+                  size="sm"
+                  type="button"
+                  variant="outline"
+                >
+                  Próxima
+                  <ChevronRight aria-hidden="true" />
+                </Button>
+              </div>
+            </div>
+          ) : null}
         </Card>
       ) : null}
 

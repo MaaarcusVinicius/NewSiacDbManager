@@ -132,6 +132,18 @@ pub struct CompanyFinancialMovement {
     pub row_id: Option<String>,
 }
 
+/// One page of financial titles plus the real total for the same filters
+/// (from the adapter's Oracle `COUNT`), so the UI can compute its pages
+/// without ever loading every matching row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanyFinancialMovementsPage {
+    pub items: Vec<CompanyFinancialMovement>,
+    pub total_count: i64,
+    pub page: i32,
+    pub page_size: i32,
+}
+
 /// Legacy financial filters (FUNC 000014) — typed contract from the frontend.
 /// The adapter derives fixed predicates from these enums only; no free text
 /// or SQL ever crosses the boundary (spec:
@@ -174,15 +186,26 @@ pub struct CompanyFinancialMovementsFilter {
     pub account_type: FinancialAccountTypeFilter,
     pub status: FinancialStatusFilter,
     pub period: Option<FinancialPeriodFilter>,
-    /// Row cap for the preview. `None` keeps the historical default of 200;
-    /// the application clamps any requested value to the safe maximum.
-    pub limit: Option<i32>,
+    /// 1-based page requested by the UI. `None`/non-positive normalizes to
+    /// the first page; the application clamps absurd values defensively.
+    pub page: Option<i32>,
+    /// Titles per page. The product contract is a fixed 50; the application
+    /// clamps any requested size to that maximum so no unbounded scan ever
+    /// reaches the adapter.
+    pub page_size: Option<i32>,
 }
 
-/// Safe upper bound for a financial preview. The legacy grid was unbounded;
-/// the new UI exposes the limit explicitly but never an unlimited scan.
-pub const MAX_COMPANY_FINANCIAL_MOVEMENTS_LIMIT: i32 = 5_000;
-pub const DEFAULT_COMPANY_FINANCIAL_MOVEMENTS_LIMIT: i32 = 200;
+/// Fixed page size of the financial titles preview (50 by 50, navigated
+/// with the total returned by the Oracle `COUNT` of the same filters).
+pub const DEFAULT_COMPANY_FINANCIAL_PAGE: i32 = 1;
+pub const DEFAULT_COMPANY_FINANCIAL_PAGE_SIZE: i32 = 50;
+pub const MAX_COMPANY_FINANCIAL_PAGE_SIZE: i32 = 50;
+/// Defensive page ceiling so `(page - 1) * page_size` stays well inside
+/// `i32` binds; the UI only ever asks for pages up to its computed total.
+pub const MAX_COMPANY_FINANCIAL_PAGE: i32 = 1_000_000;
+/// Batch writes still accept at most this many ROWIDs per call (the page
+/// being written holds at most one page of 50 today).
+pub const MAX_FINANCIAL_MOVEMENT_ROW_IDS: usize = 5_000;
 
 /// Batch alteration options mirroring the legacy "Opções para Alterações"
 /// group (`Classe.MovimentoFinanceiro.pas:410-455`): clear `PEDIDO_ID`,
@@ -291,10 +314,15 @@ impl CompanyFinancialMovementsFilter {
         {
             return Err(OracleApplicationError::InvalidPeriod);
         }
-        self.limit = Some(match self.limit {
-            None => DEFAULT_COMPANY_FINANCIAL_MOVEMENTS_LIMIT,
-            Some(limit) if limit <= 0 => DEFAULT_COMPANY_FINANCIAL_MOVEMENTS_LIMIT,
-            Some(limit) => limit.min(MAX_COMPANY_FINANCIAL_MOVEMENTS_LIMIT),
+        self.page = Some(match self.page {
+            None => DEFAULT_COMPANY_FINANCIAL_PAGE,
+            Some(page) if page <= 0 => DEFAULT_COMPANY_FINANCIAL_PAGE,
+            Some(page) => page.min(MAX_COMPANY_FINANCIAL_PAGE),
+        });
+        self.page_size = Some(match self.page_size {
+            None => DEFAULT_COMPANY_FINANCIAL_PAGE_SIZE,
+            Some(page_size) if page_size <= 0 => DEFAULT_COMPANY_FINANCIAL_PAGE_SIZE,
+            Some(page_size) => page_size.min(MAX_COMPANY_FINANCIAL_PAGE_SIZE),
         });
         Ok(self)
     }
@@ -474,7 +502,7 @@ pub fn normalize_financial_row_id(value: &str) -> Option<String> {
 pub fn normalize_financial_row_ids(
     row_ids: &[String],
 ) -> Result<Vec<String>, OracleApplicationError> {
-    if row_ids.is_empty() || row_ids.len() > MAX_COMPANY_FINANCIAL_MOVEMENTS_LIMIT as usize {
+    if row_ids.is_empty() || row_ids.len() > MAX_FINANCIAL_MOVEMENT_ROW_IDS {
         return Err(OracleApplicationError::InvalidFilter);
     }
     let mut normalized = Vec::with_capacity(row_ids.len());
@@ -598,7 +626,7 @@ pub trait OracleRepository: Send + Sync {
         &self,
         company_id: String,
         filter: CompanyFinancialMovementsFilter,
-    ) -> impl Future<Output = Result<Vec<CompanyFinancialMovement>, OracleRepositoryError>> + Send + '_;
+    ) -> impl Future<Output = Result<CompanyFinancialMovementsPage, OracleRepositoryError>> + Send + '_;
 
     fn delete_company_financial_movements(
         &self,
@@ -688,7 +716,7 @@ where
         &self,
         company_id: String,
         filter: CompanyFinancialMovementsFilter,
-    ) -> Result<Vec<CompanyFinancialMovement>, OracleApplicationError> {
+    ) -> Result<CompanyFinancialMovementsPage, OracleApplicationError> {
         let company_id =
             normalize_company_id(&company_id).ok_or(OracleApplicationError::InvalidCompanyId)?;
         let filter = filter.normalized()?;

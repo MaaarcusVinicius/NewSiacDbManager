@@ -276,7 +276,12 @@ describe("backend command error notifications", () => {
   });
 
   it("requests financial movements by company id only", async () => {
-    vi.mocked(invoke).mockResolvedValue([]);
+    vi.mocked(invoke).mockResolvedValue({
+      items: [],
+      totalCount: 0,
+      page: 1,
+      pageSize: 50,
+    });
 
     await getCompanyFinancialMovements("01.368.970/0001-07");
 
@@ -287,7 +292,12 @@ describe("backend command error notifications", () => {
   });
 
   it("forwards typed legacy financial filters", async () => {
-    vi.mocked(invoke).mockResolvedValue([]);
+    vi.mocked(invoke).mockResolvedValue({
+      items: [],
+      totalCount: 0,
+      page: 2,
+      pageSize: 50,
+    });
 
     await getCompanyFinancialMovements("01.368.970/0001-07", {
       accountType: "RECEIVABLE",
@@ -297,6 +307,8 @@ describe("backend command error notifications", () => {
         startDate: "2026-01-01",
         endDate: "2026-12-31",
       },
+      page: 2,
+      pageSize: 50,
     });
 
     expect(invoke).toHaveBeenCalledWith("get_company_financial_movements", {
@@ -309,6 +321,8 @@ describe("backend command error notifications", () => {
           startDate: "2026-01-01",
           endDate: "2026-12-31",
         },
+        page: 2,
+        pageSize: 50,
       },
     });
   });

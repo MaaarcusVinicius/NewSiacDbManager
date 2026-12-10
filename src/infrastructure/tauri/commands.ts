@@ -226,6 +226,13 @@ export interface CompanyFinancialMovement {
   rowId: string | null;
 }
 
+export interface CompanyFinancialMovementsPage {
+  items: CompanyFinancialMovement[];
+  totalCount: number;
+  page: number;
+  pageSize: number;
+}
+
 /// Typed legacy financial filters (FUNC 000014). The frontend sends only
 /// these enums/dates; the Rust adapter derives fixed predicates from them.
 export type FinancialAccountTypeFilter = "ALL" | "RECEIVABLE" | "PAYABLE";
@@ -251,7 +258,8 @@ export interface CompanyFinancialMovementsFilters {
   accountType?: FinancialAccountTypeFilter;
   status?: FinancialStatusFilter;
   period?: FinancialPeriodFilter | null;
-  limit?: number | null;
+  page?: number | null;
+  pageSize?: number | null;
 }
 
 export type FinancialDocumentIdMode = "SUFFIX" | "PREFIX";
@@ -274,8 +282,8 @@ export interface FinancialCreditDeletionResult {
 export function getCompanyFinancialMovements(
   companyId: string,
   filters?: CompanyFinancialMovementsFilters,
-): Promise<CompanyFinancialMovement[]> {
-  return invokeBackend<CompanyFinancialMovement[]>(
+): Promise<CompanyFinancialMovementsPage> {
+  return invokeBackend<CompanyFinancialMovementsPage>(
     "get_company_financial_movements",
     { companyId, filters: filters ?? null },
   );
