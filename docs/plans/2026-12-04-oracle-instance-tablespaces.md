@@ -109,15 +109,15 @@ view não puder ser consultada, a aba correspondente exibirá uma mensagem segur
 
 ## Rastreabilidade do legado
 
-- Versão e nome global: `SiacDBManager/Fontes/Classe.DBA.Oracle.pas:515-527`.
-- Inicialização e dias online: `SiacDBManager/Fontes/Classe.DBA.Oracle.pas:529-543`.
-- Parâmetros Oracle: `SiacDBManager/Fontes/Classe.DBA.Oracle.pas:227-392`;
-  botão legado em `SiacDBManager/Fontes/uViewMain.pas:2176`.
-- Cores/regras dos parâmetros: `SiacDBManager/Fontes/Classe.DBA.Oracle.pas:106-223`.
-- Resumo de tablespaces: `SiacDBManager/Fontes/Classe.DBA.Oracle.pas:581-604`.
-- Arquivos físicos: `SiacDBManager/Fontes/Classe.DBA.Oracle.pas:566-578`.
-- Atualização de status comentada: `SiacDBManager/Fontes/uViewMain.pas:1466-1467`.
-- Ação DDL separada: `SiacDBManager/Fontes/uViewMain.pas:1358-1435`.
+- Versão e nome global: `C:\SiacDBManager\Fontes\Classe.DBA.Oracle.pas:515-527`.
+- Inicialização e dias online: `C:\SiacDBManager\Fontes\Classe.DBA.Oracle.pas:529-543`.
+- Parâmetros Oracle: `C:\SiacDBManager\Fontes\Classe.DBA.Oracle.pas:227-392`;
+  botão legado em `C:\SiacDBManager\Fontes\uViewMain.pas:2176`.
+- Cores/regras dos parâmetros: `C:\SiacDBManager\Fontes\Classe.DBA.Oracle.pas:106-223`.
+- Resumo de tablespaces: `C:\SiacDBManager\Fontes\Classe.DBA.Oracle.pas:581-604`.
+- Arquivos físicos: `C:\SiacDBManager\Fontes\Classe.DBA.Oracle.pas:566-578`.
+- Atualização de status comentada: `C:\SiacDBManager\Fontes\uViewMain.pas:1466-1467`.
+- Ação DDL separada: `C:\SiacDBManager\Fontes\uViewMain.pas:1358-1435`.
 - No app novo, o backend já compartilha a sessão Oracle entre os serviços em
   `src-tauri/src/lib.rs:307-320`; o adapter aplica timeout DBA em
   `src-tauri/src/infrastructure/oracle.rs:402-406`.
