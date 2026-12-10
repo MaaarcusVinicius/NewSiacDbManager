@@ -981,7 +981,14 @@ pub fn run() {
             let log_dir = app.path().app_log_dir()?;
             initialize_tracing(&log_dir)?;
 
-            let local_data_dir = app.path().app_local_data_dir()?;
+            // TASK-015/E2E: diretório de dados isolado opcional via variável de
+            // ambiente. Nunca definido em produção (o runner E2E define
+            // `NEW_SIAC_DATA_DIR` para um perfil temporário); sem a variável,
+            // o comportamento é o padrão do Tauri (`app_local_data_dir`).
+            let local_data_dir = match std::env::var_os("NEW_SIAC_DATA_DIR") {
+                Some(value) if !value.is_empty() => std::path::PathBuf::from(value),
+                _ => app.path().app_local_data_dir()?,
+            };
             std::fs::create_dir_all(&local_data_dir)?;
             let database_path = local_data_dir.join("new-siac-db-manager.sqlite3");
 

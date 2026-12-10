@@ -89,6 +89,6 @@ com o domínio de agendamento estável.
 | TASK-012 | Novo compromisso livre | 007, 008, 011 | Concluída |
 | TASK-013 | Relatórios de agendamentos | 011 | **Adiada (D3)** |
 | TASK-014 | Configuração de conexão do Agenda | 003, 005 | **Cancelada (D1)** |
-| TASK-015 | E2E, documentação e gates finais | 007–012 | Em andamento |
+| TASK-015 | E2E, documentação e gates finais | 007–012 | Concluída (2026-12-09, piloto automático) |
 
 Detalhe executável de cada uma em `tasks/TASK-XXX.md`.

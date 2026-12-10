@@ -8,6 +8,12 @@ Repositório central da engenharia reversa do projeto **Agenda** (Delphi/VCL/MyS
 > na sidebar — Agendamentos, Clientes e Profissionais — no SQLite local, com a
 > senha única do módulo (D1/D2.1/D4). Relatórios seguem adiados (D3) e a
 > edição de compromissos pendente (D5). O projeto Agenda original não foi alterado.
+> **TASK-015 concluída em 2026-12-09 (piloto automático):** E2E nativo do fluxo
+> principal verde (`tests/e2e/agenda.e2e.mjs`, perfil isolado via
+> `NEW_SIAC_DATA_DIR`), docs `architecture.md`/`security.md` atualizadas no
+> mesmo trabalho e gates §2 verdes. Desvios registrados em `tasks/TASK-015.md`
+> (cenário com definição de senha no meio do fluxo não executado; o caminho
+> com senha já definida é exercitado apenas no perfil reaproveitado).
 
 ## Objetivo
 
@@ -26,7 +32,7 @@ NewSiacDbManager — sem inventar regras, sem copiar defeitos (lista em `04` §5
 | [`04-architecture-mapping.md`](04-architecture-mapping.md) | Origem × destino: reaproveitar/reimplementar/criar; defeitos não portados; decisões D1–D6 | Concluído (2026-12-09) |
 | [`decisions.md`](decisions.md) | ADR D1–D6 com as decisões do usuário de 2026-12-09 (SQLite local, senha da Agenda, sem relatórios/login, horário livre) | Concluído (2026-12-09) |
 | [`05-implementation-plan.md`](05-implementation-plan.md) | Sequência/grafo das tasks e critério de pronto global | Concluído (2026-12-09) |
-| [`tasks/`](tasks/) | Tasks executáveis TASK-001…TASK-015 (13 campos cada) | 001–012 concluídas; 013 adiada; 014 cancelada; 015 em andamento (E2E nativo pendente) |
+| [`tasks/`](tasks/) | Tasks executáveis TASK-001…TASK-015 (13 campos cada) | 001–012 e 015 concluídas; 013 adiada; 014 cancelada |
 
 ## Tasks
 
@@ -46,7 +52,7 @@ NewSiacDbManager — sem inventar regras, sem copiar defeitos (lista em `04` §5
 | TASK-012 | Novo agendamento: wizard e seletor de horário | 007, 008, 011 | Concluída |
 | TASK-013 | Relatórios de agendamentos | 011 (+D3) | **Adiada** (D3: fora desta entrega) |
 | TASK-014 | Configuração de conexão do Agenda | 003, 005 | **Cancelada** (D1: SQLite local) |
-| TASK-015 | E2E, documentação e gates finais | 007–014 | Em andamento |
+| TASK-015 | E2E, documentação e gates finais | 007–014 | **Concluída** (2026-12-09, piloto automático; desvios registrados) |
 
 ## Conclusões-chave (resumo executivo)
 

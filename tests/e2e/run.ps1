@@ -77,6 +77,17 @@ if ($downloadDriver) {
 }
 
 $env:Path = "$cargoBin;$driverDirectory;$env:Path"
+
+# TASK-015: diretório de dados isolado do app para o E2E. `LOCALAPPDATA`
+# não isola o SQLite porque o Tauri resolve `%LOCALAPPDATA%\<identifier>`
+# via `FOLDERID_LocalAppData` (API do Windows, não segue a variável do
+# processo filho do tauri-driver). O app aceita override explícito via
+# `NEW_SIAC_DATA_DIR` (perfil temporário, criado e removido aqui).
+$e2eDataDir = Join-Path $env:TEMP "NewSiacDbManager-E2E-Data-$PID"
+New-Item -ItemType Directory -Path $e2eDataDir -Force | Out-Null
+$previousDataDir = $env:NEW_SIAC_DATA_DIR
+$env:NEW_SIAC_DATA_DIR = $e2eDataDir
+
 Push-Location $projectRoot
 try {
     npm run tauri:app
@@ -88,7 +99,21 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "Desktop E2E tests failed with exit code $LASTEXITCODE."
     }
+
+    node --test tests/e2e/agenda.e2e.mjs
+    if ($LASTEXITCODE -ne 0) {
+        throw "Agenda E2E tests failed with exit code $LASTEXITCODE."
+    }
 }
 finally {
     Pop-Location
+    if ($null -eq $previousDataDir) {
+        Remove-Item Env:NEW_SIAC_DATA_DIR -ErrorAction SilentlyContinue
+    }
+    else {
+        $env:NEW_SIAC_DATA_DIR = $previousDataDir
+    }
+    if (Test-Path $e2eDataDir) {
+        Remove-Item -LiteralPath $e2eDataDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }

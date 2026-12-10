@@ -146,3 +146,9 @@ são exceções deliberadas, com os controles descritos acima.
   `PATH`. O NSIS não o empacota.
 - O E2E usa Selenium, `tauri-driver` e EdgeDriver da Microsoft com validação de
   assinatura; dependências devem continuar sendo auditadas antes de releases.
+- O E2E da Agenda roda com `NEW_SIAC_DATA_DIR` apontando para um diretório
+  temporário criado/removido por `tests/e2e/run.ps1`; nunca usa o SQLite real
+  do operador. A variável só é lida no setup do backend Rust e, quando ausente
+  ou vazia, o caminho padrão (`app_local_data_dir`) é usado. Nenhuma senha de
+  teste é gravada em banco/logs/docs; o desbloqueio com senha, quando o perfil
+  reaproveitado a exige, vem de `NEW_SIAC_E2E_AGENDA_PASSWORD`.
