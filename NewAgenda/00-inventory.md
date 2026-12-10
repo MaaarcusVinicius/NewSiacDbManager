@@ -1,7 +1,7 @@
 # 00 — Inventário e reconhecimento
 
 > **Projeto de origem:** `C:\MyProjeto\Agenda` (referência, somente leitura nesta fase)
-> **Projeto de destino:** `C:\MyProjeto\SiacDBManager\NewSiacDbManager`
+> **Projeto de destino:** `C:\SiacDBManager\NewSiacDbManager`
 > **Método:** leitura dos fontes em `Agenda\fontes\`, scripts em
 > `Agenda\Script Banco de dados\` e artefatos em `OutPut\`. Toda afirmação indica o
 > arquivo que a comprova. Valores de credenciais literais são **omitidos**

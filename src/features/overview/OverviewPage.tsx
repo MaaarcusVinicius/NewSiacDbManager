@@ -74,6 +74,21 @@ function CompanyRow({ company }: { company: CompanySummary }) {
 
   return (
     <tr className="transition-colors hover:bg-muted/50">
+      <td>
+        {isSelected ? (
+          <Badge variant="secondary">Selecionada</Badge>
+        ) : (
+          <Button
+            aria-label={`Selecionar empresa ${displayValue(company.legalName ?? company.tradeName ?? company.companyId)}`}
+            disabled={trimmedCompanyId === null}
+            onClick={() => selectCompany(company)}
+            size="sm"
+            variant="outline"
+          >
+            Selecionar
+          </Button>
+        )}
+      </td>
       <td className="technical-label whitespace-nowrap text-xs">
         {displayValue(company.companyId)}
       </td>
@@ -109,21 +124,6 @@ function CompanyRow({ company }: { company: CompanySummary }) {
       </td>
       <td className="technical-label text-right text-sm tabular-nums">
         {displayValue(company.stockQuantity)}
-      </td>
-      <td>
-        {isSelected ? (
-          <Badge variant="secondary">Selecionada</Badge>
-        ) : (
-          <Button
-            aria-label={`Selecionar empresa ${displayValue(company.legalName ?? company.tradeName ?? company.companyId)}`}
-            disabled={trimmedCompanyId === null}
-            onClick={() => selectCompany(company)}
-            size="sm"
-            variant="outline"
-          >
-            Selecionar
-          </Button>
-        )}
       </td>
     </tr>
   );
@@ -312,6 +312,12 @@ export function OverviewPage({ onNavigate }: OverviewPageProps) {
                     className="technical-label whitespace-nowrap text-[10px] font-semibold tracking-wide text-muted-foreground uppercase"
                     scope="col"
                   >
+                    Seleção
+                  </th>
+                  <th
+                    className="technical-label whitespace-nowrap text-[10px] font-semibold tracking-wide text-muted-foreground uppercase"
+                    scope="col"
+                  >
                     Empresa ID
                   </th>
                   <th
@@ -361,12 +367,6 @@ export function OverviewPage({ onNavigate }: OverviewPageProps) {
                     scope="col"
                   >
                     Qtd. estoque
-                  </th>
-                  <th
-                    className="technical-label whitespace-nowrap text-[10px] font-semibold tracking-wide text-muted-foreground uppercase"
-                    scope="col"
-                  >
-                    Seleção
                   </th>
                 </tr>
               </thead>

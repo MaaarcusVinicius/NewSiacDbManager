@@ -7,11 +7,12 @@ essas regras. Em caso de divergência, vale o `AGENTS.md`.
 
 ## Onde fica a estrutura
 
-O repositório Git é a raiz `C:\MyProjeto` (remote
-`MaaarcusVinicius/MyProject`) e este projeto é a subpasta
-`SiacDBManager/NewSiacDbManager`. O GitHub só reconhece templates e workflows
-em `.github/` na **raiz do repositório**, portanto a estrutura fica em
-`C:\MyProjeto\.github\`:
+Este projeto é a raiz do repositório Git `C:\SiacDBManager\NewSiacDbManager`
+(remote `MaaarcusVinicius/NewSiacDbManager`), isolado do antigo monorepo
+`C:\MyProjeto` pela migração da Issue #7 do repo antigo (subtree split do
+histórico desta subpasta). O GitHub só reconhece templates e workflows em
+`.github/` na **raiz do repositório**, portanto a estrutura fica em
+`C:\SiacDBManager\NewSiacDbManager\.github\`:
 
 | Arquivo | Função |
 | --- | --- |
@@ -23,9 +24,11 @@ em `.github/` na **raiz do repositório**, portanto a estrutura fica em
 | `.github/pull_request_template.md` | Template de PR (§8/§9) |
 | `.github/workflows/newsiacdbmanager-ci.yml` | CI Windows escopado a este projeto |
 
-A criação dessa pasta na raiz é a única exceção ao escopo do §1 do
-`AGENTS.md`, autorizada explicitamente pelo usuário para esta tarefa; todo o
-restante do projeto continua restrito a `SiacDBManager/NewSiacDbManager`.
+A pasta `.github` está dentro do escopo do §1 do `AGENTS.md` (raiz deste
+projeto); o restante do projeto continua restrito a
+`C:\SiacDBManager\NewSiacDbManager`. A estrutura remanescente em
+`C:\MyProjeto\.github` pertence ao repo antigo e não deve ser alterada sem
+autorização explícita.
 
 ## Fluxo de trabalho
 
@@ -93,10 +96,9 @@ As áreas espelham `src/features/` (`agenda`, `appearance`, `backup-restore`,
 
 ## CI — `newsiacdbmanager-ci.yml`
 
-Workflow na raiz do repositório, com gatilhos (`push` para `main`,
-`pull_request` e `workflow_dispatch`) restritos por `paths` a
-`SiacDBManager/NewSiacDbManager/**` e ao próprio workflow — alterações nos
-demais projetos do repositório não disparam esta validação.
+Workflow na raiz deste repositório dedicado, com gatilhos (`push` para
+`main`, `pull_request` e `workflow_dispatch`) sem filtro de `paths` — como o
+repo contém somente este projeto, qualquer alteração dispara a validação.
 
 Em `windows-latest`, com Node 24 e Rust **stable** atual
 (`x86_64-pc-windows-msvc`, `rustfmt`, `clippy`) — não fixar a toolchain no
@@ -116,9 +118,9 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --all-features -
 cargo test --manifest-path src-tauri/Cargo.toml --all-targets --all-features
 ```
 
-O workflow é executado no GitHub a cada push/pull_request que toca os
-`paths` acima (primeira execução remota: run de 2026-12-09, que expôs o pin
-1.94 incompatível descrito acima). Na primeira execução remota, confirmar se o
+O workflow é executado no GitHub a cada push/pull_request neste repositório
+(run remota de 2026-12-09, ainda no repo antigo, expôs o pin 1.94
+incompatível descrito acima). Na primeira execução remota, confirmar se o
 runner possui todas as dependências nativas dos passos Rust/Tauri (MSVC, Windows SDK,
 WebView2 e cliente Oracle quando exigido em build/link); falhas desse tipo
 devem ser tratadas como pendência de CI, não como falha de código sem

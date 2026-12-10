@@ -428,6 +428,12 @@ html[data-app-font="theme"] {
 }
 
 .sidebar-nav-item:hover {
+  /* Par fundo/texto do acento garantido aqui: sem isto, o
+     `dark:hover:bg-muted/50` do variant ghost vencia o fundo no modo
+     escuro e, em temas de acento claro (Catppuccin, Bubblegum), o texto
+     `--sidebar-accent-foreground` escuro ficava invisível sobre o fundo. */
+  background-color: var(--sidebar-accent);
+  color: var(--sidebar-accent-foreground);
   box-shadow:
     inset 0 0 0 1px
       color-mix(in oklab, var(--sidebar-primary) 28%, transparent),

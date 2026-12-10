@@ -2,8 +2,8 @@
 
 ## 1. Escopo do projeto
 
-- Altere somente `C:\MyProjeto\SiacDBManager\NewSiacDbManager`.
-- “Projeto old”, “projeto antigo” e “projeto Delphi” referem-se a `C:\MyProjeto\SiacDBManager`; consulte-o apenas como referência.
+- Altere somente `C:\SiacDBManager\NewSiacDbManager` (raiz deste repositório).
+- “Projeto old”, “projeto antigo” e “projeto Delphi” referem-se ao legado copiado para `C:\SiacDBManager` (fora deste repositório; a cópia original permanece em `C:\MyProjeto\SiacDBManager`); consulte-o apenas como referência.
 - Altere o projeto antigo somente mediante solicitação explícita do usuário.
 
 ## 2. Ambiente e comandos
@@ -115,20 +115,23 @@ Se houver falha, bloqueio ou requisito ambíguo, informe objetivamente e não si
 Complemento operacional das seções 7 a 10. O detalhamento completo está em
 `docs/github-management.md`.
 
-- O repositório Git é `C:\MyProjeto`; este projeto é subpasta. Como o GitHub
-  só reconhece templates/workflows em `.github/` na raiz do repositório, a
-  estrutura fica em `C:\MyProjeto\.github`:
+- Este projeto é a raiz do repositório Git `C:\SiacDBManager\NewSiacDbManager`
+  (remote `MaaarcusVinicius/NewSiacDbManager`), isolado do antigo monorepo
+  `C:\MyProjeto` desde a migração da Issue #7 do repo antigo (subtree split).
+  Como o GitHub só reconhece templates/workflows em `.github/` na raiz do
+  repositório, a estrutura fica na raiz deste projeto, em `.github/`:
   - `ISSUE_TEMPLATE/config.yml` — Issues em branco desabilitadas; quatro
     templates (`feature.md`, `bugfix.md`, `improvement.md`, `refactor.md`)
     alinhados aos tipos de branch do §8.
   - `pull_request_template.md` — objetivo, alterações, arquivos impactados,
     testes executados, critérios de aceite, pendências e checklist §§3/6/8/9/10.
   - `workflows/newsiacdbmanager-ci.yml` — CI em `windows-latest` (Node 24,
-    Rust 1.94), disparado apenas por alterações em
-    `SiacDBManager/NewSiacDbManager/**`, executando as validações do §2.
-- A pasta `.github` na raiz é a única exceção ao escopo do §1, restrita a
-  essa nova pasta e autorizada explicitamente pelo usuário; qualquer outra
-  alteração fora deste projeto continua dependendo de solicitação explícita.
+    Rust stable), disparado por push/PR neste repositório, executando as
+    validações do §2.
+- A pasta `.github` está dentro do escopo do §1 (raiz deste projeto); qualquer
+  alteração fora de `C:\SiacDBManager\NewSiacDbManager` — inclusive no legado
+  em `C:\SiacDBManager` e na estrutura remanescente do repo antigo em
+  `C:\MyProjeto\.github` — continua dependendo de solicitação explícita.
 - Labels `type:*`/`area:*` estão documentadas em `docs/github-management.md`;
   criá-las no repositório remoto é ação sobre o remoto e exige autorização
   (§10). O mesmo vale para proteção de branch e para executar o workflow

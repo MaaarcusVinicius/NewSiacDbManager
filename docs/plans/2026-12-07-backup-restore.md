@@ -12,7 +12,7 @@
 
 ## Regras de execução
 
-- Trabalhar somente em `C:\MyProjeto\SiacDBManager\NewSiacDbManager`.
+- Trabalhar somente em `C:\SiacDBManager\NewSiacDbManager`.
 - Fontes Delphi em `C:\sistemas\Siac\Subsistemas\SiacDBManager\Fontes` são somente leitura.
 - A raiz do repositório contém muitas alterações staged/untracked de outras tarefas. Não executar `git add .`, `git commit -a`, reset ou limpeza de estado Git. Não commitar: o usuário não pediu commit.
 - Nenhum teste deve usar conta Oracle de produção, executar importação destrutiva ou expor senha. Integração Oracle requer alvo de teste autorizado.

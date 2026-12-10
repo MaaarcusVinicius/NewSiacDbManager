@@ -6,7 +6,7 @@
 
 ## Regras permanentes (valem para todas as tasks)
 
-- Trabalhar somente em `C:\MyProjeto\SiacDBManager\NewSiacDbManager`; legado Delphi é somente leitura.
+- Trabalhar somente em `C:\SiacDBManager\NewSiacDbManager`; legado Delphi é somente leitura.
 - Não commitar e não gerar instalador (`npm run tauri:build`) sem pedido explícito.
 - Senha nunca em argv, preview, eventos, logs, auditoria, `Debug` ou arquivos temporários.
 - Erro Oracle original (código + mensagem) preservado ao usuário; proibido mascarar com texto genérico quando houver diagnóstico.
