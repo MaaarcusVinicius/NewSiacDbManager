@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -8,6 +8,7 @@ import {
 } from "@/infrastructure/tauri/commands";
 import type {
   CompanyFinancialMovement,
+  CompanyFinancialMovementsPage,
   CompanySummary,
 } from "@/infrastructure/tauri/commands";
 import { useCompanySelectionStore } from "@/stores/company-selection-store";
@@ -48,6 +49,17 @@ const financialMovement: CompanyFinancialMovement = {
   settlementDate: null,
   rowId: "AAABBB",
 };
+
+const financialPage = (
+  items: CompanyFinancialMovement[],
+  totalCount: number,
+  page = 1,
+): CompanyFinancialMovementsPage => ({
+  items,
+  totalCount,
+  page,
+  pageSize: 50,
+});
 
 const connectedOracleResponse = {
   serverVersion: "19.3.0.0.0",
@@ -101,9 +113,9 @@ describe("FinancialPage (Movimento / Financeiro)", () => {
       connection: connectedOracleResponse,
     });
     vi.mocked(getCompanies).mockResolvedValue([company]);
-    vi.mocked(getCompanyFinancialMovements).mockResolvedValue([
-      financialMovement,
-    ]);
+    vi.mocked(getCompanyFinancialMovements).mockResolvedValue(
+      financialPage([financialMovement], 1),
+    );
     renderFinancial();
 
     await user.click(
@@ -114,7 +126,7 @@ describe("FinancialPage (Movimento / Financeiro)", () => {
 
     expect(getCompanyFinancialMovements).toHaveBeenCalledWith(
       "01.368.970/0001-07",
-      { accountType: "ALL", status: "ALL", period: null, limit: 200 },
+      { accountType: "ALL", status: "ALL", period: null, page: 1, pageSize: 50 },
     );
     expect(
       await screen.findByRole("table", {
@@ -143,7 +155,7 @@ describe("FinancialPage (Movimento / Financeiro)", () => {
         code: "ORACLE_QUERY_FAILED",
         message: "private schema internals",
       })
-      .mockResolvedValue([financialMovement]);
+      .mockResolvedValue(financialPage([financialMovement], 1));
     renderFinancial();
 
     await user.click(
@@ -173,9 +185,9 @@ describe("FinancialPage (Movimento / Financeiro)", () => {
       connection: connectedOracleResponse,
     });
     vi.mocked(getCompanies).mockResolvedValue([company]);
-    vi.mocked(getCompanyFinancialMovements).mockResolvedValue([
-      financialMovement,
-    ]);
+    vi.mocked(getCompanyFinancialMovements).mockResolvedValue(
+      financialPage([financialMovement], 1),
+    );
     renderFinancial();
 
     await user.click(
@@ -203,7 +215,8 @@ describe("FinancialPage (Movimento / Financeiro)", () => {
           startDate: "2026-01-05",
           endDate: "2026-02-10",
         },
-        limit: 200,
+        page: 1,
+        pageSize: 50,
       },
     );
   });
@@ -214,9 +227,9 @@ describe("FinancialPage (Movimento / Financeiro)", () => {
       connection: connectedOracleResponse,
     });
     vi.mocked(getCompanies).mockResolvedValue([company]);
-    vi.mocked(getCompanyFinancialMovements).mockResolvedValue([
-      financialMovement,
-    ]);
+    vi.mocked(getCompanyFinancialMovements).mockResolvedValue(
+      financialPage([financialMovement], 1),
+    );
     renderFinancial();
 
     await user.click(
@@ -263,7 +276,8 @@ describe("FinancialPage (Movimento / Financeiro)", () => {
           startDate: "2026-01-05",
           endDate: "2026-02-10",
         },
-        limit: 200,
+        page: 1,
+        pageSize: 50,
       },
     );
 
@@ -280,15 +294,101 @@ describe("FinancialPage (Movimento / Financeiro)", () => {
     ).toBeInTheDocument();
   });
 
+  it("paginates titles from the backend in pages of 50", async () => {
+    const user = userEvent.setup();
+    useOracleSessionStore.setState({
+      connection: connectedOracleResponse,
+    });
+    vi.mocked(getCompanies).mockResolvedValue([company]);
+    const allMovements = Array.from({ length: 120 }, (_, index) => ({
+      ...financialMovement,
+      documentId: `DOC-${String(index + 1).padStart(3, "0")}`,
+      clientName: `CLIENTE ${index + 1}`,
+      rowId: `ROWID-${index + 1}`,
+    }));
+    vi.mocked(getCompanyFinancialMovements).mockImplementation(
+      async (_companyId, filters) => {
+        const page = filters?.page ?? 1;
+        const pageSize = filters?.pageSize ?? 50;
+        return financialPage(
+          allMovements.slice((page - 1) * pageSize, page * pageSize),
+          allMovements.length,
+          page,
+        );
+      },
+    );
+    renderFinancial();
+
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Selecionar empresa SIAC SISTEMAS LTDA",
+      }),
+    );
+
+    const titleRows = () =>
+      within(
+        screen.getByRole("table", {
+          name: "Movimento financeiro da empresa selecionada",
+        }),
+      ).getAllByRole("row");
+
+    expect(await screen.findByText("DOC-001")).toBeInTheDocument();
+    expect(screen.getByText("DOC-050")).toBeInTheDocument();
+    expect(screen.queryByText("DOC-051")).not.toBeInTheDocument();
+    expect(titleRows()).toHaveLength(51);
+    expect(screen.getByText(/Página 1 de 3/)).toBeInTheDocument();
+    expect(screen.getByText(/1–50 de 120/)).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /anterior/i }),
+    ).toBeDisabled();
+
+    await user.click(screen.getByRole("button", { name: /próxima/i }));
+
+    expect(await screen.findByText("DOC-051")).toBeInTheDocument();
+    expect(screen.getByText("DOC-100")).toBeInTheDocument();
+    expect(screen.queryByText("DOC-050")).not.toBeInTheDocument();
+    expect(screen.queryByText("DOC-101")).not.toBeInTheDocument();
+    expect(screen.getByText(/Página 2 de 3/)).toBeInTheDocument();
+    expect(screen.getByText(/51–100 de 120/)).toBeInTheDocument();
+    expect(getCompanyFinancialMovements).toHaveBeenLastCalledWith(
+      "01.368.970/0001-07",
+      expect.objectContaining({ page: 2, pageSize: 50 }),
+    );
+
+    await user.click(screen.getByRole("button", { name: /próxima/i }));
+
+    expect(await screen.findByText("DOC-101")).toBeInTheDocument();
+    expect(screen.getByText("DOC-120")).toBeInTheDocument();
+    expect(titleRows()).toHaveLength(21);
+    expect(screen.getByText(/Página 3 de 3/)).toBeInTheDocument();
+    expect(screen.getByText(/101–120 de 120/)).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /próxima/i }),
+    ).toBeDisabled();
+
+    await user.click(screen.getByRole("button", { name: /anterior/i }));
+    expect(await screen.findByText("DOC-051")).toBeInTheDocument();
+    expect(screen.getByText(/Página 2 de 3/)).toBeInTheDocument();
+
+    await user.click(screen.getByLabelText(/Contas à Pagar/));
+
+    expect(await screen.findByText("DOC-001")).toBeInTheDocument();
+    expect(screen.getByText(/Página 1 de 3/)).toBeInTheDocument();
+    expect(getCompanyFinancialMovements).toHaveBeenLastCalledWith(
+      "01.368.970/0001-07",
+      expect.objectContaining({ accountType: "PAYABLE", page: 1 }),
+    );
+  });
+
   it("clears the company selection from the financial panel", async () => {
     const user = userEvent.setup();
     useOracleSessionStore.setState({
       connection: connectedOracleResponse,
     });
     vi.mocked(getCompanies).mockResolvedValue([company]);
-    vi.mocked(getCompanyFinancialMovements).mockResolvedValue([
-      financialMovement,
-    ]);
+    vi.mocked(getCompanyFinancialMovements).mockResolvedValue(
+      financialPage([financialMovement], 1),
+    );
     renderFinancial();
 
     await user.click(

@@ -19,14 +19,15 @@ use crate::application::dba::{
     normalize_username,
 };
 use crate::application::oracle::{
-    ActiveProduct, CompanyFinancialMovement, CompanyFinancialMovementsFilter, CompanySummary,
-    FinancialAccountTypeFilter, FinancialCreditDeletionResult, FinancialDocumentIdMode,
-    FinancialMovementAlteration, FinancialMovementWriteResult, FinancialPeriodDateType,
-    FinancialStatusFilter, MovementCleanupAnalysis, MovementCleanupResult, MovementCleanupTable,
-    OracleConnectionInfo, OracleCredentials, OracleDiagnostic, OracleRepository,
-    OracleRepositoryError, OracleSessionSnapshot, OracleSessionSnapshotError,
-    PROTECTED_MOVEMENT_TABLES, is_protected_movement_table, normalize_movement_table_name,
-    validate_session_snapshot,
+    ActiveProduct, CompanyFinancialMovement, CompanyFinancialMovementsFilter,
+    CompanyFinancialMovementsPage, CompanySummary, DEFAULT_COMPANY_FINANCIAL_PAGE,
+    DEFAULT_COMPANY_FINANCIAL_PAGE_SIZE, FinancialAccountTypeFilter, FinancialCreditDeletionResult,
+    FinancialDocumentIdMode, FinancialMovementAlteration, FinancialMovementWriteResult,
+    FinancialPeriodDateType, FinancialStatusFilter, MAX_COMPANY_FINANCIAL_PAGE,
+    MovementCleanupAnalysis, MovementCleanupResult, MovementCleanupTable, OracleConnectionInfo,
+    OracleCredentials, OracleDiagnostic, OracleRepository, OracleRepositoryError,
+    OracleSessionSnapshot, OracleSessionSnapshotError, PROTECTED_MOVEMENT_TABLES,
+    is_protected_movement_table, normalize_movement_table_name, validate_session_snapshot,
 };
 use crate::application::oracle_info::{
     OracleDatafile, OracleInfoRepository, OracleInfoRepositoryError, OracleInstanceInfo,
@@ -34,7 +35,6 @@ use crate::application::oracle_info::{
 };
 
 const ACTIVE_PRODUCTS_PREVIEW_LIMIT: i32 = 50;
-const COMPANY_FINANCIAL_MOVEMENTS_LIMIT: i32 = 200;
 const DBA_USERS_LIMIT: i32 = 1000;
 const DBA_SESSIONS_LIMIT: i32 = 1000;
 const ORACLE_PORT: u16 = 1521;
@@ -256,7 +256,12 @@ SELECT EMPRESA_ID, TIPO_CONTA, TIPO_DOC, CADASTRO_ID, COMPL, CLIENTE,
        DOCUMENTO_ID, PEDIDO_ID, VLR_TITULO, STATUS,
        DT_CADASTRAMENTO, DT_EMISSAO, DT_VENCTO, DT_BAIXA, ROW_ID
   FROM (
-        SELECT TO_CHAR(F.EMPRESA_ID) AS EMPRESA_ID,
+        SELECT ROWNUM AS RN,
+               EMPRESA_ID, TIPO_CONTA, TIPO_DOC, CADASTRO_ID, COMPL, CLIENTE,
+               DOCUMENTO_ID, PEDIDO_ID, VLR_TITULO, STATUS,
+               DT_CADASTRAMENTO, DT_EMISSAO, DT_VENCTO, DT_BAIXA, ROW_ID
+          FROM (
+                SELECT TO_CHAR(F.EMPRESA_ID) AS EMPRESA_ID,
                F.TIPO_CONTA,
                F.TIPO_DOC,
                TO_CHAR(F.CADASTRO_ID) AS CADASTRO_ID,
@@ -278,19 +283,32 @@ SELECT EMPRESA_ID, TIPO_CONTA, TIPO_DOC, CADASTRO_ID, COMPL, CLIENTE,
          WHERE F.EMPRESA_ID = :1
 "#;
 
-const COMPANY_FINANCIAL_MOVEMENTS_SQL_TAIL: &str = r#"
-         ORDER BY F.DT_VENCTO
-       )
- WHERE ROWNUM <= PLACEHOLDER_LIMIT
+/// Total for the same filters as the paged preview. The `LEFT JOIN` is kept
+/// so the count matches the rows the preview query can produce.
+const COMPANY_FINANCIAL_MOVEMENTS_COUNT_SQL_HEAD: &str = r#"
+SELECT COUNT(*) AS TOTAL_COUNT
+  FROM FINANCEIRO F
+  LEFT JOIN CADASTROS C
+    ON C.CADASTRO_ID = F.CADASTRO_ID
+   AND C.COMPL_CADASTRO_ID = F.COMPL_CADASTRO_ID
+ WHERE F.EMPRESA_ID = :1
 "#;
 
-/// Builds the fixed SQL + bind values for the filtered preview. Predicates
-/// derive only from the typed enums (never from free text); bind positions
-/// follow the order in which predicates are appended, and the row cap is
-/// always the last bind.
-fn company_financial_movements_query(
+const COMPANY_FINANCIAL_MOVEMENTS_SQL_TAIL: &str = r#"
+         ORDER BY F.DT_VENCTO, F.ROWID
+        )
+        )
+ WHERE RN > PLACEHOLDER_OFFSET AND RN <= PLACEHOLDER_END
+"#;
+
+/// Builds the fixed predicates + bind values shared by the paged preview
+/// and its total count, so both always describe the same filtered set.
+/// Predicates derive only from the typed enums (never from free text);
+/// bind positions follow the order in which predicates are appended
+/// (bind `:1` is always the company, prepended by the caller).
+fn company_financial_movements_predicates(
     filter: &CompanyFinancialMovementsFilter,
-) -> (String, Vec<CompanyFinancialMovementBind>) {
+) -> (Vec<String>, Vec<CompanyFinancialMovementBind>) {
     let mut predicates: Vec<String> = Vec::new();
     let mut binds: Vec<CompanyFinancialMovementBind> = Vec::new();
 
@@ -342,10 +360,32 @@ fn company_financial_movements_query(
         binds.push(CompanyFinancialMovementBind::Text(period.end_date.clone()));
     }
 
-    binds.push(CompanyFinancialMovementBind::Limit(
-        filter.limit.unwrap_or(COMPANY_FINANCIAL_MOVEMENTS_LIMIT),
-    ));
-    let limit_position = next_position(&binds) - 1;
+    (predicates, binds)
+}
+
+/// Builds the fixed SQL + bind values for one filtered page. The row
+/// window (`RN > offset AND RN <= end`) is always the last two binds; the
+/// service always sends a normalized filter, and the builder mirrors the
+/// same defaults/clamps defensively.
+fn company_financial_movements_query(
+    filter: &CompanyFinancialMovementsFilter,
+) -> (String, Vec<CompanyFinancialMovementBind>) {
+    let (predicates, mut binds) = company_financial_movements_predicates(filter);
+
+    let page = filter
+        .page
+        .unwrap_or(DEFAULT_COMPANY_FINANCIAL_PAGE)
+        .clamp(1, MAX_COMPANY_FINANCIAL_PAGE);
+    let page_size = filter
+        .page_size
+        .unwrap_or(DEFAULT_COMPANY_FINANCIAL_PAGE_SIZE)
+        .clamp(1, DEFAULT_COMPANY_FINANCIAL_PAGE_SIZE);
+    let offset = (page - 1) * page_size;
+    let end = offset + page_size;
+    let offset_position = binds.len() + 2;
+    let end_position = offset_position + 1;
+    binds.push(CompanyFinancialMovementBind::Limit(offset));
+    binds.push(CompanyFinancialMovementBind::Limit(end));
 
     let mut sql = String::with_capacity(
         COMPANY_FINANCIAL_MOVEMENTS_SQL_HEAD.len()
@@ -359,10 +399,62 @@ fn company_financial_movements_query(
     }
     sql.push_str(
         &COMPANY_FINANCIAL_MOVEMENTS_SQL_TAIL
-            .replace("PLACEHOLDER_LIMIT", &format!(":{limit_position}")),
+            .replace("PLACEHOLDER_OFFSET", &format!(":{offset_position}"))
+            .replace("PLACEHOLDER_END", &format!(":{end_position}")),
     );
 
     (sql, binds)
+}
+
+/// Builds the fixed SQL + bind values for the total of the same filtered
+/// set (no pagination binds).
+fn company_financial_movements_count_query(
+    filter: &CompanyFinancialMovementsFilter,
+) -> (String, Vec<CompanyFinancialMovementBind>) {
+    let (predicates, binds) = company_financial_movements_predicates(filter);
+
+    let mut sql = String::with_capacity(
+        COMPANY_FINANCIAL_MOVEMENTS_COUNT_SQL_HEAD.len()
+            + predicates.iter().map(|p| p.len() + 1).sum::<usize>(),
+    );
+    sql.push_str(COMPANY_FINANCIAL_MOVEMENTS_COUNT_SQL_HEAD);
+    for predicate in &predicates {
+        sql.push_str(predicate);
+        sql.push('\n');
+    }
+
+    (sql, binds)
+}
+
+/// Owned text copies for the `Text` binds of a financial-movements query
+/// (`Limit` binds reference the enum values directly).
+fn company_financial_owned_text_binds(
+    filter_binds: &[CompanyFinancialMovementBind],
+) -> Vec<String> {
+    filter_binds
+        .iter()
+        .map(|bind| match bind {
+            CompanyFinancialMovementBind::Text(value) => value.clone(),
+            CompanyFinancialMovementBind::Limit(_) => String::new(),
+        })
+        .collect()
+}
+
+/// Assembles the `ToSql` bind list for a financial-movements query: the
+/// company id first (always bind `:1`), then each filter bind in order.
+fn company_financial_movement_binds<'a>(
+    company_id: &'a String,
+    filter_binds: &'a [CompanyFinancialMovementBind],
+    owned_text_binds: &'a [String],
+) -> Vec<&'a dyn oracle::sql_type::ToSql> {
+    let mut binds: Vec<&dyn oracle::sql_type::ToSql> = vec![company_id];
+    for (bind, owned) in filter_binds.iter().zip(owned_text_binds.iter()) {
+        match bind {
+            CompanyFinancialMovementBind::Text(_) => binds.push(owned),
+            CompanyFinancialMovementBind::Limit(value) => binds.push(value),
+        }
+    }
+    binds
 }
 
 /// One bind value for the financial-movements query. The company id is
@@ -1239,7 +1331,7 @@ impl OracleRepository for OracleProductRepository {
         &self,
         company_id: String,
         filter: CompanyFinancialMovementsFilter,
-    ) -> Result<Vec<CompanyFinancialMovement>, OracleRepositoryError> {
+    ) -> Result<CompanyFinancialMovementsPage, OracleRepositoryError> {
         let pool = self
             .pool
             .read()
@@ -1260,21 +1352,30 @@ impl OracleRepository for OracleProductRepository {
                     ))
                 })?;
 
+            let page = filter.page.unwrap_or(DEFAULT_COMPANY_FINANCIAL_PAGE);
+            let page_size = filter
+                .page_size
+                .unwrap_or(DEFAULT_COMPANY_FINANCIAL_PAGE_SIZE);
+
+            let (count_sql, count_filter_binds) = company_financial_movements_count_query(&filter);
+            let count_owned_text_binds = company_financial_owned_text_binds(&count_filter_binds);
+            let count_binds = company_financial_movement_binds(
+                &company_id,
+                &count_filter_binds,
+                &count_owned_text_binds,
+            );
+            let total_count = connection
+                .query_row_as::<i64>(&count_sql, &count_binds[..])
+                .map_err(|error| {
+                    OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                        &error,
+                    ))
+                })?;
+
             let (sql, filter_binds) = company_financial_movements_query(&filter);
-            let mut binds: Vec<&dyn oracle::sql_type::ToSql> = vec![&company_id];
-            let owned_text_binds: Vec<String> = filter_binds
-                .iter()
-                .map(|bind| match bind {
-                    CompanyFinancialMovementBind::Text(value) => value.clone(),
-                    CompanyFinancialMovementBind::Limit(_) => String::new(),
-                })
-                .collect();
-            for (bind, owned) in filter_binds.iter().zip(owned_text_binds.iter()) {
-                match bind {
-                    CompanyFinancialMovementBind::Text(_) => binds.push(owned),
-                    CompanyFinancialMovementBind::Limit(value) => binds.push(value),
-                }
-            }
+            let owned_text_binds = company_financial_owned_text_binds(&filter_binds);
+            let binds =
+                company_financial_movement_binds(&company_id, &filter_binds, &owned_text_binds);
 
             let rows = connection
                 .query_as::<CompanyFinancialMovementRow>(&sql, &binds[..])
@@ -1284,48 +1385,56 @@ impl OracleRepository for OracleProductRepository {
                     ))
                 })?;
 
-            rows.map(|row| {
-                let (
-                    company_id,
-                    account_type,
-                    document_type,
-                    registration_id,
-                    complement_id,
-                    client_name,
-                    document_id,
-                    order_id,
-                    title_value,
-                    status,
-                    registration_date,
-                    issue_date,
-                    due_date,
-                    settlement_date,
-                    row_id,
-                ) = row.map_err(|error| {
-                    OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
-                        &error,
-                    ))
-                })?;
+            let items = rows
+                .map(|row| {
+                    let (
+                        company_id,
+                        account_type,
+                        document_type,
+                        registration_id,
+                        complement_id,
+                        client_name,
+                        document_id,
+                        order_id,
+                        title_value,
+                        status,
+                        registration_date,
+                        issue_date,
+                        due_date,
+                        settlement_date,
+                        row_id,
+                    ) = row.map_err(|error| {
+                        OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                            &error,
+                        ))
+                    })?;
 
-                Ok(CompanyFinancialMovement {
-                    company_id,
-                    account_type,
-                    document_type,
-                    registration_id,
-                    complement_id,
-                    client_name,
-                    document_id,
-                    order_id,
-                    title_value,
-                    status,
-                    registration_date,
-                    issue_date,
-                    due_date,
-                    settlement_date,
-                    row_id,
+                    Ok(CompanyFinancialMovement {
+                        company_id,
+                        account_type,
+                        document_type,
+                        registration_id,
+                        complement_id,
+                        client_name,
+                        document_id,
+                        order_id,
+                        title_value,
+                        status,
+                        registration_date,
+                        issue_date,
+                        due_date,
+                        settlement_date,
+                        row_id,
+                    })
                 })
+                .collect::<Result<Vec<_>, _>>()?;
+
+            Ok(CompanyFinancialMovementsPage {
+                items,
+                total_count,
+                page,
+                page_size,
             })
-            .collect()
         })
         .await
         .map_err(|_| OracleRepositoryError::QueryFailed)?
@@ -2442,10 +2551,10 @@ impl OracleInfoRepository for OracleProductRepository {
 #[cfg(test)]
 mod tests {
     use super::{
-        COMPANIES_SQL, COMPANY_FINANCIAL_MOVEMENTS_LIMIT, CompanyFinancialMovementBind,
-        DBA_SESSION_TO_KILL_SQL, DBA_USERS_SQL, ORACLE_DATAFILES_SQL, ORACLE_INSTANCE_INFO_SQL,
-        ORACLE_PARAMETERS_SQL, ORACLE_POOL_GET_MODE, ORACLE_POOL_MAX_CONNECTIONS,
-        ORACLE_TABLESPACE_SUMMARY_SQL, OracleProductRepository, clear_active_session,
+        COMPANIES_SQL, CompanyFinancialMovementBind, DBA_SESSION_TO_KILL_SQL, DBA_USERS_SQL,
+        ORACLE_DATAFILES_SQL, ORACLE_INSTANCE_INFO_SQL, ORACLE_PARAMETERS_SQL,
+        ORACLE_POOL_GET_MODE, ORACLE_POOL_MAX_CONNECTIONS, ORACLE_TABLESPACE_SUMMARY_SQL,
+        OracleProductRepository, clear_active_session, company_financial_movements_count_query,
         company_financial_movements_query, create_user_statements, disconnect_session_sql,
         drop_user_sql, ensure_not_current_session, kill_session_sql, make_connection_snapshot,
         next_oracle_generation, oracle_connect_string, oracle_error_diagnostic,
@@ -2630,8 +2739,9 @@ mod tests {
             "LEFT JOIN CADASTROS C",
             "WHERE F.EMPRESA_ID = :1",
             "AND F.TIPO_CONTA IN ('CR','CP')",
-            "ORDER BY F.DT_VENCTO",
-            "ROWNUM <= :2",
+            "ORDER BY F.DT_VENCTO, F.ROWID",
+            "ROWNUM AS RN",
+            "RN > :2 AND RN <= :3",
             "CADASTRO NÃO ENCONTRADO",
         ] {
             assert!(normalized.contains(expected), "query is missing {expected}");
@@ -2639,9 +2749,10 @@ mod tests {
 
         assert_eq!(
             binds,
-            vec![CompanyFinancialMovementBind::Limit(
-                COMPANY_FINANCIAL_MOVEMENTS_LIMIT
-            )]
+            vec![
+                CompanyFinancialMovementBind::Limit(0),
+                CompanyFinancialMovementBind::Limit(50),
+            ]
         );
         assert!(!normalized.contains("INSERT "));
         assert!(!normalized.contains("UPDATE "));
@@ -2660,7 +2771,8 @@ mod tests {
                 start_date: "2026-01-01".to_owned(),
                 end_date: "2026-12-31".to_owned(),
             }),
-            limit: None,
+            page: Some(2),
+            page_size: Some(50),
         });
         let normalized = sql.to_ascii_uppercase();
 
@@ -2668,7 +2780,7 @@ mod tests {
             "AND F.TIPO_CONTA = 'CR'",
             "AND F.STATUS IN ('B','C')",
             "AND TRUNC(F.DT_VENCTO) BETWEEN TO_DATE(:2, 'YYYY-MM-DD') AND TO_DATE(:3, 'YYYY-MM-DD')",
-            "ROWNUM <= :4",
+            "RN > :4 AND RN <= :5",
         ] {
             assert!(normalized.contains(expected), "query is missing {expected}");
         }
@@ -2678,9 +2790,53 @@ mod tests {
             vec![
                 CompanyFinancialMovementBind::Text("2026-01-01".to_owned()),
                 CompanyFinancialMovementBind::Text("2026-12-31".to_owned()),
-                CompanyFinancialMovementBind::Limit(COMPANY_FINANCIAL_MOVEMENTS_LIMIT),
+                CompanyFinancialMovementBind::Limit(50),
+                CompanyFinancialMovementBind::Limit(100),
             ]
         );
+        assert!(!normalized.contains("INSERT "));
+        assert!(!normalized.contains("UPDATE "));
+        assert!(!normalized.contains("DELETE "));
+        assert!(!normalized.contains("DROP "));
+    }
+
+    #[test]
+    fn company_financial_movements_count_query_reuses_the_same_predicates() {
+        let (sql, binds) =
+            company_financial_movements_count_query(&CompanyFinancialMovementsFilter {
+                account_type: FinancialAccountTypeFilter::Receivable,
+                status: FinancialStatusFilter::SettledOrCancelled,
+                period: Some(FinancialPeriodFilter {
+                    date_type: FinancialPeriodDateType::Due,
+                    start_date: "2026-01-01".to_owned(),
+                    end_date: "2026-12-31".to_owned(),
+                }),
+                page: Some(2),
+                page_size: Some(50),
+            });
+        let normalized = sql.to_ascii_uppercase();
+
+        for expected in [
+            "SELECT COUNT(*) AS TOTAL_COUNT",
+            "FROM FINANCEIRO F",
+            "LEFT JOIN CADASTROS C",
+            "WHERE F.EMPRESA_ID = :1",
+            "AND F.TIPO_CONTA = 'CR'",
+            "AND F.STATUS IN ('B','C')",
+            "AND TRUNC(F.DT_VENCTO) BETWEEN TO_DATE(:2, 'YYYY-MM-DD') AND TO_DATE(:3, 'YYYY-MM-DD')",
+        ] {
+            assert!(normalized.contains(expected), "query is missing {expected}");
+        }
+
+        assert_eq!(
+            binds,
+            vec![
+                CompanyFinancialMovementBind::Text("2026-01-01".to_owned()),
+                CompanyFinancialMovementBind::Text("2026-12-31".to_owned()),
+            ]
+        );
+        assert!(!normalized.contains("ORDER BY"));
+        assert!(!normalized.contains("RN >"));
         assert!(!normalized.contains("INSERT "));
         assert!(!normalized.contains("UPDATE "));
         assert!(!normalized.contains("DELETE "));

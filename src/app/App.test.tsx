@@ -35,7 +35,12 @@ vi.mock("@/infrastructure/tauri/commands", () => ({
   disconnectOracle: vi.fn(),
   getActiveProducts: vi.fn(),
   getCompanies: vi.fn().mockResolvedValue([]),
-  getCompanyFinancialMovements: vi.fn().mockResolvedValue([]),
+  getCompanyFinancialMovements: vi.fn().mockResolvedValue({
+    items: [],
+    totalCount: 0,
+    page: 1,
+    pageSize: 50,
+  }),
   analyzeMovementCleanup: vi.fn().mockResolvedValue({
     tables: [],
     protectedTables: [],
