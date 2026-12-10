@@ -493,7 +493,7 @@ export function AppShell({
 
         <div
           className={`relative flex h-[76px] shrink-0 items-center ${
-            isSidebarCollapsed ? "justify-center px-2" : "gap-3 px-6"
+            isSidebarCollapsed ? "justify-center gap-1 px-1" : "gap-3 px-6"
           }`}
         >
           <div className="grid size-10 shrink-0 place-items-center rounded-[var(--radius-control)] bg-primary text-primary-foreground shadow-sm ring-1 ring-primary-foreground/10">
@@ -509,6 +509,25 @@ export function AppShell({
               </p>
             </div>
           ) : null}
+          <Button
+            aria-controls="app-sidebar"
+            aria-expanded={!isSidebarCollapsed}
+            aria-label={
+              isSidebarCollapsed ? "Expandir sidebar" : "Retrair sidebar"
+            }
+            className={`sidebar-nav-item size-8 shrink-0 rounded-[var(--radius-control)] px-0 text-sidebar-foreground/70 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground dark:hover:bg-sidebar-accent ${
+              isSidebarCollapsed ? "" : "ml-auto"
+            }`}
+            onClick={() => setIsSidebarCollapsed((collapsed) => !collapsed)}
+            title={isSidebarCollapsed ? "Expandir sidebar" : "Retrair sidebar"}
+            variant="ghost"
+          >
+            {isSidebarCollapsed ? (
+              <PanelLeftOpen aria-hidden="true" className="shrink-0 size-4" />
+            ) : (
+              <PanelLeftClose aria-hidden="true" className="shrink-0 size-4" />
+            )}
+          </Button>
         </div>
 
         <div className={`relative ${isSidebarCollapsed ? "px-2" : "px-4"}`}>
@@ -535,7 +554,7 @@ export function AppShell({
                     <Button
                     aria-current={selected ? "page" : undefined}
                     aria-label={isSidebarCollapsed ? route.label : undefined}
-                    className={`sidebar-nav-item h-10 rounded-[var(--radius-control)] text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground ${
+                    className={`sidebar-nav-item h-10 rounded-[var(--radius-control)] text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground dark:hover:bg-sidebar-accent ${
                       isSidebarCollapsed
                         ? "w-full justify-center px-0"
                         : "flex-1 justify-start gap-3 px-3"
@@ -584,7 +603,7 @@ export function AppShell({
                         aria-controls={`sidebar-group-${route.id}`}
                         aria-expanded={isGroupExpanded}
                         aria-label={`${isGroupExpanded ? "Recolher" : "Expandir"} ${route.label}`}
-                        className="sidebar-nav-item size-10 shrink-0 rounded-[var(--radius-control)] px-0 text-sidebar-foreground/75 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+                        className="sidebar-nav-item size-10 shrink-0 rounded-[var(--radius-control)] px-0 text-sidebar-foreground/75 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground dark:hover:bg-sidebar-accent"
                         onClick={() => toggleGroup(route.id)}
                         title={`${isGroupExpanded ? "Recolher" : "Expandir"} ${route.label}`}
                         variant="ghost"
@@ -606,7 +625,7 @@ export function AppShell({
                         return (
                           <Button
                             aria-current={childSelected ? "page" : undefined}
-                            className={`sidebar-nav-item h-9 w-full justify-start gap-3 rounded-[var(--radius-control)] pr-3 pl-9 text-sm text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground ${
+                            className={`sidebar-nav-item h-9 w-full justify-start gap-3 rounded-[var(--radius-control)] pr-3 pl-9 text-sm text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground dark:hover:bg-sidebar-accent ${
                               childSelected
                                 ? "bg-sidebar-accent text-sidebar-accent-foreground"
                                 : "text-sidebar-foreground/65"
@@ -628,39 +647,8 @@ export function AppShell({
           </nav>
         </div>
 
-        <div
-          className={`relative mt-auto border-t border-sidebar-border pt-2 pb-2 ${
-            isSidebarCollapsed ? "px-2" : "px-4"
-          }`}
-        >
-          <Button
-            aria-controls="app-sidebar"
-            aria-expanded={!isSidebarCollapsed}
-            aria-label={
-              isSidebarCollapsed ? "Expandir sidebar" : "Retrair sidebar"
-            }
-            className={`sidebar-nav-item h-9 rounded-[var(--radius-control)] text-sidebar-foreground/75 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground ${
-              isSidebarCollapsed
-                ? "w-full justify-center px-0"
-                : "w-full justify-start gap-3 px-3"
-            }`}
-            onClick={() => setIsSidebarCollapsed((collapsed) => !collapsed)}
-            title={isSidebarCollapsed ? "Expandir sidebar" : "Retrair sidebar"}
-            variant="ghost"
-          >
-            {isSidebarCollapsed ? (
-              <PanelLeftOpen aria-hidden="true" className="shrink-0 size-4" />
-            ) : (
-              <PanelLeftClose aria-hidden="true" className="shrink-0 size-4" />
-            )}
-            {!isSidebarCollapsed ? (
-              <span className="flex-1 text-left">Retrair sidebar</span>
-            ) : null}
-          </Button>
-        </div>
-
         {!isSidebarCollapsed ? (
-        <div className="relative flex min-h-[52px] shrink-0 items-center justify-between gap-2 border-t border-sidebar-border px-6 py-2">
+        <div className="relative mt-auto flex min-h-[52px] shrink-0 items-center justify-between gap-2 border-t border-sidebar-border px-6 py-2">
           <div className="min-w-0">
             <span className="technical-label block text-[9px] tracking-[0.16em] text-sidebar-foreground/50 uppercase">
               Sessão local

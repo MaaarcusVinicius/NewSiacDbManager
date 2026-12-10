@@ -205,6 +205,9 @@ describe("AppShell", () => {
 
     expect(screen.getByRole("button", { name: "Conexão Oracle" })).toHaveClass(
       "sidebar-nav-item",
+      // Sem isto, o `dark:hover:bg-muted/50` do ghost vencia o fundo no
+      // escuro e o texto sumia em temas de acento claro (Catppuccin).
+      "dark:hover:bg-sidebar-accent",
     );
     expect(screen.getByRole("button", { name: "DBA Oracle" })).toHaveClass(
       "sidebar-nav-item",
@@ -242,9 +245,15 @@ describe("AppShell", () => {
     expect(sidebar).toHaveAttribute("data-sidebar-state", "expanded");
     expect(within(sidebar).getByText("Visão geral")).toBeInTheDocument();
 
-    await user.click(
-      screen.getByRole("button", { name: "Retrair sidebar" }),
-    );
+    const retractToggle = screen.getByRole("button", {
+      name: "Retrair sidebar",
+    });
+    // Toggle fica no topo, como ícone pequeno, sem texto visível.
+    expect(retractToggle).toHaveClass("size-8");
+    expect(retractToggle).not.toHaveTextContent("Retrair sidebar");
+    expect(retractToggle.parentElement).toHaveClass("h-[76px]");
+
+    await user.click(retractToggle);
 
     expect(sidebar).toHaveAttribute("data-sidebar-state", "collapsed");
     expect(sidebar).toHaveClass("md:w-[76px]");
@@ -265,9 +274,14 @@ describe("AppShell", () => {
     expect(overviewButton).toHaveAttribute("title", "Visão geral");
     expect(overviewButton).toHaveAttribute("aria-label", "Visão geral");
 
-    await user.click(
-      screen.getByRole("button", { name: "Expandir sidebar" }),
-    );
+    const expandToggle = screen.getByRole("button", {
+      name: "Expandir sidebar",
+    });
+    expect(expandToggle).toHaveClass("size-8");
+    expect(expandToggle).not.toHaveTextContent("Expandir sidebar");
+    expect(expandToggle.parentElement).toHaveClass("h-[76px]");
+
+    await user.click(expandToggle);
 
     expect(sidebar).toHaveAttribute("data-sidebar-state", "expanded");
     expect(sidebar).toHaveClass("md:w-[252px]");
