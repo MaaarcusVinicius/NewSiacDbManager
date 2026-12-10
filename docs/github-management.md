@@ -8,8 +8,8 @@ essas regras. Em caso de divergência, vale o `AGENTS.md`.
 ## Onde fica a estrutura
 
 Este projeto é a raiz do repositório Git `C:\SiacDBManager\NewSiacDbManager`
-(remote `MaaarcusVinicius/NewSiacDbManager`), isolado do antigo monorepo
-`C:\MyProjeto` pela migração da Issue #7 do repo antigo (subtree split do
+(remote `MaaarcusVinicius/NewSiacDbManager`), isolado do antigo
+monorepo pela migração da Issue #7 do repo antigo (subtree split do
 histórico desta subpasta). O GitHub só reconhece templates e workflows em
 `.github/` na **raiz do repositório**, portanto a estrutura fica em
 `C:\SiacDBManager\NewSiacDbManager\.github\`:
@@ -26,8 +26,8 @@ histórico desta subpasta). O GitHub só reconhece templates e workflows em
 
 A pasta `.github` está dentro do escopo do §1 do `AGENTS.md` (raiz deste
 projeto); o restante do projeto continua restrito a
-`C:\SiacDBManager\NewSiacDbManager`. A estrutura remanescente em
-`C:\MyProjeto\.github` pertence ao repo antigo e não deve ser alterada sem
+`C:\SiacDBManager\NewSiacDbManager`. A estrutura remanescente do repo
+antigo não deve ser alterada sem
 autorização explícita.
 
 ## Fluxo de trabalho

@@ -16,7 +16,7 @@
 | Tipo | Aplicação desktop Windows **VCL** (Delphi/Object Pascal) | `fontes/Agenda.dproj:5` (`FrameworkType=VCL`) |
 | Banco em runtime | **MySQL via FireDAC** (`DriverID=MySQL`, fixo) | `fontes/classe.conexao.pas` (`Tconexao.fnc_conectar_banco_dados`); `fontes/unit_dados.dfm:7` |
 | Versão do Delphi | Não declarada de forma inequívoca. `<ProjectVersion>20.1</ProjectVersion>` e personalidade `Delphi.Personality.12`, pacotes sufixo `29/290` — conjunto típico de RAD Studio 11.x. "Delphi 10.3" no `README.txt` refere-se à aula de referência, não ao projeto | `fontes/Agenda.dproj:4,221,76`; `README.txt` (raiz) |
-| Plataforma efetiva | **Win32/Debug** (única com saída redirecionada) | `fontes/Agenda.dproj:106-112` (saída absoluta `C:\MyProjeto\Agenda\OutPut\DCU\`, ícone `Agenda_Icon2.ico`) |
+| Plataforma efetiva | **Win32/Debug** (única com saída redirecionada) | `fontes/Agenda.dproj:106-112` (saída absoluta `Agenda\OutPut\DCU\`, ícone `Agenda_Icon2.ico`) |
 | Ponto de entrada | `fontes/Agenda.dpr` (67 linhas) | `fontes/Agenda.dpr:34-66` |
 
 ## 2. Estrutura de diretórios da origem

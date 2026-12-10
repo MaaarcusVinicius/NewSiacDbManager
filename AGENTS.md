@@ -3,7 +3,7 @@
 ## 1. Escopo do projeto
 
 - Altere somente `C:\SiacDBManager\NewSiacDbManager` (raiz deste repositório).
-- “Projeto old”, “projeto antigo” e “projeto Delphi” referem-se ao legado copiado para `C:\SiacDBManager` (fora deste repositório; a cópia original permanece em `C:\MyProjeto\SiacDBManager`); consulte-o apenas como referência.
+- “Projeto old”, “projeto antigo” e “projeto Delphi” referem-se ao legado em `C:\SiacDBManager`; consulte-o apenas como referência.
 - Altere o projeto antigo somente mediante solicitação explícita do usuário.
 
 ## 2. Ambiente e comandos
@@ -116,8 +116,8 @@ Complemento operacional das seções 7 a 10. O detalhamento completo está em
 `docs/github-management.md`.
 
 - Este projeto é a raiz do repositório Git `C:\SiacDBManager\NewSiacDbManager`
-  (remote `MaaarcusVinicius/NewSiacDbManager`), isolado do antigo monorepo
-  `C:\MyProjeto` desde a migração da Issue #7 do repo antigo (subtree split).
+  (remote `MaaarcusVinicius/NewSiacDbManager`), isolado do antigo
+  monorepo desde a migração da Issue #7 do repo antigo (subtree split).
   Como o GitHub só reconhece templates/workflows em `.github/` na raiz do
   repositório, a estrutura fica na raiz deste projeto, em `.github/`:
   - `ISSUE_TEMPLATE/config.yml` — Issues em branco desabilitadas; quatro
@@ -130,8 +130,8 @@ Complemento operacional das seções 7 a 10. O detalhamento completo está em
     validações do §2.
 - A pasta `.github` está dentro do escopo do §1 (raiz deste projeto); qualquer
   alteração fora de `C:\SiacDBManager\NewSiacDbManager` — inclusive no legado
-  em `C:\SiacDBManager` e na estrutura remanescente do repo antigo em
-  `C:\MyProjeto\.github` — continua dependendo de solicitação explícita.
+  em `C:\SiacDBManager` e na estrutura remanescente do repo antigo —
+  continua dependendo de solicitação explícita.
 - Labels `type:*`/`area:*` estão documentadas em `docs/github-management.md`;
   criá-las no repositório remoto é ação sobre o remoto e exige autorização
   (§10). O mesmo vale para proteção de branch e para executar o workflow
