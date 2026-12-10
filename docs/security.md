@@ -108,6 +108,26 @@
 - Mensagens IPC não incluem caminhos, SQL ou credenciais.
 - Logs locais não devem conter credenciais, SQL com valores ou dados pessoais.
 
+## Movimento / Movimentação
+
+- A limpeza usa os commands nomeados `analyze_movement_cleanup` e
+  `clean_movement_tables`; o WebView envia apenas nomes de tabelas,
+  validados no backend pela allowlist de identificadores Oracle, e o
+  adapter executa `DELETE` transacional (nunca o `TRUNCATE` legado).
+- As 122 tabelas reservadas fixas do legado são permanentes: não podem ser
+  removidas da proteção nem limpas, e a limpeza as rejeita na aplicação e
+  no adapter mesmo se enviadas pela interface.
+- As tabelas protegidas personalizadas (“Add Lista Protegida”, Issue #9)
+  são validadas, deduplicadas e limitadas a 500 por operação no backend;
+  um identificador inválido rejeita o lote inteiro sem efeito colateral.
+  Elas vivem **somente em memória na sessão** do backend Rust — nunca são
+  persistidas nem enviadas ao Oracle — e são limpas a cada
+  conectar/desconectar. A remoção afeta apenas entradas personalizadas.
+- Adicionar/remover personalizadas grava auditoria em
+  `financial-audit.jsonl` apenas com ação, contagem e resultado, sem nomes
+  de tabelas, SQL ou credenciais. Erros Oracle da análise/limpeza preservam
+  código e mensagem originais (§6 do `AGENTS.md`).
+
 ## Backup e restauração
 
 - Senha Oracle é digitada a cada operação, mantida apenas em memória controlada e nunca registrada em logs, auditoria, eventos, args ou comandos.

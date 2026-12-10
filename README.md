@@ -61,7 +61,9 @@ Para criar o instalador NSIS, execute `npm run tauri:build`.
   legada (`COMPL`, `ROWID`), confirmação, transação e auditoria.
 - **Movimento / Movimentação** analisa as tabelas do schema conectado,
   separa protegidas/deletáveis e limpa somente as deletáveis selecionadas,
-  sem `TRUNCATE`.
+  sem `TRUNCATE`. O botão **Add Lista Protegida** adiciona/remove (com
+  confirmação) tabelas protegidas personalizadas válidas só na sessão; as
+  122 reservadas fixas do legado são permanentes e nunca limpas.
 - Aparência: 44 temas (SIAC + presets do tweakcn), modo claro/escuro e fonte
   configurável, com preferências persistidas localmente.
 - Comunicação React/Rust implementada por `get_diagnostics` e pelo evento

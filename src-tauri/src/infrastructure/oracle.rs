@@ -24,10 +24,11 @@ use crate::application::oracle::{
     DEFAULT_COMPANY_FINANCIAL_PAGE_SIZE, FinancialAccountTypeFilter, FinancialCreditDeletionResult,
     FinancialDocumentIdMode, FinancialMovementAlteration, FinancialMovementWriteResult,
     FinancialPeriodDateType, FinancialStatusFilter, MAX_COMPANY_FINANCIAL_PAGE,
-    MovementCleanupAnalysis, MovementCleanupResult, MovementCleanupTable, OracleConnectionInfo,
-    OracleCredentials, OracleDiagnostic, OracleRepository, OracleRepositoryError,
-    OracleSessionSnapshot, OracleSessionSnapshotError, PROTECTED_MOVEMENT_TABLES,
-    is_protected_movement_table, normalize_movement_table_name, validate_session_snapshot,
+    MovementCleanupAnalysis, MovementCleanupResult, MovementCleanupTable,
+    MovementProtectedTablesResult, OracleConnectionInfo, OracleCredentials, OracleDiagnostic,
+    OracleRepository, OracleRepositoryError, OracleSessionSnapshot, OracleSessionSnapshotError,
+    is_protected_movement_table, merged_movement_protected_tables, normalize_movement_table_name,
+    validate_session_snapshot,
 };
 use crate::application::oracle_info::{
     OracleDatafile, OracleInfoRepository, OracleInfoRepositoryError, OracleInstanceInfo,
@@ -845,6 +846,11 @@ pub struct OracleProductRepository {
     connection_gate: Arc<Mutex<()>>,
     user_creation_gate: Arc<Mutex<()>>,
     audit_dir: Option<PathBuf>,
+    /// Session-custom protected tables (legacy “Add Lista Protegida”):
+    /// in memory only, cleared on every successful connect/disconnect.
+    /// The fixed reserved list (`PROTECTED_MOVEMENT_TABLES`) is separate
+    /// and can never be changed through this list.
+    custom_protected_tables: Arc<RwLock<Vec<String>>>,
 }
 
 impl OracleProductRepository {
@@ -855,7 +861,20 @@ impl OracleProductRepository {
             connection_gate: Arc::new(Mutex::new(())),
             user_creation_gate: Arc::new(Mutex::new(())),
             audit_dir: None,
+            custom_protected_tables: Arc::new(RwLock::new(Vec::new())),
         }
+    }
+
+    async fn custom_protected_tables_snapshot(&self) -> Vec<String> {
+        self.custom_protected_tables.read().await.clone()
+    }
+
+    async fn clear_custom_protected_tables(&self) {
+        self.custom_protected_tables.write().await.clear();
+    }
+
+    async fn oracle_pool_is_connected(&self) -> bool {
+        self.pool.read().await.is_some()
     }
 
     pub fn with_audit_dir(mut self, audit_dir: PathBuf) -> Self {
@@ -1178,6 +1197,9 @@ impl OracleRepository for OracleProductRepository {
         drop(active_session);
         drop(pool_state);
         drop(previous_pool);
+        // A new Oracle session starts with no custom protected tables; a
+        // failed connect (early return above) keeps the previous list.
+        self.clear_custom_protected_tables().await;
 
         Ok(snapshot)
     }
@@ -1187,6 +1209,7 @@ impl OracleRepository for OracleProductRepository {
         let mut pool_state = self.pool.write().await;
         let mut active_session = self.active_session.write().await;
         clear_active_session(&mut active_session);
+        self.clear_custom_protected_tables().await;
         let _ = next_oracle_generation();
         let pool = pool_state.take();
         drop(active_session);
@@ -1794,6 +1817,7 @@ impl OracleRepository for OracleProductRepository {
             .as_ref()
             .cloned()
             .ok_or(OracleRepositoryError::NotConnected)?;
+        let custom_protected_tables = self.custom_protected_tables_snapshot().await;
 
         tokio::task::spawn_blocking(move || {
             let connection = pool.get().map_err(|error| {
@@ -1828,7 +1852,8 @@ impl OracleRepository for OracleProductRepository {
                 let Some(table_name) = normalize_movement_table_name(&table_name) else {
                     continue;
                 };
-                let protected_table = is_protected_movement_table(&table_name);
+                let protected_table = is_protected_movement_table(&table_name)
+                    || custom_protected_tables.contains(&table_name);
                 tables.push(MovementCleanupTable {
                     table_name,
                     row_count,
@@ -1845,13 +1870,12 @@ impl OracleRepository for OracleProductRepository {
                 }
             }
 
+            let protected_tables = merged_movement_protected_tables(&custom_protected_tables);
             Ok(MovementCleanupAnalysis {
+                protected_count: protected_tables.len(),
                 tables,
-                protected_tables: PROTECTED_MOVEMENT_TABLES
-                    .iter()
-                    .map(|name| (*name).to_owned())
-                    .collect(),
-                protected_count: PROTECTED_MOVEMENT_TABLES.len(),
+                protected_tables,
+                custom_protected_tables,
                 deletable_count,
                 deletable_row_count: deletable_rows.to_string(),
             })
@@ -1873,6 +1897,7 @@ impl OracleRepository for OracleProductRepository {
             .ok_or(OracleRepositoryError::NotConnected)?;
         let audit = self.clone();
         let audit_count = table_names.len();
+        let custom_protected_tables = self.custom_protected_tables_snapshot().await;
 
         let result = tokio::task::spawn_blocking(move || {
             let connection = pool.get().map_err(|error| {
@@ -1890,7 +1915,9 @@ impl OracleRepository for OracleProductRepository {
             let mut cleaned_tables = 0usize;
             let write_result: Result<(), OracleRepositoryError> = (|| {
                 for table_name in &table_names {
-                    if is_protected_movement_table(table_name) {
+                    if is_protected_movement_table(table_name)
+                        || custom_protected_tables.contains(table_name)
+                    {
                         return Err(OracleRepositoryError::QueryFailed);
                     }
                     let statement = connection
@@ -1933,6 +1960,79 @@ impl OracleRepository for OracleProductRepository {
             deleted_rows,
             cleaned_tables,
         })
+    }
+
+    async fn add_movement_protected_tables(
+        &self,
+        table_names: Vec<String>,
+    ) -> Result<MovementProtectedTablesResult, OracleRepositoryError> {
+        if !self.oracle_pool_is_connected().await {
+            return Err(OracleRepositoryError::NotConnected);
+        }
+
+        let mut added_count = 0usize;
+        let custom_protected_tables = {
+            let mut custom = self.custom_protected_tables.write().await;
+            for table_name in &table_names {
+                // Reserved (fixed) names are already protected; never copy
+                // them into the removable custom list.
+                if is_protected_movement_table(table_name) || custom.contains(table_name) {
+                    continue;
+                }
+                custom.push(table_name.clone());
+                added_count += 1;
+            }
+            custom.clone()
+        };
+
+        self.append_financial_audit(
+            "add_movement_protected_tables",
+            "schema",
+            &[],
+            added_count,
+            "success",
+        );
+
+        Ok(MovementProtectedTablesResult {
+            custom_protected_tables,
+            added_count,
+            removed_count: 0,
+        })
+    }
+
+    async fn remove_movement_protected_tables(
+        &self,
+        table_names: Vec<String>,
+    ) -> Result<MovementProtectedTablesResult, OracleRepositoryError> {
+        if !self.oracle_pool_is_connected().await {
+            return Err(OracleRepositoryError::NotConnected);
+        }
+
+        let (custom_protected_tables, removed_count) = {
+            let mut custom = self.custom_protected_tables.write().await;
+            let before = custom.len();
+            custom.retain(|table_name| !table_names.contains(table_name));
+            let removed_count = before - custom.len();
+            (custom.clone(), removed_count)
+        };
+
+        self.append_financial_audit(
+            "remove_movement_protected_tables",
+            "schema",
+            &[],
+            removed_count,
+            "success",
+        );
+
+        Ok(MovementProtectedTablesResult {
+            custom_protected_tables,
+            added_count: 0,
+            removed_count,
+        })
+    }
+
+    async fn movement_custom_protected_tables(&self) -> Result<Vec<String>, OracleRepositoryError> {
+        Ok(self.custom_protected_tables_snapshot().await)
     }
 }
 

@@ -1,6 +1,13 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Eraser, RefreshCw, SearchX } from "lucide-react";
+import {
+  AlertTriangle,
+  Eraser,
+  RefreshCw,
+  SearchX,
+  ShieldPlus,
+  Trash2,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -14,9 +21,12 @@ import { DataGrid } from "@/components/ui/data-grid";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ConfirmDialog } from "@/features/dba/components/ConfirmDialog";
+import { AddProtectedTablesDialog } from "@/features/movement/AddProtectedTablesDialog";
 import {
+  addMovementProtectedTables,
   analyzeMovementCleanup,
   cleanMovementTables,
+  removeMovementProtectedTables,
 } from "@/infrastructure/tauri/commands";
 import { normalizeIpcError } from "@/infrastructure/tauri/errors";
 import { useOracleSessionStore } from "@/stores/oracle-session-store";
@@ -47,6 +57,11 @@ export function MovementHistoryPage({
   const [selectedTables, setSelectedTables] = useState<string[]>([]);
   const [isConfirming, setIsConfirming] = useState(false);
   const [isCleaning, setIsCleaning] = useState(false);
+  const [isAddProtectedOpen, setIsAddProtectedOpen] = useState(false);
+  const [protectedToRemove, setProtectedToRemove] = useState<string | null>(
+    null,
+  );
+  const [isRemovingProtected, setIsRemovingProtected] = useState(false);
 
   const analysisQuery = useQuery({
     queryKey: ["movement-cleanup-analysis", connectionRevision],
@@ -57,6 +72,10 @@ export function MovementHistoryPage({
   });
 
   const analysis = analysisQuery.data;
+  const customProtectedTables = useMemo(
+    () => new Set(analysis?.customProtectedTables ?? []),
+    [analysis],
+  );
   const deletableTables = useMemo(
     () =>
       (analysis?.tables ?? []).filter(
@@ -129,6 +148,41 @@ export function MovementHistoryPage({
     }
   };
 
+  const handleAddProtectedTables = async (tableNames: string[]) => {
+    const result = await addMovementProtectedTables(tableNames);
+    await analysisQuery.refetch();
+    showToast({
+      title: "Tabelas protegidas atualizadas",
+      description:
+        result.addedCount > 0
+          ? `${result.addedCount} tabela(s) adicionada(s) à lista protegida desta sessão.`
+          : "Nenhuma tabela nova foi adicionada (duplicadas ou já reservadas).",
+    });
+  };
+
+  const handleRemoveProtectedTable = async () => {
+    if (!protectedToRemove || isRemovingProtected) return;
+    setIsRemovingProtected(true);
+    try {
+      const result = await removeMovementProtectedTables([protectedToRemove]);
+      setProtectedToRemove(null);
+      await analysisQuery.refetch();
+      showToast({
+        title: "Proteção personalizada removida",
+        description: `${result.removedCount} tabela(s) removida(s) da lista personalizada desta sessão.`,
+      });
+    } catch (error) {
+      setProtectedToRemove(null);
+      showToast({
+        title: "Falha ao remover tabela protegida",
+        description: normalizeIpcError(error),
+        variant: "destructive",
+      });
+    } finally {
+      setIsRemovingProtected(false);
+    }
+  };
+
   return (
     <section aria-labelledby="movement-history-title" className="space-y-6">
       <header className="max-w-3xl space-y-3">
@@ -173,6 +227,15 @@ export function MovementHistoryPage({
                 className={analysisQuery.isFetching ? "animate-spin motion-reduce:animate-none" : ""}
               />
               Analisar tabelas
+            </Button>
+            <Button
+              disabled={!connected || analysisQuery.isFetching}
+              onClick={() => setIsAddProtectedOpen(true)}
+              size="sm"
+              variant="outline"
+            >
+              <ShieldPlus aria-hidden="true" />
+              Add Lista Protegida
             </Button>
             <Button onClick={() => onOpenFinancial?.()} size="sm" variant="ghost">
               Abrir Financeiro
@@ -348,7 +411,8 @@ export function MovementHistoryPage({
           <CardHeader className="border-b border-border/70">
             <CardTitle className="text-xl">Tabelas protegidas</CardTitle>
             <CardDescription>
-              Lista fixa do legado. Estas tabelas nunca são limpas por esta tela.
+              Lista reservada fixa do legado acrescida das personalizadas
+              desta sessão. Estas tabelas nunca são limpas por esta tela.
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -370,17 +434,40 @@ export function MovementHistoryPage({
                   <tr>
                     <th scope="col">Tabela protegida</th>
                     <th scope="col">Origem</th>
+                    <th scope="col">Ações</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {(analysis?.protectedTables ?? []).map((tableName) => (
-                    <tr key={tableName}>
-                      <td className="font-medium">{tableName}</td>
-                      <td>
-                        <Badge variant="secondary">Protegida</Badge>
-                      </td>
-                    </tr>
-                  ))}
+                  {(analysis?.protectedTables ?? []).map((tableName) => {
+                    const isCustom = customProtectedTables.has(tableName);
+                    return (
+                      <tr key={tableName}>
+                        <td className="font-medium">{tableName}</td>
+                        <td>
+                          {isCustom ? (
+                            <Badge variant="outline">Personalizada</Badge>
+                          ) : (
+                            <Badge variant="secondary">Protegida</Badge>
+                          )}
+                        </td>
+                        <td>
+                          {isCustom ? (
+                            <Button
+                              aria-label={`Remover proteção de ${tableName}`}
+                              disabled={isRemovingProtected}
+                              onClick={() => setProtectedToRemove(tableName)}
+                              size="sm"
+                              type="button"
+                              variant="ghost"
+                            >
+                              <Trash2 aria-hidden="true" />
+                              Remover
+                            </Button>
+                          ) : null}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </DataGrid>
             )}
@@ -409,6 +496,11 @@ export function MovementHistoryPage({
               Se uma tabela falhar, a transação inteira é revertida e o erro
               Oracle original é exibido para diagnóstico.
             </p>
+            <p>
+              As tabelas protegidas personalizadas valem somente nesta
+              sessão; apenas elas podem ser removidas da lista. As reservadas
+              do legado são permanentes.
+            </p>
           </CardContent>
         </Card>
       </div>
@@ -421,6 +513,24 @@ export function MovementHistoryPage({
           onCancel={() => !isCleaning && setIsConfirming(false)}
           onConfirm={() => void handleClean()}
           title="Limpar movimentação"
+        />
+      ) : null}
+
+      {isAddProtectedOpen ? (
+        <AddProtectedTablesDialog
+          onClose={() => setIsAddProtectedOpen(false)}
+          onConfirm={handleAddProtectedTables}
+        />
+      ) : null}
+
+      {protectedToRemove ? (
+        <ConfirmDialog
+          cancelLabel="Cancelar"
+          confirmLabel="Remover proteção"
+          description={`Remover ${protectedToRemove} da lista protegida personalizada desta sessão? A tabela voltará a ser deletável nas próximas análises. As tabelas reservadas do legado não podem ser removidas.`}
+          onCancel={() => !isRemovingProtected && setProtectedToRemove(null)}
+          onConfirm={() => void handleRemoveProtectedTable()}
+          title="Remover proteção personalizada"
         />
       ) : null}
     </section>

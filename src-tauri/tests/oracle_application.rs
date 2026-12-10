@@ -11,9 +11,10 @@ use new_siac_db_manager_lib::application::oracle::{
     CompanyFinancialMovementsPage, CompanySummary, FinancialAccountTypeFilter,
     FinancialCreditDeletionResult, FinancialDocumentIdMode, FinancialMovementAlteration,
     FinancialMovementWriteResult, FinancialPeriodDateType, FinancialPeriodFilter,
-    FinancialStatusFilter, MovementCleanupAnalysis, MovementCleanupResult, OracleApplicationError,
-    OracleConnectionInfo, OracleCredentials, OracleRepository, OracleRepositoryError,
-    OracleService, OracleSessionSnapshot, OracleSessionSnapshotError, validate_session_snapshot,
+    FinancialStatusFilter, MovementCleanupAnalysis, MovementCleanupResult,
+    MovementProtectedTablesResult, OracleApplicationError, OracleConnectionInfo, OracleCredentials,
+    OracleRepository, OracleRepositoryError, OracleService, OracleSessionSnapshot,
+    OracleSessionSnapshotError, is_protected_movement_table, validate_session_snapshot,
 };
 
 fn session_snapshot_fixture() -> OracleSessionSnapshot {
@@ -36,6 +37,7 @@ struct FakeOracleRepository {
     connect_calls: Arc<AtomicUsize>,
     financial_company_ids: Arc<Mutex<Vec<String>>>,
     financial_filters: Arc<Mutex<Vec<CompanyFinancialMovementsFilter>>>,
+    custom_protected_tables: Arc<Mutex<Vec<String>>>,
 }
 
 impl OracleRepository for FakeOracleRepository {
@@ -133,6 +135,11 @@ impl OracleRepository for FakeOracleRepository {
         Ok(MovementCleanupAnalysis {
             tables: vec![],
             protected_tables: vec!["EMPRESAS".to_owned()],
+            custom_protected_tables: self
+                .custom_protected_tables
+                .lock()
+                .expect("custom protected tables lock")
+                .clone(),
             protected_count: 1,
             deletable_count: 0,
             deletable_row_count: "0".to_owned(),
@@ -147,6 +154,54 @@ impl OracleRepository for FakeOracleRepository {
             deleted_rows: 0,
             cleaned_tables: table_names.len(),
         })
+    }
+
+    async fn add_movement_protected_tables(
+        &self,
+        table_names: Vec<String>,
+    ) -> Result<MovementProtectedTablesResult, OracleRepositoryError> {
+        let mut custom = self
+            .custom_protected_tables
+            .lock()
+            .expect("custom protected tables lock");
+        let mut added_count = 0usize;
+        for table_name in &table_names {
+            if is_protected_movement_table(table_name) || custom.contains(table_name) {
+                continue;
+            }
+            custom.push(table_name.clone());
+            added_count += 1;
+        }
+        Ok(MovementProtectedTablesResult {
+            custom_protected_tables: custom.clone(),
+            added_count,
+            removed_count: 0,
+        })
+    }
+
+    async fn remove_movement_protected_tables(
+        &self,
+        table_names: Vec<String>,
+    ) -> Result<MovementProtectedTablesResult, OracleRepositoryError> {
+        let mut custom = self
+            .custom_protected_tables
+            .lock()
+            .expect("custom protected tables lock");
+        let before = custom.len();
+        custom.retain(|table_name| !table_names.contains(table_name));
+        Ok(MovementProtectedTablesResult {
+            removed_count: before - custom.len(),
+            custom_protected_tables: custom.clone(),
+            added_count: 0,
+        })
+    }
+
+    async fn movement_custom_protected_tables(&self) -> Result<Vec<String>, OracleRepositoryError> {
+        Ok(self
+            .custom_protected_tables
+            .lock()
+            .expect("custom protected tables lock")
+            .clone())
     }
 }
 
@@ -217,6 +272,7 @@ fn service() -> (
         connect_calls: Arc::clone(&connect_calls),
         financial_company_ids: Arc::clone(&financial_company_ids),
         financial_filters: Arc::clone(&financial_filters),
+        custom_protected_tables: Arc::new(Mutex::new(Vec::new())),
     };
 
     (
@@ -337,6 +393,7 @@ async fn maps_a_missing_oracle_session_to_a_typed_application_error() {
         connect_calls: Arc::new(AtomicUsize::new(0)),
         financial_company_ids: Arc::new(Mutex::new(Vec::new())),
         financial_filters: Arc::new(Mutex::new(Vec::new())),
+        custom_protected_tables: Arc::new(Mutex::new(Vec::new())),
     };
     let service = OracleService::new(repository);
 
@@ -355,6 +412,7 @@ async fn maps_a_missing_oracle_session_for_companies_to_a_typed_error() {
         connect_calls: Arc::new(AtomicUsize::new(0)),
         financial_company_ids: Arc::new(Mutex::new(Vec::new())),
         financial_filters: Arc::new(Mutex::new(Vec::new())),
+        custom_protected_tables: Arc::new(Mutex::new(Vec::new())),
     };
     let service = OracleService::new(repository);
 
@@ -552,6 +610,102 @@ async fn forwards_financial_writes_and_rejects_protected_cleanup_tables() {
         rejected,
         Err(OracleApplicationError::InvalidFilter)
     ));
+}
+
+fn service_with_custom_protected_tables(
+    custom_protected_tables: Vec<String>,
+) -> (OracleService<FakeOracleRepository>, Arc<Mutex<Vec<String>>>) {
+    let custom = Arc::new(Mutex::new(custom_protected_tables));
+    let repository = FakeOracleRepository {
+        connect_result: Err(OracleRepositoryError::Unavailable),
+        products_result: Err(OracleRepositoryError::NotConnected),
+        companies_result: Err(OracleRepositoryError::NotConnected),
+        financial_movements_result: Err(OracleRepositoryError::NotConnected),
+        connect_calls: Arc::new(AtomicUsize::new(0)),
+        financial_company_ids: Arc::new(Mutex::new(Vec::new())),
+        financial_filters: Arc::new(Mutex::new(Vec::new())),
+        custom_protected_tables: Arc::clone(&custom),
+    };
+    (OracleService::new(repository), custom)
+}
+
+#[tokio::test]
+async fn add_movement_protected_tables_normalizes_dedups_and_ignores_reserved() {
+    let (service, custom) = service_with_custom_protected_tables(vec![]);
+
+    let result = service
+        .add_movement_protected_tables(vec![
+            "  custom_a  ".to_owned(),
+            "CUSTOM_A".to_owned(),
+            "EMPRESAS".to_owned(),
+            "custom_b".to_owned(),
+        ])
+        .await
+        .expect("valid names are added as custom protected tables");
+
+    assert_eq!(result.added_count, 2);
+    assert_eq!(result.removed_count, 0);
+    assert_eq!(
+        result.custom_protected_tables,
+        ["CUSTOM_A".to_owned(), "CUSTOM_B".to_owned()]
+    );
+    assert_eq!(
+        custom.lock().expect("custom protected tables lock").clone(),
+        result.custom_protected_tables
+    );
+}
+
+#[tokio::test]
+async fn add_movement_protected_tables_rejects_invalid_identifier_without_side_effects() {
+    let (service, custom) = service_with_custom_protected_tables(vec!["KEEP_ME".to_owned()]);
+
+    let result = service
+        .add_movement_protected_tables(vec!["VALID_NAME".to_owned(), "BAD;TABLE".to_owned()])
+        .await;
+
+    assert!(matches!(result, Err(OracleApplicationError::InvalidFilter)));
+    assert_eq!(
+        custom.lock().expect("custom protected tables lock").clone(),
+        ["KEEP_ME".to_owned()]
+    );
+}
+
+#[tokio::test]
+async fn remove_movement_protected_tables_only_removes_custom_entries() {
+    let (service, custom) =
+        service_with_custom_protected_tables(vec!["CUSTOM_A".to_owned(), "CUSTOM_B".to_owned()]);
+
+    let result = service
+        .remove_movement_protected_tables(vec!["custom_a".to_owned(), "EMPRESAS".to_owned()])
+        .await
+        .expect("custom entries can be removed");
+
+    assert_eq!(result.removed_count, 1);
+    assert_eq!(result.added_count, 0);
+    assert_eq!(result.custom_protected_tables, ["CUSTOM_B".to_owned()]);
+    assert_eq!(
+        custom.lock().expect("custom protected tables lock").clone(),
+        ["CUSTOM_B".to_owned()]
+    );
+}
+
+#[tokio::test]
+async fn clean_movement_tables_rejects_session_custom_protected_tables() {
+    let (service, _) = service_with_custom_protected_tables(vec!["CUSTOM_A".to_owned()]);
+
+    let rejected = service
+        .clean_movement_tables(vec!["CUSTOM_A".to_owned()])
+        .await;
+    assert!(matches!(
+        rejected,
+        Err(OracleApplicationError::InvalidFilter)
+    ));
+
+    let accepted = service
+        .clean_movement_tables(vec!["OTHER_TABLE".to_owned()])
+        .await
+        .expect("non-protected tables still delegate to the repository");
+    assert_eq!(accepted.cleaned_tables, 1);
 }
 
 #[tokio::test]

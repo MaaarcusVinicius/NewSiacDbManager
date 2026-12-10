@@ -252,6 +252,7 @@ pub struct MovementCleanupTable {
 pub struct MovementCleanupAnalysis {
     pub tables: Vec<MovementCleanupTable>,
     pub protected_tables: Vec<String>,
+    pub custom_protected_tables: Vec<String>,
     pub protected_count: usize,
     pub deletable_count: usize,
     pub deletable_row_count: String,
@@ -262,6 +263,18 @@ pub struct MovementCleanupAnalysis {
 pub struct MovementCleanupResult {
     pub deleted_rows: i64,
     pub cleaned_tables: usize,
+}
+
+/// Outcome of adding/removing session-custom protected tables (legacy
+/// “Add Lista Protegida”): the effective custom list after the change plus
+/// how many entries were actually added/removed. Reserved (fixed) tables
+/// are never part of the custom list and can never be removed from it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MovementProtectedTablesResult {
+    pub custom_protected_tables: Vec<String>,
+    pub added_count: usize,
+    pub removed_count: usize,
 }
 
 /// Validates a `YYYY-MM-DD` calendar date (strict shape + real day/month).
@@ -480,6 +493,42 @@ pub fn is_protected_movement_table(table_name: &str) -> bool {
     PROTECTED_MOVEMENT_TABLES.contains(&table_name)
 }
 
+/// Effective protected set for the movement cleanup: the fixed reserved
+/// list plus the session-custom tables, deduplicated (reserved first, in
+/// their fixed order, then custom tables in insertion order).
+pub fn merged_movement_protected_tables(custom_protected_tables: &[String]) -> Vec<String> {
+    let mut merged: Vec<String> = PROTECTED_MOVEMENT_TABLES
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect();
+    for table_name in custom_protected_tables {
+        if !merged.contains(table_name) {
+            merged.push(table_name.clone());
+        }
+    }
+    merged
+}
+
+/// Validates/normalizes operator-supplied protected-table names for the
+/// add/remove use cases: same identifier allowlist as the cleanup,
+/// deduplicated, bounded. Any invalid entry rejects the whole request.
+fn normalize_movement_protected_names(
+    table_names: &[String],
+) -> Result<Vec<String>, OracleApplicationError> {
+    if table_names.is_empty() || table_names.len() > 500 {
+        return Err(OracleApplicationError::InvalidFilter);
+    }
+    let mut normalized: Vec<String> = Vec::with_capacity(table_names.len());
+    for table_name in table_names {
+        let normalized_name = normalize_movement_table_name(table_name)
+            .ok_or(OracleApplicationError::InvalidFilter)?;
+        if !normalized.contains(&normalized_name) {
+            normalized.push(normalized_name);
+        }
+    }
+    Ok(normalized)
+}
+
 /// Validates/normalizes one Oracle `ROWID` returned by our own preview.
 /// The WebView may echo it back for a batch write, so it is treated as an
 /// opaque identifier: trimmed, non-empty, bounded and control-free.
@@ -655,6 +704,20 @@ pub trait OracleRepository: Send + Sync {
         &self,
         table_names: Vec<String>,
     ) -> impl Future<Output = Result<MovementCleanupResult, OracleRepositoryError>> + Send + '_;
+    /// Session-custom protected tables (legacy “Add Lista Protegida” list);
+    /// in memory only, cleared on disconnect/connect. Names are already
+    /// normalized by the application boundary.
+    fn add_movement_protected_tables(
+        &self,
+        table_names: Vec<String>,
+    ) -> impl Future<Output = Result<MovementProtectedTablesResult, OracleRepositoryError>> + Send + '_;
+    fn remove_movement_protected_tables(
+        &self,
+        table_names: Vec<String>,
+    ) -> impl Future<Output = Result<MovementProtectedTablesResult, OracleRepositoryError>> + Send + '_;
+    fn movement_custom_protected_tables(
+        &self,
+    ) -> impl Future<Output = Result<Vec<String>, OracleRepositoryError>> + Send + '_;
 }
 
 #[derive(Clone)]
@@ -827,9 +890,48 @@ where
                 normalized.push(normalized_name);
             }
         }
+        let custom_protected_tables = self
+            .repository
+            .movement_custom_protected_tables()
+            .await
+            .map_err(map_cleanup_repository_error)?;
+        if normalized
+            .iter()
+            .any(|name| custom_protected_tables.contains(name))
+        {
+            return Err(OracleApplicationError::InvalidFilter);
+        }
 
         self.repository
             .clean_movement_tables(normalized)
+            .await
+            .map_err(map_cleanup_repository_error)
+    }
+
+    /// Adds session-custom protected tables (legacy “Add Lista
+    /// Protegida”). Identifiers are validated at this boundary; names that
+    /// are already reserved (fixed) or already custom are ignored by the
+    /// repository, so the reserved set can never be weakened or duplicated.
+    pub async fn add_movement_protected_tables(
+        &self,
+        table_names: Vec<String>,
+    ) -> Result<MovementProtectedTablesResult, OracleApplicationError> {
+        let normalized = normalize_movement_protected_names(&table_names)?;
+        self.repository
+            .add_movement_protected_tables(normalized)
+            .await
+            .map_err(map_cleanup_repository_error)
+    }
+
+    /// Removes session-custom protected tables. Only custom entries can be
+    /// removed; reserved (fixed) tables are unaffected even if named here.
+    pub async fn remove_movement_protected_tables(
+        &self,
+        table_names: Vec<String>,
+    ) -> Result<MovementProtectedTablesResult, OracleApplicationError> {
+        let normalized = normalize_movement_protected_names(&table_names)?;
+        self.repository
+            .remove_movement_protected_tables(normalized)
             .await
             .map_err(map_cleanup_repository_error)
     }

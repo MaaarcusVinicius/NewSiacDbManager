@@ -44,10 +44,13 @@ vi.mock("@/infrastructure/tauri/commands", () => ({
   analyzeMovementCleanup: vi.fn().mockResolvedValue({
     tables: [],
     protectedTables: [],
+    customProtectedTables: [],
     protectedCount: 0,
     deletableCount: 0,
     deletableRowCount: "0",
   }),
+  addMovementProtectedTables: vi.fn(),
+  removeMovementProtectedTables: vi.fn(),
   getDbaUsers: vi.fn().mockResolvedValue([]),
   dropOracleUser: vi.fn(),
   getOracleInstanceInfo: vi.fn().mockResolvedValue({

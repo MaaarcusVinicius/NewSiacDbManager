@@ -3,15 +3,19 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  addMovementProtectedTables,
   analyzeMovementCleanup,
   cleanMovementTables,
+  removeMovementProtectedTables,
 } from "@/infrastructure/tauri/commands";
 import { useOracleSessionStore } from "@/stores/oracle-session-store";
 import { MovementHistoryPage } from "./MovementHistoryPage";
 
 vi.mock("@/infrastructure/tauri/commands", () => ({
+  addMovementProtectedTables: vi.fn(),
   analyzeMovementCleanup: vi.fn(),
   cleanMovementTables: vi.fn(),
+  removeMovementProtectedTables: vi.fn(),
 }));
 
 const connectedOracleResponse = {
@@ -55,6 +59,7 @@ describe("MovementHistoryPage (Movimento / Movimentação)", () => {
         { tableName: "MOVIMENTO_C", rowCount: "8", protectedTable: false },
       ],
       protectedTables: ["EMPRESAS"],
+      customProtectedTables: [],
       protectedCount: 120,
       deletableCount: 3,
       deletableRowCount: "50",
@@ -88,6 +93,164 @@ describe("MovementHistoryPage (Movimento / Movimentação)", () => {
     );
 
     expect(cleanMovementTables).toHaveBeenCalledWith(["MOVIMENTO_A"]);
+  });
+
+  it("adds a custom protected table from the dialog and refreshes the analysis", async () => {
+    const user = userEvent.setup();
+    useOracleSessionStore.setState({ connection: connectedOracleResponse });
+    vi.mocked(analyzeMovementCleanup)
+      .mockResolvedValueOnce({
+        tables: [
+          { tableName: "EMPRESAS", rowCount: "1", protectedTable: true },
+          { tableName: "MOVIMENTO_A", rowCount: "42", protectedTable: false },
+        ],
+        protectedTables: ["EMPRESAS"],
+        customProtectedTables: [],
+        protectedCount: 120,
+        deletableCount: 1,
+        deletableRowCount: "42",
+      })
+      .mockResolvedValue({
+        tables: [
+          { tableName: "EMPRESAS", rowCount: "1", protectedTable: true },
+          { tableName: "MOVIMENTO_A", rowCount: "42", protectedTable: true },
+        ],
+        protectedTables: ["EMPRESAS", "MOVIMENTO_A"],
+        customProtectedTables: ["MOVIMENTO_A"],
+        protectedCount: 121,
+        deletableCount: 0,
+        deletableRowCount: "0",
+      });
+    vi.mocked(addMovementProtectedTables).mockResolvedValue({
+      customProtectedTables: ["MOVIMENTO_A"],
+      addedCount: 1,
+      removedCount: 0,
+    });
+    renderPage();
+
+    expect(
+      await screen.findByRole("checkbox", {
+        name: "Selecionar tabela MOVIMENTO_A",
+      }),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: "Add Lista Protegida" }),
+    );
+
+    const confirmButton = await screen.findByRole("button", {
+      name: "Adicionar à lista protegida",
+    });
+    expect(confirmButton).toBeDisabled();
+
+    await user.type(
+      screen.getByLabelText("Tabelas para proteger (uma por linha)"),
+      "MOVIMENTO_A",
+    );
+    await user.click(confirmButton);
+
+    expect(addMovementProtectedTables).toHaveBeenCalledWith(["MOVIMENTO_A"]);
+    expect(await screen.findByText("Personalizada")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("checkbox", {
+        name: "Selecionar tabela MOVIMENTO_A",
+      }),
+    ).not.toBeInTheDocument();
+    // Regression: the dialog must close after a successful add.
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("keeps the dialog open showing the backend error when adding fails", async () => {
+    const user = userEvent.setup();
+    useOracleSessionStore.setState({ connection: connectedOracleResponse });
+    vi.mocked(analyzeMovementCleanup).mockResolvedValue({
+      tables: [
+        { tableName: "MOVIMENTO_A", rowCount: "42", protectedTable: false },
+      ],
+      protectedTables: ["EMPRESAS"],
+      customProtectedTables: [],
+      protectedCount: 120,
+      deletableCount: 1,
+      deletableRowCount: "42",
+    });
+    vi.mocked(addMovementProtectedTables).mockRejectedValue({
+      code: "ORACLE_INVALID_FILTER",
+      message: "ORACLE_INVALID_FILTER",
+    });
+    renderPage();
+
+    await user.click(
+      await screen.findByRole("button", { name: "Add Lista Protegida" }),
+    );
+    await user.type(
+      screen.getByLabelText("Tabelas para proteger (uma por linha)"),
+      "BAD;TABLE",
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Adicionar à lista protegida" }),
+    );
+
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Cancelar" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("removes only a custom protected table after confirmation", async () => {
+    const user = userEvent.setup();
+    useOracleSessionStore.setState({ connection: connectedOracleResponse });
+    vi.mocked(analyzeMovementCleanup)
+      .mockResolvedValueOnce({
+        tables: [
+          { tableName: "EMPRESAS", rowCount: "1", protectedTable: true },
+          { tableName: "CUSTOM_A", rowCount: "5", protectedTable: true },
+          { tableName: "MOVIMENTO_A", rowCount: "42", protectedTable: false },
+        ],
+        protectedTables: ["EMPRESAS", "CUSTOM_A"],
+        customProtectedTables: ["CUSTOM_A"],
+        protectedCount: 121,
+        deletableCount: 1,
+        deletableRowCount: "42",
+      })
+      .mockResolvedValue({
+        tables: [
+          { tableName: "EMPRESAS", rowCount: "1", protectedTable: true },
+          { tableName: "CUSTOM_A", rowCount: "5", protectedTable: false },
+          { tableName: "MOVIMENTO_A", rowCount: "42", protectedTable: false },
+        ],
+        protectedTables: ["EMPRESAS"],
+        customProtectedTables: [],
+        protectedCount: 120,
+        deletableCount: 2,
+        deletableRowCount: "47",
+      });
+    vi.mocked(removeMovementProtectedTables).mockResolvedValue({
+      customProtectedTables: [],
+      addedCount: 0,
+      removedCount: 1,
+    });
+    renderPage();
+
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Remover proteção de CUSTOM_A",
+      }),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Remover proteção" }),
+    );
+
+    expect(removeMovementProtectedTables).toHaveBeenCalledWith(["CUSTOM_A"]);
+    expect(
+      await screen.findByRole("checkbox", {
+        name: "Selecionar tabela CUSTOM_A",
+      }),
+    ).toBeInTheDocument();
+    // Reserved tables keep no removal action.
+    expect(
+      screen.queryByRole("button", { name: "Remover proteção de EMPRESAS" }),
+    ).not.toBeInTheDocument();
   });
 
   it("guides to Oracle connection when disconnected", async () => {

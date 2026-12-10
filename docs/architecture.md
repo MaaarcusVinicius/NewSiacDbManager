@@ -72,7 +72,12 @@ React (Presentation)
   (tipo/status/período), modo Deletar/Alterar, exclusão/alteração em lote,
   créditos e a grade legada com `COMPL`/`ROWID`; Movimentação concentra a
   análise de tabelas do schema conectado, a lista de protegidas/deletáveis e
-  a limpeza das tabelas selecionadas.
+  a limpeza das tabelas selecionadas. As protegidas efetivas são as 122
+  reservadas fixas do legado (`PROTECTED_MOVEMENT_TABLES`, deduplicadas)
+  acrescidas das personalizadas da sessão (“Add Lista Protegida”, Issue #9),
+  adicionáveis/removíveis na tela e mantidas somente em memória no backend
+  Rust (limpas ao conectar/desconectar); a limpeza rejeita reservadas e
+  personalizadas no boundary da aplicação e no adapter Oracle.
 - O submenu Usuários Oracle mantém a tela atual de usuários e sessões. O submenu
   irmão Informações Oracle organiza instância, parâmetros, tablespaces e arquivos
   de dados em abas. Após conexão direta ou salva, as quatro consultas são
