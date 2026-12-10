@@ -1,5 +1,3 @@
-import { useState } from "react";
-import type { FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowUpRight,
@@ -13,9 +11,6 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DataGrid } from "@/components/ui/data-grid";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Select } from "@/components/ui/select";
 import {
   Card,
   CardContent,
@@ -24,18 +19,8 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import type { AppView } from "@/app/routes";
-import {
-  getCompanies,
-  getCompanyFinancialMovements,
-} from "@/infrastructure/tauri/commands";
-import type {
-  CompanyFinancialMovement,
-  CompanyFinancialMovementsFilters,
-  CompanySummary,
-  FinancialAccountTypeFilter,
-  FinancialPeriodDateType,
-  FinancialStatusFilter,
-} from "@/infrastructure/tauri/commands";
+import { getCompanies } from "@/infrastructure/tauri/commands";
+import type { CompanySummary } from "@/infrastructure/tauri/commands";
 import { normalizeIpcError } from "@/infrastructure/tauri/errors";
 import { useCompanySelectionStore } from "@/stores/company-selection-store";
 import { useOracleSessionStore } from "@/stores/oracle-session-store";
@@ -144,349 +129,6 @@ function CompanyRow({ company }: { company: CompanySummary }) {
   );
 }
 
-function FinancialMovementRow({
-  movement,
-}: {
-  movement: CompanyFinancialMovement;
-}) {
-  return (
-    <tr className="transition-colors hover:bg-muted/50">
-      <td className="technical-label whitespace-nowrap text-xs">
-        {displayValue(movement.accountType)}
-      </td>
-      <td className="technical-label whitespace-nowrap text-xs">
-        {displayValue(movement.documentType)}
-      </td>
-      <td className="min-w-44 text-sm">{displayValue(movement.clientName)}</td>
-      <td className="technical-label whitespace-nowrap text-xs tabular-nums">
-        {displayValue(movement.documentId)}
-      </td>
-      <td className="technical-label whitespace-nowrap text-xs tabular-nums">
-        {displayValue(movement.orderId)}
-      </td>
-      <td className="technical-label text-right text-sm tabular-nums">
-        {displayValue(movement.titleValue)}
-      </td>
-      <td className="technical-label whitespace-nowrap text-xs">
-        {displayValue(movement.status)}
-      </td>
-      <td className="technical-label whitespace-nowrap text-xs">
-        {displayValue(movement.registrationDate)}
-      </td>
-      <td className="technical-label whitespace-nowrap text-xs">
-        {displayValue(movement.issueDate)}
-      </td>
-      <td className="technical-label whitespace-nowrap text-xs">
-        {displayValue(movement.dueDate)}
-      </td>
-      <td className="technical-label whitespace-nowrap text-xs">
-        {displayValue(movement.settlementDate)}
-      </td>
-    </tr>
-  );
-}
-
-function FinancialMovementsPanel() {
-  const connection = useOracleSessionStore((state) => state.connection);
-  const connectionRevision = useOracleSessionStore(
-    (state) => state.connectionRevision,
-  );
-  const selectedCompany = useCompanySelectionStore(
-    (state) => state.selectedCompany,
-  );
-  const clearSelection = useCompanySelectionStore(
-    (state) => state.clearSelection,
-  );
-  const selectedCompanyId = selectedCompany?.companyId ?? null;
-
-  // Filtros legados (FUNC 000014): tipo de movimento, status e período por
-  // um único tipo de data. Defaults reproduzem a consulta anterior.
-  const [accountType, setAccountType] =
-    useState<FinancialAccountTypeFilter>("ALL");
-  const [status, setStatus] = useState<FinancialStatusFilter>("ALL");
-  const [applyPeriod, setApplyPeriod] = useState(false);
-  const [periodDateType, setPeriodDateType] =
-    useState<FinancialPeriodDateType>("DUE");
-  const [periodStart, setPeriodStart] = useState("");
-  const [periodEnd, setPeriodEnd] = useState("");
-  const [filterError, setFilterError] = useState<string | null>(null);
-
-  const activeFilters: CompanyFinancialMovementsFilters = {
-    accountType,
-    status,
-    period: applyPeriod
-      ? {
-          dateType: periodDateType,
-          startDate: periodStart.trim(),
-          endDate: periodEnd.trim(),
-        }
-      : null,
-  };
-
-  const movementsQuery = useQuery({
-    queryKey: [
-      "company-financial-movements",
-      connectionRevision,
-      selectedCompanyId,
-      activeFilters,
-    ],
-    queryFn: () =>
-      getCompanyFinancialMovements(selectedCompanyId ?? "", activeFilters),
-    enabled: connection !== null && selectedCompanyId !== null,
-    retry: false,
-    staleTime: 30_000,
-  });
-
-  const handleApplyFilters = (event: FormEvent) => {
-    event.preventDefault();
-    if (applyPeriod) {
-      if (!periodStart || !periodEnd) {
-        setFilterError("Informe a data inicial e a data final do período.");
-        return;
-      }
-      if (periodEnd < periodStart) {
-        setFilterError(
-          "A data final do período deve ser igual ou posterior à inicial.",
-        );
-        return;
-      }
-    }
-    setFilterError(null);
-    void movementsQuery.refetch();
-  };
-
-  const movements = movementsQuery.data ?? [];
-  const selectedLabel =
-    selectedCompany?.legalName ??
-    selectedCompany?.tradeName ??
-    selectedCompanyId ??
-    "—";
-
-  return (
-    <Card className="overflow-hidden">
-      <CardHeader className="flex flex-row flex-wrap items-end justify-between gap-4 border-b border-border/70">
-        <div className="space-y-1">
-          <p className="technical-label text-[9px] tracking-[0.2em] text-muted-foreground uppercase">
-            Base Oracle / Financeiro
-          </p>
-          <CardTitle className="text-xl">
-            Movimento financeiro da empresa selecionada
-          </CardTitle>
-          <CardDescription>
-            {selectedCompany
-              ? `${selectedLabel} · somente leitura — primeiros 200 títulos por vencimento.`
-              : "Somente leitura. Selecione uma empresa na grade acima para consultar os títulos."}
-          </CardDescription>
-        </div>
-        <div className="flex items-center gap-2">
-          {movementsQuery.isSuccess ? (
-            <Badge variant="secondary">
-              {movements.length}{" "}
-              {movements.length === 1 ? "título" : "títulos"}
-            </Badge>
-          ) : null}
-          {selectedCompany ? (
-            <>
-              <Button
-                disabled={movementsQuery.isFetching}
-                onClick={() => void movementsQuery.refetch()}
-                size="sm"
-                variant="outline"
-              >
-                <RefreshCw
-                  aria-hidden="true"
-                  className={movementsQuery.isFetching ? "animate-spin motion-reduce:animate-none" : ""}
-                />
-                Atualizar títulos
-              </Button>
-              <Button
-                onClick={clearSelection}
-                size="sm"
-                variant="ghost"
-              >
-                Limpar seleção
-              </Button>
-            </>
-          ) : null}
-        </div>
-      </CardHeader>
-
-      {!selectedCompany ? (
-        <p className="p-6 text-sm text-muted-foreground sm:p-8" role="status">
-          Nenhuma empresa selecionada. Use “Selecionar” em uma linha da grade
-          de empresas para consultar o movimento financeiro dela.
-        </p>
-      ) : (
-        <>
-          <form
-            className="flex flex-wrap items-end gap-3 border-b border-border/70 px-6 py-4 sm:px-8"
-            onSubmit={handleApplyFilters}
-          >
-            <div className="space-y-2">
-              <Label htmlFor="finance-account-type">Tipo de movimento</Label>
-              <Select
-                id="finance-account-type"
-                onChange={(event) =>
-                  setAccountType(
-                    event.target.value as FinancialAccountTypeFilter,
-                  )
-                }
-                value={accountType}
-              >
-                <option value="ALL">Todos os títulos</option>
-                <option value="RECEIVABLE">Contas a receber</option>
-                <option value="PAYABLE">Contas a pagar</option>
-              </Select>
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="finance-status">Status</Label>
-              <Select
-                id="finance-status"
-                onChange={(event) =>
-                  setStatus(event.target.value as FinancialStatusFilter)
-                }
-                value={status}
-              >
-                <option value="ALL">Todos</option>
-                <option value="OPEN">Abertos</option>
-                <option value="SETTLED_OR_CANCELLED">Baixado/Cancelado</option>
-                <option value="DISCOUNTED">Descontado</option>
-                <option value="EXTENDED">Prorrogado</option>
-              </Select>
-            </div>
-            <div className="flex items-center gap-2 pb-2">
-              <input
-                checked={applyPeriod}
-                id="finance-filter-period"
-                onChange={(event) => setApplyPeriod(event.target.checked)}
-                type="checkbox"
-              />
-              <Label htmlFor="finance-filter-period">Filtrar por período</Label>
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="finance-period-type">Tipo de data</Label>
-              <Select
-                disabled={!applyPeriod}
-                id="finance-period-type"
-                onChange={(event) =>
-                  setPeriodDateType(
-                    event.target.value as FinancialPeriodDateType,
-                  )
-                }
-                value={periodDateType}
-              >
-                <option value="REGISTRATION">Cadastramento</option>
-                <option value="ISSUE">Emissão</option>
-                <option value="DUE">Vencimento</option>
-                <option value="SETTLEMENT">Baixa</option>
-              </Select>
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="finance-period-start">Data inicial</Label>
-              <Input
-                disabled={!applyPeriod}
-                id="finance-period-start"
-                onChange={(event) => setPeriodStart(event.target.value)}
-                type="date"
-                value={periodStart}
-              />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="finance-period-end">Data final</Label>
-              <Input
-                disabled={!applyPeriod}
-                id="finance-period-end"
-                onChange={(event) => setPeriodEnd(event.target.value)}
-                type="date"
-                value={periodEnd}
-              />
-            </div>
-            <Button
-              disabled={movementsQuery.isFetching}
-              size="sm"
-              type="submit"
-              variant="outline"
-            >
-              Aplicar filtros
-            </Button>
-            {filterError ? (
-              <p className="text-sm text-destructive" role="alert">
-                {filterError}
-              </p>
-            ) : null}
-          </form>
-
-          {movementsQuery.isPending ? (
-            <p className="p-8 text-sm text-muted-foreground" role="status">
-              Carregando movimento financeiro da empresa selecionada…
-            </p>
-          ) : movementsQuery.isError ? (
-            <div
-              aria-live="assertive"
-              className="flex flex-col items-start gap-3 p-6 sm:flex-row sm:items-center sm:justify-between sm:p-8"
-              role="alert"
-            >
-              <p className="text-sm text-destructive">
-                {normalizeIpcError(movementsQuery.error)}
-              </p>
-              <Button
-                onClick={() => void movementsQuery.refetch()}
-                size="sm"
-                variant="outline"
-              >
-                Tentar novamente
-              </Button>
-            </div>
-          ) : movements.length === 0 ? (
-            <p className="p-8 text-sm text-muted-foreground" role="status">
-              Nenhum título financeiro encontrado para a empresa selecionada.
-            </p>
-          ) : (
-            <DataGrid
-              aria-label="Movimento financeiro da empresa selecionada"
-              className="min-w-[1180px]"
-            >
-              <thead>
-                <tr>
-                  {[
-                    "Tipo",
-                    "Tipo doc.",
-                    "Cliente",
-                    "Documento",
-                    "Pedido",
-                    "Valor título",
-                    "Status",
-                    "Cadastro",
-                    "Emissão",
-                    "Vencimento",
-                    "Baixa",
-                  ].map((label) => (
-                    <th
-                      className={`technical-label whitespace-nowrap text-[10px] font-semibold tracking-wide text-muted-foreground uppercase ${label === "Valor título" ? "text-right" : ""}`}
-                      key={label}
-                      scope="col"
-                    >
-                      {label}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {movements.map((movement, index) => (
-                  <FinancialMovementRow
-                    key={`${movement.documentId ?? "titulo"}-${movement.dueDate ?? ""}-${index}`}
-                    movement={movement}
-                  />
-                ))}
-              </tbody>
-            </DataGrid>
-          )}
-        </>
-      )}
-    </Card>
-  );
-}
-
 export function OverviewPage({ onNavigate }: OverviewPageProps) {
   const connection = useOracleSessionStore((state) => state.connection);
   const connectionRevision = useOracleSessionStore(
@@ -585,7 +227,8 @@ export function OverviewPage({ onNavigate }: OverviewPageProps) {
             </p>
             <CardTitle className="text-xl">Empresas da base</CardTitle>
             <CardDescription>
-              Resumo cadastral, financeiro, de produtos e de estoque.
+              Resumo cadastral, financeiro, de produtos e de estoque. Os
+              títulos ficam em Movimento / Financeiro.
             </CardDescription>
           </div>
           <div className="flex items-center gap-2">
@@ -739,8 +382,6 @@ export function OverviewPage({ onNavigate }: OverviewPageProps) {
         )}
       </Card>
 
-      <FinancialMovementsPanel />
-
       <section aria-labelledby="planned-goals-title" className="space-y-3">
         <div className="flex flex-wrap items-end justify-between gap-2">
           <div>
@@ -801,6 +442,14 @@ export function OverviewPage({ onNavigate }: OverviewPageProps) {
             >
               <ShieldCheck aria-hidden="true" />
               Gestão DBA Oracle
+            </Button>
+            <Button
+              onClick={() => onNavigate("movement-financial")}
+              size="sm"
+              variant="outline"
+            >
+              <Landmark aria-hidden="true" />
+              Movimento financeiro
             </Button>
           </div>
         </CardHeader>

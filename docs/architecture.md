@@ -3,8 +3,9 @@
 > **Estado em 09/12/2026:** conexão Oracle, conexões salvas DPAPI, prévia de
 > produtos, consultas DBA read-only de instância/tablespaces/arquivos e módulo
 > DBA com consulta, criação e exclusão protegida de usuários foram implementados.
-> A Home permite selecionar uma empresa da sessão e consultar, somente
-> leitura, os primeiros 200 títulos financeiros dela por vencimento.
+> O menu **Movimento** reúne **Financeiro** (consulta legada completa dos
+> títulos, com exclusão/alteração em lote e créditos) e **Movimentação**
+> (análise/limpeza de tabelas do schema conectado).
 > Consultas e DDL são fixos no Rust; criação e exclusão validam identificadores,
 > exigem confirmação e registram auditoria. O **módulo Agenda** (clientes,
 > profissionais e compromissos no SQLite local, com senha única do módulo) foi
@@ -23,8 +24,8 @@ cifradas por DPAPI, conexão Oracle, prévia de produtos e um módulo DBA. O mó
 DBA lê usuários/sessões e informações de instância, tablespaces e arquivos de
 dados. Implementa `CREATE USER` com o template fixo embutido no executável e
 `DROP USER ... CASCADE` como operações de escrita protegidas por controles. A
-Home consulta e exibe um resumo somente leitura das empresas Oracle e, para a
-empresa selecionada, a prévia somente leitura dos títulos financeiros. Não
+Home consulta e exibe um resumo somente leitura das empresas Oracle. Os
+títulos financeiros ficam em **Movimento / Financeiro**. Não
 implementa autenticação SOAP nem os fluxos de escrita de limpeza de
 movimentações e ajuste financeiro do SiacDBManager legado (backup/restauração
 Oracle está descrito na seção própria abaixo).
@@ -53,12 +54,25 @@ React (Presentation)
 - `src/stores/`: estado efêmero da interface via Zustand.
 - O shell desktop limita-se à altura da janela; sidebar, cabeçalho e rodapé
   permanecem estáticos enquanto a área principal rola nativamente.
+- A sidebar (`AppShell`) é retrátil: um botão no seu rodapé alterna entre a
+  largura expandida (252px, com rótulos) e a retraída (76px, somente ícones com
+  `aria-label`/`title`), persistindo a preferência no `localStorage`
+  (`new-siac-db-manager.sidebar-collapsed`). Os grupos com filhos
+  (`parentId` em `routes.ts`) começam recolhidos — exceto o grupo da tela
+  ativa, que abre automaticamente — e são expandidos/recolhidos pelo botão
+  chevron do grupo (`aria-expanded`); na sidebar retraída, clicar no ícone do
+  pai desretrai e abre o grupo sem navegar. No breakpoint abaixo de `md` a
+  sidebar continua empilhada em largura total.
 - A Home mostra a conexão Oracle e o resumo de empresas, com seleção explícita
   de uma empresa da sessão (`company-selection-store`, somente em memória e
-  limpa a cada conectar/desconectar). Com uma empresa selecionada, o painel
-  financeiro consulta os títulos dela em modo somente leitura; limpeza de
-  movimentos, preservação cadastral e ajuste financeiro (escrita) seguem
-  apresentados como objetivos planejados, não como operações disponíveis.
+  limpa a cada conectar/desconectar).
+- O menu **Movimento** segue o padrão pai/filhas de Agenda/Oracle:
+  `movement` → **Financeiro** (`movement-financial`) e **Movimentação**
+  (`movement-history`). Financeiro concentra configuração dos títulos
+  (tipo/status/período), modo Deletar/Alterar, exclusão/alteração em lote,
+  créditos e a grade legada com `COMPL`/`ROWID`; Movimentação concentra a
+  análise de tabelas do schema conectado, a lista de protegidas/deletáveis e
+  a limpeza das tabelas selecionadas.
 - O submenu DBA Oracle mantém a tela atual de usuários e sessões. O submenu
   irmão Informações Oracle organiza instância, parâmetros, tablespaces e arquivos
   de dados em abas. Após conexão direta ou salva, as quatro consultas são
@@ -117,14 +131,16 @@ além de exclusões de usuários e encerramentos de sessões, no diretório de l
    internamente antes de criar o pool.
 3. `get_active_products` executa uma consulta fixa, somente leitura, limitada a
    50 linhas; nenhum SQL vem do frontend.
-4. A Home chama `get_companies` somente com sessão Oracle ativa; o adapter executa
-   o `SELECT` fixo de `EMPRESAS` e contagens relacionadas, retornando um DTO
-   tipado e sem persistir os resultados. A linha selecionada vira o contexto
-   explícito da sessão no frontend; com ela, `get_company_financial_movements`
-   recebe somente o `companyId` (validado no Rust: não vazio, sem espaços ou
-   controles, até 64 caracteres) e executa o `SELECT` fixo sobre
-   `FINANCEIRO`/`CADASTROS` com a empresa e o teto de 200 linhas bindados,
-   ordenado por vencimento — nenhuma escrita e nenhum SQL vindo do WebView.
+4. A Home e **Movimento / Financeiro** chamam `get_companies` somente com sessão
+   Oracle ativa; o adapter executa o `SELECT` fixo de `EMPRESAS` e contagens
+   relacionadas, retornando um DTO tipado e sem persistir os resultados. A linha
+   selecionada vira o contexto explícito da sessão no frontend; com ela,
+   `get_company_financial_movements` recebe `companyId` (validado no Rust) +
+   filtros tipados (tipo/status/período/limite) e executa o `SELECT` fixo sobre
+   `FINANCEIRO`/`CADASTROS`. As escritas legadas usam commands nomeados:
+   `delete_company_financial_movements`, `alter_company_financial_movements` e
+   `delete_company_financial_credits` — sempre com binds, transação,
+   confirmação na UI, rollback com erro Oracle original e auditoria.
 5. O submenu `DBA Oracle` chama `get_dba_users`; o backend consulta usuários e
    sessões com SQL fixo e devolve DTOs tipados. O olho expande o array
    `activeSessions` no frontend, sem nova chamada Oracle.

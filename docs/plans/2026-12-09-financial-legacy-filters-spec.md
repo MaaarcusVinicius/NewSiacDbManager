@@ -168,7 +168,16 @@ datas — não verificado). Para não presumir:
   reproduzir o legado exigiria decisão separada (risco de scan grande no
   WebView) e fica **fora** desta especificação.
 
-### 2.5 UI (Home, painel financeiro)
+### 2.5 UI (Movimento / Financeiro)
+
+> Atualização de 2026-12-10: o painel saiu da Home para o menu
+> **Movimento → Financeiro** (pai `movement`, filha `movement-financial`),
+> com **Movimentação** (`movement-history`) ao lado. A tela reproduz o
+> layout legado da foto: configuração dos títulos, configuração de créditos,
+> Processar/Excluir/Alterar/Excluir Créditos/Atenção e grade com
+> `COMPL`/`ROWID`. Exclusão e alteração em lote são transacionais, com
+> confirmação e auditoria em `financial-audit.jsonl`; créditos usam DELETE
+> por empresa/período (nunca o `TRUNCATE` total do legado).
 
 - Controles de filtro no painel “Movimento financeiro da empresa
   selecionada”: tipo de movimento (Todos/Receber/Pagar), status

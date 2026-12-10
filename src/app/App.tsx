@@ -11,6 +11,8 @@ import { AppearancePage } from "@/features/appearance/AppearancePage";
 import { DbaUsersPage } from "@/features/dba/DbaUsersPage";
 import { OracleInfoPage } from "@/features/dba/OracleInfoPage";
 import { BackupRestorePage } from "@/features/backup-restore/BackupRestorePage";
+import { FinancialPage } from "@/features/movement/FinancialPage";
+import { MovementHistoryPage } from "@/features/movement/MovementHistoryPage";
 import { DiagnosticsPage } from "@/features/diagnostics/DiagnosticsPage";
 import { OracleProductsPage } from "@/features/oracle/OracleProductsPage";
 import { OverviewPage } from "@/features/overview/OverviewPage";
@@ -44,6 +46,15 @@ export function App() {
       <AppShell activeView={activeView} onNavigate={navigateTo}>
         {activeView === "diagnostics" ? (
           <DiagnosticsPage />
+        ) : activeView === "movement-financial" ? (
+          <FinancialPage onConnectOracle={() => navigateTo("oracle")} />
+        ) : activeView === "movement-history" ? (
+          <MovementHistoryPage
+            onConnectOracle={() => navigateTo("oracle")}
+            onOpenFinancial={() => navigateTo("movement-financial")}
+          />
+        ) : activeView === "movement" ? (
+          <FinancialPage onConnectOracle={() => navigateTo("oracle")} />
         ) : activeView === "oracle" ? (
           <OracleProductsPage />
         ) : activeView === "oracle-dba" ? (

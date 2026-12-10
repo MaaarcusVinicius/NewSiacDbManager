@@ -95,6 +95,13 @@ vez de paletas fixas do Tailwind. Utilitários `font-mono` usam
 
 Os demais temas estão em `src/styles/themes.css`.
 
+A sidebar usa fundo translúcido derivado de `--sidebar` (`.app-sidebar` em
+`src/styles/index.css`, com `backdrop-filter: blur`) e leve brilho superior em
+`--sidebar-primary`, sem paleta fixa — qualquer tema mantém o efeito. Os itens
+de navegação (`.sidebar-nav-item`) têm uma faixa de luz que varre o item no
+hover/foco, glow suave com `--sidebar-primary`/`--sidebar-ring` e leve
+deslocamento do ícone; com `prefers-reduced-motion`, a animação é desligada.
+
 ## Tipografia
 
 A fonte padrão é `Segoe UI`, definida por `--font-app: var(--font-segoe-ui)`.

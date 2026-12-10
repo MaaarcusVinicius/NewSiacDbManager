@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-alter-company-financial-movements"
+description = "Enables the alter_company_financial_movements command without any pre-configured scope."
+commands.allow = ["alter_company_financial_movements"]
+
+[[permission]]
+identifier = "deny-alter-company-financial-movements"
+description = "Denies the alter_company_financial_movements command without any pre-configured scope."
+commands.deny = ["alter_company_financial_movements"]

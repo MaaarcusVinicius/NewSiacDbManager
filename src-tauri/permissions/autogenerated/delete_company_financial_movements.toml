@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-delete-company-financial-movements"
+description = "Enables the delete_company_financial_movements command without any pre-configured scope."
+commands.allow = ["delete_company_financial_movements"]
+
+[[permission]]
+identifier = "deny-delete-company-financial-movements"
+description = "Denies the delete_company_financial_movements command without any pre-configured scope."
+commands.deny = ["delete_company_financial_movements"]

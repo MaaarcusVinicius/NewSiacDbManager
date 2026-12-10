@@ -8,10 +8,12 @@ use std::{
 
 use new_siac_db_manager_lib::application::oracle::{
     ActiveProduct, CompanyFinancialMovement, CompanyFinancialMovementsFilter, CompanySummary,
-    FinancialAccountTypeFilter, FinancialPeriodDateType, FinancialPeriodFilter,
-    FinancialStatusFilter, OracleApplicationError, OracleConnectionInfo, OracleCredentials,
-    OracleRepository, OracleRepositoryError, OracleService, OracleSessionSnapshot,
-    OracleSessionSnapshotError, validate_session_snapshot,
+    FinancialAccountTypeFilter, FinancialCreditDeletionResult, FinancialDocumentIdMode,
+    FinancialMovementAlteration, FinancialMovementWriteResult, FinancialPeriodDateType,
+    FinancialPeriodFilter, FinancialStatusFilter, MovementCleanupAnalysis, MovementCleanupResult,
+    OracleApplicationError, OracleConnectionInfo, OracleCredentials, OracleRepository,
+    OracleRepositoryError, OracleService, OracleSessionSnapshot, OracleSessionSnapshotError,
+    validate_session_snapshot,
 };
 
 fn session_snapshot_fixture() -> OracleSessionSnapshot {
@@ -95,6 +97,57 @@ impl OracleRepository for FakeOracleRepository {
             result
         }
     }
+
+    async fn delete_company_financial_movements(
+        &self,
+        _company_id: String,
+        row_ids: Vec<String>,
+    ) -> Result<FinancialMovementWriteResult, OracleRepositoryError> {
+        Ok(FinancialMovementWriteResult {
+            affected_rows: row_ids.len() as i64,
+        })
+    }
+
+    async fn alter_company_financial_movements(
+        &self,
+        _company_id: String,
+        row_ids: Vec<String>,
+        _alteration: FinancialMovementAlteration,
+    ) -> Result<FinancialMovementWriteResult, OracleRepositoryError> {
+        Ok(FinancialMovementWriteResult {
+            affected_rows: row_ids.len() as i64,
+        })
+    }
+
+    async fn delete_company_financial_credits(
+        &self,
+        _company_id: String,
+        _period: Option<FinancialPeriodFilter>,
+    ) -> Result<FinancialCreditDeletionResult, OracleRepositoryError> {
+        Ok(FinancialCreditDeletionResult { deleted_credits: 0 })
+    }
+
+    async fn analyze_movement_cleanup(
+        &self,
+    ) -> Result<MovementCleanupAnalysis, OracleRepositoryError> {
+        Ok(MovementCleanupAnalysis {
+            tables: vec![],
+            protected_tables: vec!["EMPRESAS".to_owned()],
+            protected_count: 1,
+            deletable_count: 0,
+            deletable_row_count: "0".to_owned(),
+        })
+    }
+
+    async fn clean_movement_tables(
+        &self,
+        table_names: Vec<String>,
+    ) -> Result<MovementCleanupResult, OracleRepositoryError> {
+        Ok(MovementCleanupResult {
+            deleted_rows: 0,
+            cleaned_tables: table_names.len(),
+        })
+    }
 }
 
 fn financial_movement_fixture() -> CompanyFinancialMovement {
@@ -103,6 +156,7 @@ fn financial_movement_fixture() -> CompanyFinancialMovement {
         account_type: Some("CR".to_owned()),
         document_type: Some("NF".to_owned()),
         registration_id: Some("42".to_owned()),
+        complement_id: Some("1".to_owned()),
         client_name: Some("CLIENTE FICTICIO".to_owned()),
         document_id: Some("DOC-1".to_owned()),
         order_id: Some("7".to_owned()),
@@ -112,6 +166,7 @@ fn financial_movement_fixture() -> CompanyFinancialMovement {
         issue_date: Some("02/12/2026".to_owned()),
         due_date: Some("10/01/2027".to_owned()),
         settlement_date: None,
+        row_id: Some("AAABBB".to_owned()),
     }
 }
 
@@ -330,7 +385,10 @@ async fn returns_financial_movements_for_the_trimmed_company_id() {
             .lock()
             .expect("financial filters lock")
             .as_slice(),
-        [CompanyFinancialMovementsFilter::default()]
+        [CompanyFinancialMovementsFilter {
+            limit: Some(200),
+            ..Default::default()
+        }]
     );
 }
 
@@ -345,6 +403,7 @@ async fn forwards_typed_financial_filters_to_the_repository() {
             start_date: "2026-01-01".to_owned(),
             end_date: "2026-12-31".to_owned(),
         }),
+        limit: None,
     };
 
     let result = service
@@ -357,7 +416,10 @@ async fn forwards_typed_financial_filters_to_the_repository() {
             .lock()
             .expect("financial filters lock")
             .as_slice(),
-        [filter]
+        [CompanyFinancialMovementsFilter {
+            limit: Some(200),
+            ..filter
+        }]
     );
 }
 
@@ -386,6 +448,55 @@ async fn rejects_an_invalid_period_before_calling_the_repository() {
             .expect("financial company ids lock")
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn forwards_financial_writes_and_rejects_protected_cleanup_tables() {
+    let (service, _, _, _) = service();
+
+    let deleted = service
+        .delete_company_financial_movements(
+            "TEST-COMPANY-001".to_owned(),
+            vec!["AAABBB".to_owned()],
+        )
+        .await
+        .expect("delete delegates to the repository");
+    assert_eq!(deleted.affected_rows, 1);
+
+    let altered = service
+        .alter_company_financial_movements(
+            "TEST-COMPANY-001".to_owned(),
+            vec!["AAABBB".to_owned()],
+            FinancialMovementAlteration {
+                clear_order_id: true,
+                clear_our_number: false,
+                document_id_text: None,
+                document_id_mode: FinancialDocumentIdMode::Suffix,
+            },
+        )
+        .await
+        .expect("alter delegates to the repository");
+    assert_eq!(altered.affected_rows, 1);
+
+    let credits = service
+        .delete_company_financial_credits("TEST-COMPANY-001".to_owned(), None)
+        .await
+        .expect("credit deletion delegates to the repository");
+    assert_eq!(credits.deleted_credits, 0);
+
+    let analysis = service
+        .analyze_movement_cleanup()
+        .await
+        .expect("analysis delegates to the repository");
+    assert_eq!(analysis.protected_tables, ["EMPRESAS"]);
+
+    let rejected = service
+        .clean_movement_tables(vec!["EMPRESAS".to_owned()])
+        .await;
+    assert!(matches!(
+        rejected,
+        Err(OracleApplicationError::InvalidFilter)
+    ));
 }
 
 #[tokio::test]

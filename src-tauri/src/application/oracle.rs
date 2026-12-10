@@ -119,6 +119,7 @@ pub struct CompanyFinancialMovement {
     pub account_type: Option<String>,
     pub document_type: Option<String>,
     pub registration_id: Option<String>,
+    pub complement_id: Option<String>,
     pub client_name: Option<String>,
     pub document_id: Option<String>,
     pub order_id: Option<String>,
@@ -128,6 +129,7 @@ pub struct CompanyFinancialMovement {
     pub issue_date: Option<String>,
     pub due_date: Option<String>,
     pub settlement_date: Option<String>,
+    pub row_id: Option<String>,
 }
 
 /// Legacy financial filters (FUNC 000014) — typed contract from the frontend.
@@ -172,6 +174,71 @@ pub struct CompanyFinancialMovementsFilter {
     pub account_type: FinancialAccountTypeFilter,
     pub status: FinancialStatusFilter,
     pub period: Option<FinancialPeriodFilter>,
+    /// Row cap for the preview. `None` keeps the historical default of 200;
+    /// the application clamps any requested value to the safe maximum.
+    pub limit: Option<i32>,
+}
+
+/// Safe upper bound for a financial preview. The legacy grid was unbounded;
+/// the new UI exposes the limit explicitly but never an unlimited scan.
+pub const MAX_COMPANY_FINANCIAL_MOVEMENTS_LIMIT: i32 = 5_000;
+pub const DEFAULT_COMPANY_FINANCIAL_MOVEMENTS_LIMIT: i32 = 200;
+
+/// Batch alteration options mirroring the legacy "Opções para Alterações"
+/// group (`Classe.MovimentoFinanceiro.pas:410-455`): clear `PEDIDO_ID`,
+/// clear `NOSSO_NUMERO`, and/or rewrite `DOCUMENTO_ID` by prefix/suffix.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialMovementAlteration {
+    pub clear_order_id: bool,
+    pub clear_our_number: bool,
+    pub document_id_text: Option<String>,
+    pub document_id_mode: FinancialDocumentIdMode,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum FinancialDocumentIdMode {
+    #[default]
+    Suffix,
+    Prefix,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinancialMovementWriteResult {
+    pub affected_rows: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinancialCreditDeletionResult {
+    pub deleted_credits: i64,
+}
+
+/// One row of the legacy movement-cleanup analysis: a table of the connected
+/// schema, its row count and whether the fixed protected list covers it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MovementCleanupTable {
+    pub table_name: String,
+    pub row_count: String,
+    pub protected_table: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MovementCleanupAnalysis {
+    pub tables: Vec<MovementCleanupTable>,
+    pub protected_tables: Vec<String>,
+    pub protected_count: usize,
+    pub deletable_count: usize,
+    pub deletable_row_count: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MovementCleanupResult {
+    pub deleted_rows: i64,
+    pub cleaned_tables: usize,
 }
 
 /// Validates a `YYYY-MM-DD` calendar date (strict shape + real day/month).
@@ -216,7 +283,7 @@ impl CompanyFinancialMovementsFilter {
     /// Normalizes/validates the period at the application boundary — before
     /// any Oracle call. Mirrors the legacy `MessageDlg` guards
     /// (`Classe.MovimentoFinanceiro.pas:259,288`) with typed errors.
-    pub fn normalized(self) -> Result<Self, OracleApplicationError> {
+    pub fn normalized(mut self) -> Result<Self, OracleApplicationError> {
         if let Some(period) = &self.period
             && (!is_valid_iso_date(&period.start_date)
                 || !is_valid_iso_date(&period.end_date)
@@ -224,7 +291,221 @@ impl CompanyFinancialMovementsFilter {
         {
             return Err(OracleApplicationError::InvalidPeriod);
         }
+        self.limit = Some(match self.limit {
+            None => DEFAULT_COMPANY_FINANCIAL_MOVEMENTS_LIMIT,
+            Some(limit) if limit <= 0 => DEFAULT_COMPANY_FINANCIAL_MOVEMENTS_LIMIT,
+            Some(limit) => limit.min(MAX_COMPANY_FINANCIAL_MOVEMENTS_LIMIT),
+        });
         Ok(self)
+    }
+}
+
+/// Fixed protected-table list ported from the legacy
+/// `TClasseLimparMovimento.GerarListaTabelasProtegidas`
+/// (`Classe.LimparMovimento.pas:104-174`), trimmed/uppercased/deduplicated.
+/// These tables are never offered for cleanup, exactly as in the legacy.
+pub const PROTECTED_MOVEMENT_TABLES: &[&str] = &[
+    "ACESSO_EMPRESA",
+    "AUTORIZACAO",
+    "AUTORIZACAO_RELACAO_VENDAS",
+    "BAN_CENTRO_CUSTOS",
+    "BAN_CONFIGURACOES",
+    "BAN_CONTAS_CORRENTES",
+    "BAN_PARAMETROS",
+    "BAN_PLANO_CENTRO",
+    "BAN_PLANO_CONTAS",
+    "CADASTROS",
+    "CADASTROS_AUD_JN",
+    "CADASTROS_COMPL",
+    "CADASTROS_EMPRESAS",
+    "CADASTROS_HIST",
+    "CADASTROS1",
+    "CAPA_GRADE",
+    "CAPA_KITS",
+    "CARACTERISTICAS_GRADE",
+    "CARACTERISTICAS_PRODUTO",
+    "CARTAO",
+    "CARTAO_ITENS_TAXAS",
+    "CIDADES",
+    "CLASSIFICACAO_PRODUTOS",
+    "CLIENTE_OBSERVACAO",
+    "CLIENTES_AUTORIZACAO_NFE",
+    "CLIENTES_VENDEDORES",
+    "CODIGO_BARRAS",
+    "CODIGO_ORIGINAIS",
+    "CODIGOS_CEST",
+    "CODIGOS_FISCAIS",
+    "CONDICOES",
+    "CONDICOES_EMPRESAS",
+    "CONDICOES_FLUXO",
+    "CONFIG_LISTAPRECO",
+    "CONTAS_BOLETOS",
+    "CONTATOS_CLIENTES",
+    "CORES",
+    "EMPRESA_PADRAO",
+    "EMPRESAS",
+    "ENDERECO_ESTOQUE_EMPRESA",
+    "ESTADOS",
+    "ESTOQUES",
+    "ESTOQUES_LOTE",
+    "ESTOQUES_SERIAL",
+    "FATORES_CONVERSAO",
+    "FATORES_CONVERSAO_GRADES",
+    "FILTROS_GER_REL_GRAF",
+    "FUNCIONARIOS",
+    "GRUPO_CLIENTES",
+    "GRUPO_IBSCBS",
+    "GRUPO_ICMS",
+    "GRUPO_IPI",
+    "GRUPO_IS",
+    "GRUPO_ISSQN",
+    "GRUPOS",
+    "IMAGENS_CLIENTES",
+    "IMAGENS_PRODUTOS",
+    "ITENS_GRADE",
+    "ITENS_GRUPO_CLIENTES",
+    "ITENS_GRUPO_IBSCBS",
+    "ITENS_GRUPO_ICMS",
+    "ITENS_GRUPO_IPI",
+    "ITENS_GRUPO_IS",
+    "ITENS_GRUPO_ISSQN",
+    "ITENS_KITS",
+    "LINHAS",
+    "LOTE_PRODUTO",
+    "MARCAS",
+    "MOTIVOS_RETIRADA",
+    "NEW_GRUPO_PISCOFINS",
+    "NEW_ITENS_GRUPO_PISCOFINS",
+    "PAISES",
+    "PARAMETROS",
+    "PARAMETROS_ECOMMERCE",
+    "PARAMETROS1",
+    "PARAMETROS2",
+    "PARAMETROS3",
+    "PORTADORES",
+    "PRODUTOS",
+    "PRODUTOS_CLIENTES",
+    "PRODUTOS_EMPRESAS",
+    "PRODUTOS_FAMILIAS",
+    "REGIOES",
+    "REGRAS_DESCONTOS",
+    "REL_AUTORIZACAO",
+    "REL_GRUPOS",
+    "REL_PESQUISAS",
+    "REL_RELATORIOS",
+    "RELACIONA_CLIENTE_AVALISTA",
+    "RELACIONAMENTO_NIVEIS",
+    "RELACIONAMENTOS",
+    "RELACIONAMENTOS_APLICACAO",
+    "RELACIONAMENTOS_UTILIZACAO",
+    "RETENCOES_FEDERAIS",
+    "ROTAS",
+    "SEGMENTOS",
+    "SERIAIS",
+    "SIAC_AGENDAMENTO_CLIENTE",
+    "SIAC_AUTORIZACAO_REL_DINAMICOS",
+    "SIAC_CFO",
+    "SIAC_CFO_EMPRESA",
+    "SIAC_CLIENTE_OCORRENCIAS",
+    "SIAC_CONFIG_BLOQUEIO",
+    "SIAC_INDICACOES",
+    "SIAC_LEMBRETES",
+    "SIAC_LOG_SENHAS",
+    "SIAC_PRODUTOS_FORNECEDORES",
+    "SIAC_RELATORIOS_COMANDOS",
+    "SIAC_RELATORIOS_DINAMICOS",
+    "SIAI_PROD_TERC_RELACIONA",
+    "SIAI_RELACIONA_DECOMPOSICAO",
+    "SIAI_RELACIONAMENTO_ITENS",
+    "SIAI_RELACIONAMENTO_PRODUTO",
+    "SIMILARES",
+    "SITUACAO_ESPECIAL",
+    "TABELA_PRECOS",
+    "TIPOS_FORNECEDORES",
+    "TIPOS_FUNCIONARIOS",
+    "UNIDADES",
+    "UTILIZACOES",
+    "UTILIZACOES_CADASTROS",
+    "VENDEDORES",
+];
+
+/// Normalizes a table name coming back from the analysis (or echoed by the
+/// frontend for cleanup): Oracle identifier allowlist, uppercased, bounded.
+pub fn normalize_movement_table_name(value: &str) -> Option<String> {
+    let trimmed = value.trim().to_ascii_uppercase();
+    if trimmed.is_empty()
+        || trimmed.len() > 64
+        || !trimmed
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
+        || !trimmed
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$' || ch == '#')
+    {
+        return None;
+    }
+    Some(trimmed)
+}
+
+pub fn is_protected_movement_table(table_name: &str) -> bool {
+    PROTECTED_MOVEMENT_TABLES.contains(&table_name)
+}
+
+/// Validates/normalizes one Oracle `ROWID` returned by our own preview.
+/// The WebView may echo it back for a batch write, so it is treated as an
+/// opaque identifier: trimmed, non-empty, bounded and control-free.
+pub fn normalize_financial_row_id(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > 64
+        || trimmed
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+/// Normalizes a batch write target list: every row must carry a valid
+/// ROWID (and, for deletion, the company/document used to clean the linked
+/// `FINANCEIRO_FLUXO` rows, exactly as the legacy batch delete does).
+pub fn normalize_financial_row_ids(
+    row_ids: &[String],
+) -> Result<Vec<String>, OracleApplicationError> {
+    if row_ids.is_empty() || row_ids.len() > MAX_COMPANY_FINANCIAL_MOVEMENTS_LIMIT as usize {
+        return Err(OracleApplicationError::InvalidFilter);
+    }
+    let mut normalized = Vec::with_capacity(row_ids.len());
+    for row_id in row_ids {
+        normalized
+            .push(normalize_financial_row_id(row_id).ok_or(OracleApplicationError::InvalidFilter)?);
+    }
+    Ok(normalized)
+}
+
+impl FinancialMovementAlteration {
+    pub fn normalized(self) -> Result<Self, OracleApplicationError> {
+        let document_id_text = self
+            .document_id_text
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(ToOwned::to_owned);
+        if !self.clear_order_id && !self.clear_our_number && document_id_text.is_none() {
+            return Err(OracleApplicationError::InvalidFilter);
+        }
+        if document_id_text
+            .as_deref()
+            .is_some_and(|text| text.chars().count() > 100 || text.chars().any(char::is_control))
+        {
+            return Err(OracleApplicationError::InvalidFilter);
+        }
+        Ok(Self {
+            document_id_text,
+            ..self
+        })
     }
 }
 
@@ -268,6 +549,18 @@ pub enum OracleApplicationError {
     InvalidFilter,
     #[error("financial period is invalid")]
     InvalidPeriod,
+    #[error("financial movement write failed")]
+    FinancialWriteFailed,
+    #[error("financial movement write failed")]
+    FinancialWriteFailedWithDiagnostic(OracleDiagnostic),
+    #[error("financial credit deletion failed")]
+    FinancialCreditDeleteFailed,
+    #[error("financial credit deletion failed")]
+    FinancialCreditDeleteFailedWithDiagnostic(OracleDiagnostic),
+    #[error("movement cleanup failed")]
+    MovementCleanupFailed,
+    #[error("movement cleanup failed")]
+    MovementCleanupFailedWithDiagnostic(OracleDiagnostic),
     #[error("Oracle is unavailable")]
     Unavailable,
     #[error("Oracle is unavailable")]
@@ -306,6 +599,34 @@ pub trait OracleRepository: Send + Sync {
         company_id: String,
         filter: CompanyFinancialMovementsFilter,
     ) -> impl Future<Output = Result<Vec<CompanyFinancialMovement>, OracleRepositoryError>> + Send + '_;
+
+    fn delete_company_financial_movements(
+        &self,
+        company_id: String,
+        row_ids: Vec<String>,
+    ) -> impl Future<Output = Result<FinancialMovementWriteResult, OracleRepositoryError>> + Send + '_;
+
+    fn alter_company_financial_movements(
+        &self,
+        company_id: String,
+        row_ids: Vec<String>,
+        alteration: FinancialMovementAlteration,
+    ) -> impl Future<Output = Result<FinancialMovementWriteResult, OracleRepositoryError>> + Send + '_;
+
+    fn delete_company_financial_credits(
+        &self,
+        company_id: String,
+        period: Option<FinancialPeriodFilter>,
+    ) -> impl Future<Output = Result<FinancialCreditDeletionResult, OracleRepositoryError>> + Send + '_;
+
+    fn analyze_movement_cleanup(
+        &self,
+    ) -> impl Future<Output = Result<MovementCleanupAnalysis, OracleRepositoryError>> + Send + '_;
+
+    fn clean_movement_tables(
+        &self,
+        table_names: Vec<String>,
+    ) -> impl Future<Output = Result<MovementCleanupResult, OracleRepositoryError>> + Send + '_;
 }
 
 #[derive(Clone)]
@@ -375,7 +696,142 @@ where
         self.repository
             .list_company_financial_movements(company_id, filter)
             .await
-            .map_err(map_repository_error)
+            .map_err(map_write_repository_error)
+    }
+
+    /// Batch delete of the displayed financial titles (legacy
+    /// `ExcluirRegistrosFinanceiro`). The adapter removes linked
+    /// `FINANCEIRO_FLUXO` rows and the `FINANCEIRO` rows in one transaction.
+    pub async fn delete_company_financial_movements(
+        &self,
+        company_id: String,
+        row_ids: Vec<String>,
+    ) -> Result<FinancialMovementWriteResult, OracleApplicationError> {
+        let company_id =
+            normalize_company_id(&company_id).ok_or(OracleApplicationError::InvalidCompanyId)?;
+        let row_ids = normalize_financial_row_ids(&row_ids)?;
+
+        self.repository
+            .delete_company_financial_movements(company_id, row_ids)
+            .await
+            .map_err(map_write_repository_error)
+    }
+
+    /// Batch alteration of the displayed financial titles (legacy
+    /// `AplicarAlteracoesEmLote`): clear order/our-number and/or rewrite the
+    /// document id by prefix/suffix, in one transaction.
+    pub async fn alter_company_financial_movements(
+        &self,
+        company_id: String,
+        row_ids: Vec<String>,
+        alteration: FinancialMovementAlteration,
+    ) -> Result<FinancialMovementWriteResult, OracleApplicationError> {
+        let company_id =
+            normalize_company_id(&company_id).ok_or(OracleApplicationError::InvalidCompanyId)?;
+        let row_ids = normalize_financial_row_ids(&row_ids)?;
+        let alteration = alteration.normalized()?;
+
+        self.repository
+            .alter_company_financial_movements(company_id, row_ids, alteration)
+            .await
+            .map_err(map_write_repository_error)
+    }
+
+    /// Credit deletion scoped to one company. Unlike the legacy total
+    /// truncate, the new implementation always deletes with binds (period
+    /// optional) — never `TRUNCATE` — and preserves Oracle diagnostics.
+    pub async fn delete_company_financial_credits(
+        &self,
+        company_id: String,
+        period: Option<FinancialPeriodFilter>,
+    ) -> Result<FinancialCreditDeletionResult, OracleApplicationError> {
+        let company_id =
+            normalize_company_id(&company_id).ok_or(OracleApplicationError::InvalidCompanyId)?;
+        let period = match period {
+            None => None,
+            Some(period) => {
+                let filter = CompanyFinancialMovementsFilter {
+                    period: Some(period),
+                    ..CompanyFinancialMovementsFilter::default()
+                }
+                .normalized()?;
+                filter.period
+            }
+        };
+
+        self.repository
+            .delete_company_financial_credits(company_id, period)
+            .await
+            .map_err(map_write_repository_error)
+    }
+
+    /// Read-only movement-cleanup analysis (legacy `ExecutarAnaliseTabelas` +
+    /// `CarregarTabelasComDados`): every table of the connected schema with
+    /// its row count, the fixed protected list and the deletable summary.
+    pub async fn analyze_movement_cleanup(
+        &self,
+    ) -> Result<MovementCleanupAnalysis, OracleApplicationError> {
+        self.repository
+            .analyze_movement_cleanup()
+            .await
+            .map_err(map_cleanup_repository_error)
+    }
+
+    /// Cleanup of movement tables selected by the operator. Protected
+    /// tables are rejected at this boundary even if the frontend sends
+    /// them; the adapter deletes rows with binds in one transaction —
+    /// never the legacy `TRUNCATE`.
+    pub async fn clean_movement_tables(
+        &self,
+        table_names: Vec<String>,
+    ) -> Result<MovementCleanupResult, OracleApplicationError> {
+        if table_names.is_empty() || table_names.len() > 500 {
+            return Err(OracleApplicationError::InvalidFilter);
+        }
+        let mut normalized = Vec::with_capacity(table_names.len());
+        for table_name in &table_names {
+            let normalized_name = normalize_movement_table_name(table_name)
+                .ok_or(OracleApplicationError::InvalidFilter)?;
+            if is_protected_movement_table(&normalized_name) {
+                return Err(OracleApplicationError::InvalidFilter);
+            }
+            if !normalized.contains(&normalized_name) {
+                normalized.push(normalized_name);
+            }
+        }
+
+        self.repository
+            .clean_movement_tables(normalized)
+            .await
+            .map_err(map_cleanup_repository_error)
+    }
+}
+
+fn map_cleanup_repository_error(error: OracleRepositoryError) -> OracleApplicationError {
+    match error {
+        OracleRepositoryError::Unavailable => OracleApplicationError::Unavailable,
+        OracleRepositoryError::UnavailableWithDiagnostic(diagnostic) => {
+            OracleApplicationError::UnavailableWithDiagnostic(diagnostic)
+        }
+        OracleRepositoryError::NotConnected => OracleApplicationError::NotConnected,
+        OracleRepositoryError::QueryFailed => OracleApplicationError::MovementCleanupFailed,
+        OracleRepositoryError::QueryFailedWithDiagnostic(diagnostic) => {
+            OracleApplicationError::MovementCleanupFailedWithDiagnostic(diagnostic)
+        }
+    }
+}
+
+fn map_write_repository_error(error: OracleRepositoryError) -> OracleApplicationError {
+    match error {
+        OracleRepositoryError::Unavailable => OracleApplicationError::Unavailable,
+        OracleRepositoryError::UnavailableWithDiagnostic(diagnostic) => {
+            OracleApplicationError::UnavailableWithDiagnostic(diagnostic)
+        }
+        OracleRepositoryError::NotConnected => OracleApplicationError::NotConnected,
+        OracleRepositoryError::QueryFailed => OracleApplicationError::FinancialWriteFailed,
+        OracleRepositoryError::QueryFailedWithDiagnostic(diagnostic) => {
+            OracleApplicationError::FinancialWriteFailedWithDiagnostic(diagnostic)
+        }
     }
 }
 

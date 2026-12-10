@@ -20,9 +20,12 @@ use crate::application::dba::{
 };
 use crate::application::oracle::{
     ActiveProduct, CompanyFinancialMovement, CompanyFinancialMovementsFilter, CompanySummary,
-    FinancialAccountTypeFilter, FinancialPeriodDateType, FinancialStatusFilter,
+    FinancialAccountTypeFilter, FinancialCreditDeletionResult, FinancialDocumentIdMode,
+    FinancialMovementAlteration, FinancialMovementWriteResult, FinancialPeriodDateType,
+    FinancialStatusFilter, MovementCleanupAnalysis, MovementCleanupResult, MovementCleanupTable,
     OracleConnectionInfo, OracleCredentials, OracleDiagnostic, OracleRepository,
     OracleRepositoryError, OracleSessionSnapshot, OracleSessionSnapshotError,
+    PROTECTED_MOVEMENT_TABLES, is_protected_movement_table, normalize_movement_table_name,
     validate_session_snapshot,
 };
 use crate::application::oracle_info::{
@@ -249,14 +252,15 @@ ORDER BY RAZAO_SOCIAL
 // matching the legacy `BETWEEN :ini AND :fim` on TDateTime midnight binds
 // for DATE columns and including the final day if a column carries time.
 const COMPANY_FINANCIAL_MOVEMENTS_SQL_HEAD: &str = r#"
-SELECT EMPRESA_ID, TIPO_CONTA, TIPO_DOC, CADASTRO_ID, CLIENTE,
+SELECT EMPRESA_ID, TIPO_CONTA, TIPO_DOC, CADASTRO_ID, COMPL, CLIENTE,
        DOCUMENTO_ID, PEDIDO_ID, VLR_TITULO, STATUS,
-       DT_CADASTRAMENTO, DT_EMISSAO, DT_VENCTO, DT_BAIXA
+       DT_CADASTRAMENTO, DT_EMISSAO, DT_VENCTO, DT_BAIXA, ROW_ID
   FROM (
         SELECT TO_CHAR(F.EMPRESA_ID) AS EMPRESA_ID,
                F.TIPO_CONTA,
                F.TIPO_DOC,
                TO_CHAR(F.CADASTRO_ID) AS CADASTRO_ID,
+               TO_CHAR(F.COMPL_CADASTRO_ID) AS COMPL,
                NVL(NVL(C.FANTASIA, C.RAZAO_SOCIAL), 'CADASTRO NÃO ENCONTRADO') AS CLIENTE,
                TO_CHAR(F.DOCUMENTO_ID) AS DOCUMENTO_ID,
                TO_CHAR(F.PEDIDO_ID) AS PEDIDO_ID,
@@ -265,7 +269,8 @@ SELECT EMPRESA_ID, TIPO_CONTA, TIPO_DOC, CADASTRO_ID, CLIENTE,
                TO_CHAR(TRUNC(F.DT_CADASTRAMENTO), 'DD/MM/YYYY') AS DT_CADASTRAMENTO,
                TO_CHAR(TRUNC(F.DT_EMISSAO), 'DD/MM/YYYY') AS DT_EMISSAO,
                TO_CHAR(TRUNC(F.DT_VENCTO), 'DD/MM/YYYY') AS DT_VENCTO,
-               TO_CHAR(TRUNC(F.DT_BAIXA), 'DD/MM/YYYY') AS DT_BAIXA
+               TO_CHAR(TRUNC(F.DT_BAIXA), 'DD/MM/YYYY') AS DT_BAIXA,
+               ROWIDTOCHAR(F.ROWID) AS ROW_ID
           FROM FINANCEIRO F
           LEFT JOIN CADASTROS C
             ON C.CADASTRO_ID = F.CADASTRO_ID
@@ -338,7 +343,7 @@ fn company_financial_movements_query(
     }
 
     binds.push(CompanyFinancialMovementBind::Limit(
-        COMPANY_FINANCIAL_MOVEMENTS_LIMIT,
+        filter.limit.unwrap_or(COMPANY_FINANCIAL_MOVEMENTS_LIMIT),
     ));
     let limit_position = next_position(&binds) - 1;
 
@@ -697,6 +702,8 @@ type CompanyFinancialMovementRow = (
     Option<String>,
     Option<String>,
     Option<String>,
+    Option<String>,
+    Option<String>,
 );
 
 type DbaSessionRow = (
@@ -766,6 +773,46 @@ impl OracleProductRepository {
 
     pub fn audit_dir(&self) -> Option<PathBuf> {
         self.audit_dir.clone()
+    }
+
+    fn append_financial_audit(
+        &self,
+        action: &str,
+        company_id: &str,
+        row_ids: &[&str],
+        affected_count: usize,
+        outcome: &str,
+    ) {
+        let Some(audit_dir) = &self.audit_dir else {
+            return;
+        };
+
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let entry = serde_json::json!({
+            "timestampUnix": timestamp,
+            "action": action,
+            "companyId": company_id,
+            "targetCount": row_ids.len(),
+            "affectedCount": affected_count,
+            "outcome": outcome,
+        });
+
+        let write = (|| -> std::io::Result<()> {
+            std::fs::create_dir_all(audit_dir)?;
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(audit_dir.join("financial-audit.jsonl"))?;
+            use std::io::Write;
+            writeln!(file, "{entry}")
+        })();
+
+        if let Err(error) = write {
+            tracing::warn!(%error, "Could not append the financial audit entry");
+        }
     }
 
     fn append_audit(&self, action: &str, target: &str, sids: &[u32], outcome: &str) {
@@ -1243,6 +1290,7 @@ impl OracleRepository for OracleProductRepository {
                     account_type,
                     document_type,
                     registration_id,
+                    complement_id,
                     client_name,
                     document_id,
                     order_id,
@@ -1252,6 +1300,7 @@ impl OracleRepository for OracleProductRepository {
                     issue_date,
                     due_date,
                     settlement_date,
+                    row_id,
                 ) = row.map_err(|error| {
                     OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
                         &error,
@@ -1263,6 +1312,7 @@ impl OracleRepository for OracleProductRepository {
                     account_type,
                     document_type,
                     registration_id,
+                    complement_id,
                     client_name,
                     document_id,
                     order_id,
@@ -1272,12 +1322,508 @@ impl OracleRepository for OracleProductRepository {
                     issue_date,
                     due_date,
                     settlement_date,
+                    row_id,
                 })
             })
             .collect()
         })
         .await
         .map_err(|_| OracleRepositoryError::QueryFailed)?
+    }
+
+    async fn delete_company_financial_movements(
+        &self,
+        company_id: String,
+        row_ids: Vec<String>,
+    ) -> Result<FinancialMovementWriteResult, OracleRepositoryError> {
+        let pool = self
+            .pool
+            .read()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or(OracleRepositoryError::NotConnected)?;
+        let audit = self.clone();
+        let audit_company_id = company_id.clone();
+        let audit_count = row_ids.len();
+        let audit_row_ids: Vec<String> = row_ids.clone();
+
+        let result = tokio::task::spawn_blocking(move || {
+            let connection = pool.get().map_err(|error| {
+                OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(&error))
+            })?;
+            connection
+                .set_call_timeout(Some(Duration::from_secs(30)))
+                .map_err(|error| {
+                    OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                        &error,
+                    ))
+                })?;
+
+            let mut affected: i64 = 0;
+            let write_result: Result<(), OracleRepositoryError> = (|| {
+                for row_id in &row_ids {
+                    let linked = connection
+                        .query_row_as::<i64>(
+                            "SELECT COUNT(*) FROM FINANCEIRO F WHERE ROWIDTOCHAR(F.ROWID) = :1 AND F.EMPRESA_ID = TO_NUMBER(:2)",
+                            &[row_id, &company_id],
+                        )
+                        .map_err(|error| {
+                            OracleRepositoryError::QueryFailedWithDiagnostic(
+                                oracle_error_diagnostic(&error),
+                            )
+                        })?;
+                    if linked == 0 {
+                        continue;
+                    }
+                    connection
+                        .execute(
+                            "DELETE FROM FINANCEIRO_FLUXO WHERE EMPRESA_ID = TO_NUMBER(:1) AND DOCUMENTO_ID IN (SELECT DOCUMENTO_ID FROM FINANCEIRO WHERE ROWIDTOCHAR(ROWID) = :2)",
+                            &[&company_id, row_id],
+                        )
+                        .map_err(|error| {
+                            OracleRepositoryError::QueryFailedWithDiagnostic(
+                                oracle_error_diagnostic(&error),
+                            )
+                        })?;
+                    let statement = connection
+                        .execute(
+                            "DELETE FROM FINANCEIRO WHERE ROWIDTOCHAR(ROWID) = :1 AND EMPRESA_ID = TO_NUMBER(:2)",
+                            &[row_id, &company_id],
+                        )
+                        .map_err(|error| {
+                            OracleRepositoryError::QueryFailedWithDiagnostic(
+                                oracle_error_diagnostic(&error),
+                            )
+                        })?;
+                    affected += statement.row_count().unwrap_or(0) as i64;
+                }
+                Ok(())
+            })();
+
+            match write_result {
+                Ok(()) => connection.commit().map_err(|error| {
+                    OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                        &error,
+                    ))
+                })?,
+                Err(error) => {
+                    let _ = connection.rollback();
+                    return Err(error);
+                }
+            }
+            Ok(affected)
+        })
+        .await
+        .map_err(|_| OracleRepositoryError::QueryFailed)?;
+
+        audit.append_financial_audit(
+            "delete_financial_movements",
+            &audit_company_id,
+            &audit_row_ids.iter().map(String::as_str).collect::<Vec<_>>(),
+            audit_count,
+            result.as_ref().map_or("failed", |_| "success"),
+        );
+        result.map(|affected_rows| FinancialMovementWriteResult { affected_rows })
+    }
+
+    async fn alter_company_financial_movements(
+        &self,
+        company_id: String,
+        row_ids: Vec<String>,
+        alteration: FinancialMovementAlteration,
+    ) -> Result<FinancialMovementWriteResult, OracleRepositoryError> {
+        let pool = self
+            .pool
+            .read()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or(OracleRepositoryError::NotConnected)?;
+        let audit = self.clone();
+        let audit_company_id = company_id.clone();
+        let audit_count = row_ids.len();
+        let audit_row_ids: Vec<String> = row_ids.clone();
+
+        let result = tokio::task::spawn_blocking(move || {
+            let connection = pool.get().map_err(|error| {
+                OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(&error))
+            })?;
+            connection
+                .set_call_timeout(Some(Duration::from_secs(30)))
+                .map_err(|error| {
+                    OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                        &error,
+                    ))
+                })?;
+
+            let mut affected: i64 = 0;
+            let write_result: Result<(), OracleRepositoryError> = (|| {
+                for row_id in &row_ids {
+                    if alteration.clear_order_id {
+                        let statement = connection
+                            .execute(
+                                "UPDATE FINANCEIRO SET PEDIDO_ID = NULL WHERE ROWIDTOCHAR(ROWID) = :1 AND EMPRESA_ID = TO_NUMBER(:2)",
+                                &[row_id, &company_id],
+                            )
+                            .map_err(|error| {
+                                OracleRepositoryError::QueryFailedWithDiagnostic(
+                                    oracle_error_diagnostic(&error),
+                                )
+                            })?;
+                        affected += statement.row_count().unwrap_or(0) as i64;
+                    }
+                    if alteration.clear_our_number {
+                        let statement = connection
+                            .execute(
+                                "UPDATE FINANCEIRO SET NOSSO_NUMERO = NULL WHERE ROWIDTOCHAR(ROWID) = :1 AND EMPRESA_ID = TO_NUMBER(:2)",
+                                &[row_id, &company_id],
+                            )
+                            .map_err(|error| {
+                                OracleRepositoryError::QueryFailedWithDiagnostic(
+                                    oracle_error_diagnostic(&error),
+                                )
+                            })?;
+                        affected += statement.row_count().unwrap_or(0) as i64;
+                    }
+                    if let Some(text) = &alteration.document_id_text {
+                        let current = connection
+                            .query_row_as::<Option<String>>(
+                                "SELECT TO_CHAR(DOCUMENTO_ID) FROM FINANCEIRO WHERE ROWIDTOCHAR(ROWID) = :1 AND EMPRESA_ID = TO_NUMBER(:2)",
+                                &[row_id, &company_id],
+                            )
+                            .map_err(|error| {
+                                OracleRepositoryError::QueryFailedWithDiagnostic(
+                                    oracle_error_diagnostic(&error),
+                                )
+                            })?;
+                        let Some(current) = current else {
+                            continue;
+                        };
+                        let next_document = match alteration.document_id_mode {
+                            FinancialDocumentIdMode::Suffix => {
+                                format!("{current} {text}")
+                            }
+                            FinancialDocumentIdMode::Prefix => {
+                                format!("{text} {current}")
+                            }
+                        };
+                        let statement = connection
+                            .execute(
+                                "UPDATE FINANCEIRO SET DOCUMENTO_ID = :1 WHERE ROWIDTOCHAR(ROWID) = :2 AND EMPRESA_ID = TO_NUMBER(:3)",
+                                &[&next_document, row_id, &company_id],
+                            )
+                            .map_err(|error| {
+                                OracleRepositoryError::QueryFailedWithDiagnostic(
+                                    oracle_error_diagnostic(&error),
+                                )
+                            })?;
+                        affected += statement.row_count().unwrap_or(0) as i64;
+                    }
+                }
+                Ok(())
+            })();
+
+            match write_result {
+                Ok(()) => connection.commit().map_err(|error| {
+                    OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                        &error,
+                    ))
+                })?,
+                Err(error) => {
+                    let _ = connection.rollback();
+                    return Err(error);
+                }
+            }
+            Ok(affected)
+        })
+        .await
+        .map_err(|_| OracleRepositoryError::QueryFailed)?;
+
+        audit.append_financial_audit(
+            "alter_financial_movements",
+            &audit_company_id,
+            &audit_row_ids.iter().map(String::as_str).collect::<Vec<_>>(),
+            audit_count,
+            result.as_ref().map_or("failed", |_| "success"),
+        );
+        result.map(|affected_rows| FinancialMovementWriteResult { affected_rows })
+    }
+
+    async fn delete_company_financial_credits(
+        &self,
+        company_id: String,
+        period: Option<crate::application::oracle::FinancialPeriodFilter>,
+    ) -> Result<FinancialCreditDeletionResult, OracleRepositoryError> {
+        let pool = self
+            .pool
+            .read()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or(OracleRepositoryError::NotConnected)?;
+        let audit = self.clone();
+        let audit_company_id = company_id.clone();
+
+        let result = tokio::task::spawn_blocking(move || {
+            let connection = pool.get().map_err(|error| {
+                OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(&error))
+            })?;
+            connection
+                .set_call_timeout(Some(Duration::from_secs(30)))
+                .map_err(|error| {
+                    OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                        &error,
+                    ))
+                })?;
+
+            let deleted_credits: i64 = (|| {
+                let count_sql = match &period {
+                    Some(_) => "SELECT COUNT(*) FROM CREDITOS C WHERE C.EMPRESA_ID = TO_NUMBER(:1) AND TRUNC(C.DATA_CADASTRO) BETWEEN TO_DATE(:2, 'YYYY-MM-DD') AND TO_DATE(:3, 'YYYY-MM-DD')",
+                    None => "SELECT COUNT(*) FROM CREDITOS C WHERE C.EMPRESA_ID = TO_NUMBER(:1)",
+                };
+                let total = match &period {
+                    Some(period) => connection
+                        .query_row_as::<i64>(count_sql, &[&company_id, &period.start_date, &period.end_date])
+                        .map_err(|error| {
+                            OracleRepositoryError::QueryFailedWithDiagnostic(
+                                oracle_error_diagnostic(&error),
+                            )
+                        })?,
+                    None => connection
+                        .query_row_as::<i64>(count_sql, &[&company_id])
+                        .map_err(|error| {
+                            OracleRepositoryError::QueryFailedWithDiagnostic(
+                                oracle_error_diagnostic(&error),
+                            )
+                        })?,
+                };
+                if total == 0 {
+                    return Ok(0);
+                }
+
+                let delete_movements_sql = match &period {
+                    Some(_) => {
+                        "DELETE FROM CREDITOS_MOVIMENTOS M WHERE M.CREDITO_ID IN (SELECT C.CREDITO_ID FROM CREDITOS C WHERE C.EMPRESA_ID = TO_NUMBER(:1) AND TRUNC(C.DATA_CADASTRO) BETWEEN TO_DATE(:2, 'YYYY-MM-DD') AND TO_DATE(:3, 'YYYY-MM-DD'))"
+                    }
+                    None => {
+                        "DELETE FROM CREDITOS_MOVIMENTOS M WHERE M.CREDITO_ID IN (SELECT C.CREDITO_ID FROM CREDITOS C WHERE C.EMPRESA_ID = TO_NUMBER(:1))"
+                    }
+                };
+                let delete_credits_sql = match &period {
+                    Some(_) => {
+                        "DELETE FROM CREDITOS C WHERE C.EMPRESA_ID = TO_NUMBER(:1) AND TRUNC(C.DATA_CADASTRO) BETWEEN TO_DATE(:2, 'YYYY-MM-DD') AND TO_DATE(:3, 'YYYY-MM-DD')"
+                    }
+                    None => "DELETE FROM CREDITOS C WHERE C.EMPRESA_ID = TO_NUMBER(:1)",
+                };
+
+                match &period {
+                    Some(period) => {
+                        connection
+                            .execute(delete_movements_sql, &[&company_id, &period.start_date, &period.end_date])
+                            .map_err(|error| {
+                                OracleRepositoryError::QueryFailedWithDiagnostic(
+                                    oracle_error_diagnostic(&error),
+                                )
+                            })?;
+                        connection
+                            .execute(delete_credits_sql, &[&company_id, &period.start_date, &period.end_date])
+                            .map_err(|error| {
+                                OracleRepositoryError::QueryFailedWithDiagnostic(
+                                    oracle_error_diagnostic(&error),
+                                )
+                            })?;
+                    }
+                    None => {
+                        connection
+                            .execute(delete_movements_sql, &[&company_id])
+                            .map_err(|error| {
+                                OracleRepositoryError::QueryFailedWithDiagnostic(
+                                    oracle_error_diagnostic(&error),
+                                )
+                            })?;
+                        connection
+                            .execute(delete_credits_sql, &[&company_id])
+                            .map_err(|error| {
+                                OracleRepositoryError::QueryFailedWithDiagnostic(
+                                    oracle_error_diagnostic(&error),
+                                )
+                            })?;
+                    }
+                }
+                Ok(total)
+            })()
+            .inspect_err(|_| {
+                let _ = connection.rollback();
+            })?;
+
+            connection.commit().map_err(|error| {
+                OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(&error))
+            })?;
+            Ok(deleted_credits)
+        })
+        .await
+        .map_err(|_| OracleRepositoryError::QueryFailed)?;
+
+        audit.append_financial_audit(
+            "delete_financial_credits",
+            &audit_company_id,
+            &[],
+            result.as_ref().copied().unwrap_or(0) as usize,
+            result.as_ref().map_or("failed", |_| "success"),
+        );
+        result.map(|deleted_credits| FinancialCreditDeletionResult { deleted_credits })
+    }
+
+    async fn analyze_movement_cleanup(
+        &self,
+    ) -> Result<MovementCleanupAnalysis, OracleRepositoryError> {
+        let pool = self
+            .pool
+            .read()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or(OracleRepositoryError::NotConnected)?;
+
+        tokio::task::spawn_blocking(move || {
+            let connection = pool.get().map_err(|error| {
+                OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(&error))
+            })?;
+            connection
+                .set_call_timeout(Some(Duration::from_secs(30)))
+                .map_err(|error| {
+                    OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                        &error,
+                    ))
+                })?;
+
+            let rows = connection
+                .query_as::<(String, String)>(
+                    "SELECT TABLE_NAME, TO_CHAR(NUM_ROWS) FROM USER_TABLES ORDER BY TABLE_NAME",
+                    &[],
+                )
+                .map_err(|error| {
+                    OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                        &error,
+                    ))
+                })?;
+
+            let mut tables = Vec::new();
+            for row in rows {
+                let (table_name, row_count) = row.map_err(|error| {
+                    OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                        &error,
+                    ))
+                })?;
+                let Some(table_name) = normalize_movement_table_name(&table_name) else {
+                    continue;
+                };
+                let protected_table = is_protected_movement_table(&table_name);
+                tables.push(MovementCleanupTable {
+                    table_name,
+                    row_count,
+                    protected_table,
+                });
+            }
+
+            let mut deletable_rows: i64 = 0;
+            let mut deletable_count = 0usize;
+            for table in &tables {
+                if !table.protected_table {
+                    deletable_count += 1;
+                    deletable_rows += table.row_count.parse::<i64>().unwrap_or(0);
+                }
+            }
+
+            Ok(MovementCleanupAnalysis {
+                tables,
+                protected_tables: PROTECTED_MOVEMENT_TABLES
+                    .iter()
+                    .map(|name| (*name).to_owned())
+                    .collect(),
+                protected_count: PROTECTED_MOVEMENT_TABLES.len(),
+                deletable_count,
+                deletable_row_count: deletable_rows.to_string(),
+            })
+        })
+        .await
+        .map_err(|_| OracleRepositoryError::QueryFailed)?
+    }
+
+    async fn clean_movement_tables(
+        &self,
+        table_names: Vec<String>,
+    ) -> Result<MovementCleanupResult, OracleRepositoryError> {
+        let pool = self
+            .pool
+            .read()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or(OracleRepositoryError::NotConnected)?;
+        let audit = self.clone();
+        let audit_count = table_names.len();
+
+        let result = tokio::task::spawn_blocking(move || {
+            let connection = pool.get().map_err(|error| {
+                OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(&error))
+            })?;
+            connection
+                .set_call_timeout(Some(Duration::from_secs(30)))
+                .map_err(|error| {
+                    OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                        &error,
+                    ))
+                })?;
+
+            let mut deleted_rows: i64 = 0;
+            let mut cleaned_tables = 0usize;
+            let write_result: Result<(), OracleRepositoryError> = (|| {
+                for table_name in &table_names {
+                    if is_protected_movement_table(table_name) {
+                        return Err(OracleRepositoryError::QueryFailed);
+                    }
+                    let statement = connection
+                        .execute(&format!("DELETE FROM \"{table_name}\" "), &[])
+                        .map_err(|error| {
+                            OracleRepositoryError::QueryFailedWithDiagnostic(
+                                oracle_error_diagnostic(&error),
+                            )
+                        })?;
+                    deleted_rows += statement.row_count().unwrap_or(0) as i64;
+                    cleaned_tables += 1;
+                }
+                Ok(())
+            })();
+
+            match write_result {
+                Ok(()) => connection.commit().map_err(|error| {
+                    OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                        &error,
+                    ))
+                })?,
+                Err(error) => {
+                    let _ = connection.rollback();
+                    return Err(error);
+                }
+            }
+            Ok((deleted_rows, cleaned_tables))
+        })
+        .await
+        .map_err(|_| OracleRepositoryError::QueryFailed)?;
+
+        audit.append_financial_audit(
+            "clean_movement_tables",
+            "schema",
+            &[],
+            audit_count,
+            result.as_ref().map_or("failed", |_| "success"),
+        );
+        result.map(|(deleted_rows, cleaned_tables)| MovementCleanupResult {
+            deleted_rows,
+            cleaned_tables,
+        })
     }
 }
 
@@ -2114,6 +2660,7 @@ mod tests {
                 start_date: "2026-01-01".to_owned(),
                 end_date: "2026-12-31".to_owned(),
             }),
+            limit: None,
         });
         let normalized = sql.to_ascii_uppercase();
 

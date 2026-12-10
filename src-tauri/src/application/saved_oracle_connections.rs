@@ -290,7 +290,10 @@ fn map_oracle_connection_error(error: OracleApplicationError) -> SavedOracleConn
         OracleApplicationError::InvalidConnectionDetails
         | OracleApplicationError::InvalidCompanyId
         | OracleApplicationError::InvalidFilter
-        | OracleApplicationError::InvalidPeriod => {
+        | OracleApplicationError::InvalidPeriod
+        | OracleApplicationError::FinancialWriteFailed
+        | OracleApplicationError::FinancialCreditDeleteFailed
+        | OracleApplicationError::MovementCleanupFailed => {
             SavedOracleConnectionsError::InvalidConnectionDetails
         }
         OracleApplicationError::Unavailable
@@ -299,7 +302,10 @@ fn map_oracle_connection_error(error: OracleApplicationError) -> SavedOracleConn
             SavedOracleConnectionsError::OracleConnectionFailed
         }
         OracleApplicationError::UnavailableWithDiagnostic(diagnostic)
-        | OracleApplicationError::QueryFailedWithDiagnostic(diagnostic) => {
+        | OracleApplicationError::QueryFailedWithDiagnostic(diagnostic)
+        | OracleApplicationError::FinancialWriteFailedWithDiagnostic(diagnostic)
+        | OracleApplicationError::FinancialCreditDeleteFailedWithDiagnostic(diagnostic)
+        | OracleApplicationError::MovementCleanupFailedWithDiagnostic(diagnostic) => {
             SavedOracleConnectionsError::OracleConnectionFailedWithDiagnostic(diagnostic)
         }
     }

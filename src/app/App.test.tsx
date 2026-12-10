@@ -35,6 +35,14 @@ vi.mock("@/infrastructure/tauri/commands", () => ({
   disconnectOracle: vi.fn(),
   getActiveProducts: vi.fn(),
   getCompanies: vi.fn().mockResolvedValue([]),
+  getCompanyFinancialMovements: vi.fn().mockResolvedValue([]),
+  analyzeMovementCleanup: vi.fn().mockResolvedValue({
+    tables: [],
+    protectedTables: [],
+    protectedCount: 0,
+    deletableCount: 0,
+    deletableRowCount: "0",
+  }),
   getDbaUsers: vi.fn().mockResolvedValue([]),
   dropOracleUser: vi.fn(),
   getOracleInstanceInfo: vi.fn().mockResolvedValue({
@@ -100,6 +108,7 @@ describe("App navigation", () => {
     useToastStore.setState({ toasts: [] });
     window.localStorage.removeItem(THEME_ID_STORAGE_KEY);
     window.localStorage.removeItem(THEME_MODE_STORAGE_KEY);
+    window.localStorage.removeItem("new-siac-db-manager.sidebar-collapsed");
     document.documentElement.removeAttribute("data-theme");
     document.documentElement.classList.remove("dark");
     vi.clearAllMocks();
@@ -288,6 +297,45 @@ describe("App navigation", () => {
     ).toBeInTheDocument();
   });
 
+  it("opens Movimento / Financeiro and Movimento / Movimentação from the sidebar", async () => {
+    const user = userEvent.setup();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <App />
+      </QueryClientProvider>,
+    );
+
+    await user.click(
+      screen.getByRole("button", { name: "Expandir Movimento" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Financeiro" }));
+
+    expect(
+      await screen.findByRole("heading", { name: "Financeiro" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Selecione uma empresa para processar os títulos/),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Movimentação" }));
+
+    expect(
+      await screen.findByRole("heading", { name: "Movimentação" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Planejamento")).not.toBeInTheDocument();
+    expect(screen.getByText("Schema conectado")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Abrir Financeiro" }));
+
+    expect(
+      await screen.findByRole("heading", { name: "Financeiro" }),
+    ).toBeInTheDocument();
+  });
+
   it("opens appearance from the desktop navigation", async () => {
     const user = userEvent.setup();
     const queryClient = new QueryClient({
@@ -323,6 +371,9 @@ describe("App navigation", () => {
       name: "Conexão Oracle",
     });
 
+    await user.click(
+      screen.getByRole("button", { name: "Expandir Conexão Oracle" }),
+    );
     await user.click(screen.getByRole("button", { name: "DBA Oracle" }));
 
     expect(
@@ -395,6 +446,9 @@ describe("App navigation", () => {
       </QueryClientProvider>,
     );
 
+    await user.click(
+      screen.getByRole("button", { name: "Expandir Conexão Oracle" }),
+    );
     await user.click(screen.getByRole("button", { name: "DBA Oracle" }));
 
     expect(
@@ -436,6 +490,9 @@ describe("App navigation", () => {
       </QueryClientProvider>,
     );
 
+    await user.click(
+      screen.getByRole("button", { name: "Expandir Conexão Oracle" }),
+    );
     await user.click(screen.getByRole("button", { name: "Informações Oracle" }));
 
     expect(screen.getByText(/ainda não foram carregadas/)).toBeInTheDocument();
@@ -467,6 +524,9 @@ describe("App navigation", () => {
       </QueryClientProvider>,
     );
 
+    await user.click(
+      screen.getByRole("button", { name: "Expandir Conexão Oracle" }),
+    );
     await user.click(screen.getByRole("button", { name: "Informações Oracle" }));
     expect(getOracleInstanceInfo).not.toHaveBeenCalled();
     expect(getTablespaceSummary).not.toHaveBeenCalled();
@@ -510,6 +570,9 @@ describe("App navigation", () => {
       </QueryClientProvider>,
     );
 
+    await user.click(
+      screen.getByRole("button", { name: "Expandir Conexão Oracle" }),
+    );
     await user.click(screen.getByRole("button", { name: "Informações Oracle" }));
     expect(getOracleInstanceInfo).not.toHaveBeenCalled();
 
@@ -541,6 +604,9 @@ describe("App navigation", () => {
       </QueryClientProvider>,
     );
 
+    await user.click(
+      screen.getByRole("button", { name: "Expandir Conexão Oracle" }),
+    );
     await user.click(screen.getByRole("button", { name: "Informações Oracle" }));
     const instanceTab = await screen.findByRole("tab", { name: "Instância" });
     expect(instanceTab).toHaveClass("oracle-info-tab-selected");
@@ -597,6 +663,9 @@ describe("App navigation", () => {
       </QueryClientProvider>,
     );
 
+    await user.click(
+      screen.getByRole("button", { name: "Expandir Conexão Oracle" }),
+    );
     await user.click(screen.getByRole("button", { name: "Informações Oracle" }));
     await user.click(screen.getByRole("button", { name: "Carregar" }));
     expect(
@@ -638,6 +707,9 @@ describe("App navigation", () => {
       </QueryClientProvider>,
     );
 
+    await user.click(
+      screen.getByRole("button", { name: "Expandir Conexão Oracle" }),
+    );
     await user.click(screen.getByRole("button", { name: "Informações Oracle" }));
     await user.click(
       await screen.findByRole("tab", { name: "Arquivos de dados" }),
@@ -676,6 +748,9 @@ describe("App navigation", () => {
       </QueryClientProvider>,
     );
 
+    await user.click(
+      screen.getByRole("button", { name: "Expandir Conexão Oracle" }),
+    );
     await user.click(screen.getByRole("button", { name: "Informações Oracle" }));
     await user.click(
       await screen.findByRole("tab", { name: "Parâmetros Oracle" }),

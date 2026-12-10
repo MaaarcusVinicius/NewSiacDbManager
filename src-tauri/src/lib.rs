@@ -19,9 +19,11 @@ use application::diagnostics::{
 };
 use application::oracle::{
     ActiveProduct, CompanyFinancialMovement, CompanyFinancialMovementsFilter, CompanySummary,
-    FinancialAccountTypeFilter, FinancialPeriodDateType, FinancialPeriodFilter,
-    FinancialStatusFilter, OracleApplicationError, OracleConnectionInfo, OracleCredentials,
-    OracleDiagnostic, OracleRepositoryError, OracleService, OracleSessionSnapshotError,
+    FinancialAccountTypeFilter, FinancialCreditDeletionResult, FinancialDocumentIdMode,
+    FinancialMovementAlteration, FinancialMovementWriteResult, FinancialPeriodDateType,
+    FinancialPeriodFilter, FinancialStatusFilter, MovementCleanupAnalysis, MovementCleanupResult,
+    OracleApplicationError, OracleConnectionInfo, OracleCredentials, OracleDiagnostic,
+    OracleRepositoryError, OracleService, OracleSessionSnapshotError,
 };
 use application::oracle_info::{
     OracleDatafile, OracleInfoApplicationError, OracleInfoService, OracleInstanceInfo,
@@ -192,6 +194,24 @@ impl From<OracleApplicationError> for IpcError {
             OracleApplicationError::InvalidCompanyId => Self::new("ORACLE_INVALID_COMPANY_ID"),
             OracleApplicationError::InvalidFilter => Self::new("ORACLE_INVALID_FILTER"),
             OracleApplicationError::InvalidPeriod => Self::new("ORACLE_INVALID_PERIOD"),
+            OracleApplicationError::FinancialWriteFailed => {
+                Self::new("ORACLE_FINANCIAL_WRITE_FAILED")
+            }
+            OracleApplicationError::FinancialWriteFailedWithDiagnostic(diagnostic) => {
+                Self::with_oracle_error("ORACLE_FINANCIAL_WRITE_FAILED", diagnostic)
+            }
+            OracleApplicationError::FinancialCreditDeleteFailed => {
+                Self::new("ORACLE_FINANCIAL_CREDIT_DELETE_FAILED")
+            }
+            OracleApplicationError::FinancialCreditDeleteFailedWithDiagnostic(diagnostic) => {
+                Self::with_oracle_error("ORACLE_FINANCIAL_CREDIT_DELETE_FAILED", diagnostic)
+            }
+            OracleApplicationError::MovementCleanupFailed => {
+                Self::new("ORACLE_MOVEMENT_CLEANUP_FAILED")
+            }
+            OracleApplicationError::MovementCleanupFailedWithDiagnostic(diagnostic) => {
+                Self::with_oracle_error("ORACLE_MOVEMENT_CLEANUP_FAILED", diagnostic)
+            }
             OracleApplicationError::Unavailable => Self::new("ORACLE_UNAVAILABLE"),
             OracleApplicationError::UnavailableWithDiagnostic(diagnostic) => {
                 Self::with_oracle_error("ORACLE_UNAVAILABLE", diagnostic)
@@ -740,6 +760,8 @@ struct CompanyFinancialMovementsFilterInput {
     status: FinancialStatusFilter,
     #[serde(default)]
     period: Option<FinancialPeriodFilterInput>,
+    #[serde(default)]
+    limit: Option<i32>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -803,6 +825,7 @@ impl TryFrom<CompanyFinancialMovementsFilterInput> for CompanyFinancialMovements
             account_type: input.account_type,
             status: input.status,
             period,
+            limit: input.limit,
         })
     }
 }
@@ -820,6 +843,116 @@ async fn get_company_financial_movements(
     state
         .oracle
         .list_company_financial_movements(company_id, filter)
+        .await
+        .map_err(IpcError::from)
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FinancialMovementAlterationInput {
+    #[serde(default)]
+    clear_order_id: bool,
+    #[serde(default)]
+    clear_our_number: bool,
+    #[serde(default)]
+    document_id_text: Option<String>,
+    #[serde(default, deserialize_with = "de_document_id_mode")]
+    document_id_mode: FinancialDocumentIdMode,
+}
+
+fn de_document_id_mode<'de, D>(deserializer: D) -> Result<FinancialDocumentIdMode, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<String>::deserialize(deserializer)?;
+    Ok(match value.as_deref() {
+        Some("PREFIX") => FinancialDocumentIdMode::Prefix,
+        _ => FinancialDocumentIdMode::Suffix,
+    })
+}
+
+#[tauri::command]
+async fn delete_company_financial_movements(
+    company_id: String,
+    row_ids: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<FinancialMovementWriteResult, IpcError> {
+    state
+        .oracle
+        .delete_company_financial_movements(company_id, row_ids)
+        .await
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
+async fn alter_company_financial_movements(
+    company_id: String,
+    row_ids: Vec<String>,
+    alteration: FinancialMovementAlterationInput,
+    state: State<'_, AppState>,
+) -> Result<FinancialMovementWriteResult, IpcError> {
+    state
+        .oracle
+        .alter_company_financial_movements(
+            company_id,
+            row_ids,
+            FinancialMovementAlteration {
+                clear_order_id: alteration.clear_order_id,
+                clear_our_number: alteration.clear_our_number,
+                document_id_text: alteration.document_id_text,
+                document_id_mode: alteration.document_id_mode,
+            },
+        )
+        .await
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
+async fn delete_company_financial_credits(
+    company_id: String,
+    period: Option<FinancialPeriodFilterInput>,
+    state: State<'_, AppState>,
+) -> Result<FinancialCreditDeletionResult, IpcError> {
+    let period = match period {
+        None => None,
+        Some(period) => {
+            let filter =
+                CompanyFinancialMovementsFilter::try_from(CompanyFinancialMovementsFilterInput {
+                    account_type: FinancialAccountTypeFilter::All,
+                    status: FinancialStatusFilter::All,
+                    period: Some(period),
+                    limit: None,
+                })
+                .map_err(IpcError::from)?;
+            filter.period
+        }
+    };
+    state
+        .oracle
+        .delete_company_financial_credits(company_id, period)
+        .await
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
+async fn analyze_movement_cleanup(
+    state: State<'_, AppState>,
+) -> Result<MovementCleanupAnalysis, IpcError> {
+    state
+        .oracle
+        .analyze_movement_cleanup()
+        .await
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
+async fn clean_movement_tables(
+    table_names: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<MovementCleanupResult, IpcError> {
+    state
+        .oracle
+        .clean_movement_tables(table_names)
         .await
         .map_err(IpcError::from)
 }
@@ -1160,6 +1293,11 @@ pub fn run() {
             get_diagnostics,
             get_companies,
             get_company_financial_movements,
+            delete_company_financial_movements,
+            alter_company_financial_movements,
+            delete_company_financial_credits,
+            analyze_movement_cleanup,
+            clean_movement_tables,
             get_backup_restore_capabilities,
             list_backup_restore_schemas,
             list_backup_restore_tables,

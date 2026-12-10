@@ -13,7 +13,15 @@ import {
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { isTauri } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ChevronRight, Database, Globe2, Lock } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronRight,
+  Database,
+  Globe2,
+  Lock,
+  PanelLeftClose,
+  PanelLeftOpen,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ExitConfirmationDialog } from "@/components/layout/ExitConfirmationDialog";
@@ -32,6 +40,18 @@ import {
 
 const EXIT_POLL_INTERVAL_MS = 250;
 const EXIT_POLL_TIMEOUT_MS = 30_000;
+
+const SIDEBAR_COLLAPSED_STORAGE_KEY = "new-siac-db-manager.sidebar-collapsed";
+
+function readSidebarCollapsedPreference(): boolean {
+  try {
+    return (
+      window.localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY) === "true"
+    );
+  } catch {
+    return false;
+  }
+}
 
 interface ExitJobAssessment {
   cancellable: BackupRestoreJobSnapshot[];
@@ -158,6 +178,45 @@ export function AppShell({
       void refreshAgendaPasswordStatus().catch(() => undefined);
     }
   }, [agendaPasswordDefined, refreshAgendaPasswordStatus]);
+  // Grupo dono da tela ativa: a própria rota pai (quando ela é um grupo) ou
+  // o pai da rota filha ativa. Esse grupo começa/abre expandido.
+  const activeGroupId =
+    "parentId" in activeRoute && activeRoute.parentId !== undefined
+      ? activeRoute.parentId
+      : appRoutes.some(
+          (route) => "parentId" in route && route.parentId === activeRoute.id,
+        )
+        ? activeRoute.id
+        : undefined;
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(
+    readSidebarCollapsedPreference,
+  );
+  const [expandedGroupIds, setExpandedGroupIds] = useState<ReadonlySet<string>>(
+    () => (activeGroupId ? new Set([activeGroupId]) : new Set()),
+  );
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        SIDEBAR_COLLAPSED_STORAGE_KEY,
+        String(isSidebarCollapsed),
+      );
+    } catch {
+      // Sem persistência disponível: o estado continua valendo na sessão.
+    }
+  }, [isSidebarCollapsed]);
+
+  useEffect(() => {
+    if (!activeGroupId) {
+      return;
+    }
+    setExpandedGroupIds((previous) =>
+      previous.has(activeGroupId)
+        ? previous
+        : new Set(previous).add(activeGroupId),
+    );
+  }, [activeGroupId]);
+
   const [isExitDialogOpen, setIsExitDialogOpen] = useState(false);
   const [isExiting, setIsExiting] = useState(false);
   const [exitError, setExitError] = useState<string | null>(null);
@@ -373,6 +432,26 @@ export function AppShell({
       (route) => "parentId" in route && route.parentId === parentId,
     );
 
+  const toggleGroup = (parentId: string) => {
+    setExpandedGroupIds((previous) => {
+      const next = new Set(previous);
+      if (next.has(parentId)) {
+        next.delete(parentId);
+      } else {
+        next.add(parentId);
+      }
+      return next;
+    });
+  };
+
+  // Na sidebar retraída, o ícone do pai desretrai e abre o grupo (sem navegar).
+  const expandSidebarWithGroup = (parentId: string) => {
+    setIsSidebarCollapsed(false);
+    setExpandedGroupIds((previous) =>
+      previous.has(parentId) ? previous : new Set(previous).add(parentId),
+    );
+  };
+
   const handleNavigate = (view: AppView) => {
     if (
       (view === "oracle-dba" || view === "oracle-info") &&
@@ -404,41 +483,63 @@ export function AppShell({
     >
       <aside
         aria-label="Navegação do aplicativo"
-        className="relative flex w-full flex-col overflow-hidden bg-sidebar text-sidebar-foreground md:h-dvh md:w-[252px] md:shrink-0"
+        className={`app-sidebar relative flex w-full flex-col overflow-hidden text-sidebar-foreground transition-[width] duration-200 ease-out motion-reduce:transition-none md:h-dvh md:shrink-0 ${
+          isSidebarCollapsed ? "md:w-[76px]" : "md:w-[252px]"
+        }`}
+        data-sidebar-state={isSidebarCollapsed ? "collapsed" : "expanded"}
+        id="app-sidebar"
       >
         <div aria-hidden="true" className="sidebar-grid pointer-events-none" />
 
-        <div className="relative flex h-[76px] shrink-0 items-center gap-3 px-6">
-          <div className="grid size-10 place-items-center rounded-[var(--radius-control)] bg-primary text-primary-foreground shadow-sm ring-1 ring-primary-foreground/10">
+        <div
+          className={`relative flex h-[76px] shrink-0 items-center ${
+            isSidebarCollapsed ? "justify-center px-2" : "gap-3 px-6"
+          }`}
+        >
+          <div className="grid size-10 shrink-0 place-items-center rounded-[var(--radius-control)] bg-primary text-primary-foreground shadow-sm ring-1 ring-primary-foreground/10">
             <Database aria-hidden="true" className="size-5" />
           </div>
-          <div>
-            <p className="technical-label text-[10px] tracking-[0.2em] text-sidebar-foreground/70 uppercase">
-              SIAC / DB
-            </p>
-            <p className="mt-0.5 text-sm font-semibold tracking-[0.04em]">
-              MANAGER
-            </p>
-          </div>
+          {!isSidebarCollapsed ? (
+            <div>
+              <p className="technical-label text-[10px] tracking-[0.2em] text-sidebar-foreground/70 uppercase">
+                SIAC / DB
+              </p>
+              <p className="mt-0.5 text-sm font-semibold tracking-[0.04em]">
+                MANAGER
+              </p>
+            </div>
+          ) : null}
         </div>
 
-        <div className="relative px-4">
+        <div className={`relative ${isSidebarCollapsed ? "px-2" : "px-4"}`}>
           <Separator className="bg-sidebar-border" />
-          <p className="technical-label px-2 pt-6 pb-3 text-[9px] tracking-[0.2em] text-sidebar-foreground/50 uppercase">
-            Área de trabalho
-          </p>
+          {!isSidebarCollapsed ? (
+            <p className="technical-label px-2 pt-6 pb-3 text-[9px] tracking-[0.2em] text-sidebar-foreground/50 uppercase">
+              Área de trabalho
+            </p>
+          ) : (
+            <div className="pt-4" />
+          )}
           <nav aria-label="Principal" className="space-y-1">
             {topLevelRoutes.map((route) => {
               const Icon = route.icon;
               const children = childRoutes(route.id);
               const selected = route.id === activeView;
               const childActive = children.some((child) => child.id === activeView);
+              const hasChildren = children.length > 0;
+              const isGroupExpanded = expandedGroupIds.has(route.id);
 
               return (
                 <div className="space-y-1" key={route.id}>
-                  <Button
+                  <div className="flex items-center gap-1">
+                    <Button
                     aria-current={selected ? "page" : undefined}
-                    className={`h-10 w-full justify-start gap-3 rounded-[var(--radius-control)] px-3 text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground ${
+                    aria-label={isSidebarCollapsed ? route.label : undefined}
+                    className={`sidebar-nav-item h-10 rounded-[var(--radius-control)] text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground ${
+                      isSidebarCollapsed
+                        ? "w-full justify-center px-0"
+                        : "flex-1 justify-start gap-3 px-3"
+                    } ${
                       selected || childActive
                         ? "bg-sidebar-accent text-sidebar-accent-foreground"
                         : "text-sidebar-foreground/75"
@@ -447,11 +548,20 @@ export function AppShell({
                         ? "oracle-connection-pulse-glow"
                         : ""
                     }`}
-                    onClick={() => handleNavigate(route.id)}
+                    onClick={() => {
+                      if (isSidebarCollapsed && hasChildren) {
+                        expandSidebarWithGroup(route.id);
+                        return;
+                      }
+                      handleNavigate(route.id);
+                    }}
+                    title={isSidebarCollapsed ? route.label : undefined}
                     variant="ghost"
                   >
-                    <Icon aria-hidden="true" className="size-4" />
-                    <span className="flex-1 text-left">{route.label}</span>
+                    <Icon aria-hidden="true" className="shrink-0 size-4" />
+                    {!isSidebarCollapsed ? (
+                      <span className="flex-1 text-left">{route.label}</span>
+                    ) : null}
                     {route.id === "agenda" && agendaPasswordDefined ? (
                       <span
                         aria-label="Agenda protegida por senha"
@@ -462,41 +572,95 @@ export function AppShell({
                         <Lock aria-hidden="true" className="size-3.5" />
                       </span>
                     ) : null}
-                    {selected || childActive ? (
+                    {selected && !hasChildren && !isSidebarCollapsed ? (
                       <ChevronRight
                         aria-hidden="true"
                         className="size-3.5 opacity-65"
                       />
                     ) : null}
-                  </Button>
-                  {children.map((child) => {
-                    const ChildIcon = child.icon;
-                    const childSelected = child.id === activeView;
-
-                    return (
+                    </Button>
+                    {hasChildren && !isSidebarCollapsed ? (
                       <Button
-                        aria-current={childSelected ? "page" : undefined}
-                        className={`h-9 w-full justify-start gap-3 rounded-[var(--radius-control)] pr-3 pl-9 text-sm text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground ${
-                          childSelected
-                            ? "bg-sidebar-accent text-sidebar-accent-foreground"
-                            : "text-sidebar-foreground/65"
-                        }`}
-                        key={child.id}
-                        onClick={() => handleNavigate(child.id)}
+                        aria-controls={`sidebar-group-${route.id}`}
+                        aria-expanded={isGroupExpanded}
+                        aria-label={`${isGroupExpanded ? "Recolher" : "Expandir"} ${route.label}`}
+                        className="sidebar-nav-item size-10 shrink-0 rounded-[var(--radius-control)] px-0 text-sidebar-foreground/75 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+                        onClick={() => toggleGroup(route.id)}
+                        title={`${isGroupExpanded ? "Recolher" : "Expandir"} ${route.label}`}
                         variant="ghost"
                       >
-                        <ChildIcon aria-hidden="true" className="size-3.5" />
-                        <span className="flex-1 text-left">{child.label}</span>
+                        {isGroupExpanded ? (
+                          <ChevronDown aria-hidden="true" className="size-4" />
+                        ) : (
+                          <ChevronRight aria-hidden="true" className="size-4" />
+                        )}
                       </Button>
-                    );
-                  })}
+                    ) : null}
+                  </div>
+                  {!isSidebarCollapsed && isGroupExpanded ? (
+                    <div className="space-y-1" id={`sidebar-group-${route.id}`}>
+                      {children.map((child) => {
+                        const ChildIcon = child.icon;
+                        const childSelected = child.id === activeView;
+
+                        return (
+                          <Button
+                            aria-current={childSelected ? "page" : undefined}
+                            className={`sidebar-nav-item h-9 w-full justify-start gap-3 rounded-[var(--radius-control)] pr-3 pl-9 text-sm text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground ${
+                              childSelected
+                                ? "bg-sidebar-accent text-sidebar-accent-foreground"
+                                : "text-sidebar-foreground/65"
+                            }`}
+                            key={child.id}
+                            onClick={() => handleNavigate(child.id)}
+                            variant="ghost"
+                          >
+                            <ChildIcon aria-hidden="true" className="size-3.5" />
+                            <span className="flex-1 text-left">{child.label}</span>
+                          </Button>
+                        );
+                      })}
+                    </div>
+                  ) : null}
                 </div>
               );
             })}
           </nav>
         </div>
 
-        <div className="relative mt-auto flex min-h-[52px] shrink-0 items-center justify-between gap-2 border-t border-sidebar-border px-6 py-2">
+        <div
+          className={`relative mt-auto border-t border-sidebar-border pt-2 pb-2 ${
+            isSidebarCollapsed ? "px-2" : "px-4"
+          }`}
+        >
+          <Button
+            aria-controls="app-sidebar"
+            aria-expanded={!isSidebarCollapsed}
+            aria-label={
+              isSidebarCollapsed ? "Expandir sidebar" : "Retrair sidebar"
+            }
+            className={`sidebar-nav-item h-9 rounded-[var(--radius-control)] text-sidebar-foreground/75 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground ${
+              isSidebarCollapsed
+                ? "w-full justify-center px-0"
+                : "w-full justify-start gap-3 px-3"
+            }`}
+            onClick={() => setIsSidebarCollapsed((collapsed) => !collapsed)}
+            title={isSidebarCollapsed ? "Expandir sidebar" : "Retrair sidebar"}
+            variant="ghost"
+          >
+            {isSidebarCollapsed ? (
+              <PanelLeftOpen aria-hidden="true" className="shrink-0 size-4" />
+            ) : (
+              <PanelLeftClose aria-hidden="true" className="shrink-0 size-4" />
+            )}
+            {!isSidebarCollapsed ? (
+              <span className="flex-1 text-left">Retrair sidebar</span>
+            ) : null}
+          </Button>
+        </div>
+
+        {!isSidebarCollapsed ? (
+        <div className="relative flex min-h-[52px] shrink-0 items-center justify-between gap-2 border-t border-sidebar-border px-6 py-2">
           <div className="min-w-0">
             <span className="technical-label block text-[9px] tracking-[0.16em] text-sidebar-foreground/50 uppercase">
               Sessão local
@@ -512,6 +676,7 @@ export function AppShell({
             Desktop
           </Badge>
         </div>
+        ) : null}
       </aside>
 
       <div className="app-backdrop flex min-h-screen min-w-0 flex-1 flex-col md:h-dvh md:min-h-0 md:overflow-hidden">

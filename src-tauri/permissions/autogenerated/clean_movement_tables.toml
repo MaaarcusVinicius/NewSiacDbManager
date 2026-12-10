@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-clean-movement-tables"
+description = "Enables the clean_movement_tables command without any pre-configured scope."
+commands.allow = ["clean_movement_tables"]
+
+[[permission]]
+identifier = "deny-clean-movement-tables"
+description = "Denies the clean_movement_tables command without any pre-configured scope."
+commands.deny = ["clean_movement_tables"]

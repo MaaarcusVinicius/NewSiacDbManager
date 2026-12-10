@@ -47,15 +47,21 @@ Para criar o instalador NSIS, execute `npm run tauri:build`.
 
 ## Escopo funcional atual
 
-- Navegação entre Visão geral, Agenda, Conexão Oracle (com submenu DBA Oracle),
-  Diagnóstico técnico e Aparência.
+- Navegação entre Visão geral, Agenda, Movimento (Financeiro e Movimentação),
+  Conexão Oracle (com submenu DBA Oracle), Diagnóstico técnico e Aparência.
 - Agenda: rota própria com página inicial em estado vazio, aguardando a
   definição dos compromissos e rotinas que serão cadastrados.
 - A Home mostra o estado da sessão e uma grade read-only de empresas Oracle
   (cadastros, funcionários, financeiro, produtos e estoque). Uma empresa pode
-  ser selecionada na grade (contexto somente em memória, limpo ao
-  conectar/desconectar) e o painel abaixo consulta/read-only os primeiros 200
-  títulos financeiros dela por vencimento.
+  ser selecionada na grade; o contexto fica somente em memória e é limpo ao
+  conectar/desconectar.
+- **Movimento / Financeiro** concentra as funções legadas do Financeiro Siac:
+  configuração (tipo, status, período), Processar, Excluir Títulos, Alterar
+  Títulos (pedido/nosso número/documento) e Excluir Créditos, com grade
+  legada (`COMPL`, `ROWID`), confirmação, transação e auditoria.
+- **Movimento / Movimentação** analisa as tabelas do schema conectado,
+  separa protegidas/deletáveis e limpa somente as deletáveis selecionadas,
+  sem `TRUNCATE`.
 - Aparência: 44 temas (SIAC + presets do tweakcn), modo claro/escuro e fonte
   configurável, com preferências persistidas localmente.
 - Comunicação React/Rust implementada por `get_diagnostics` e pelo evento
@@ -64,10 +70,9 @@ Para criar o instalador NSIS, execute `npm run tauri:build`.
   para diagnóstico e conexões Oracle salvas protegidas por DPAPI.
 - Conexão Oracle via Rust informando somente o IPv4 do servidor; porta `1521` e
   serviço `ORCL` ficam fixos no backend. Prévia read-only limitada a 50 produtos.
-- A Home executa `SELECT`s fixos somente leitura para o resumo das empresas e,
-  para a empresa selecionada, a prévia financeira limitada a 200 títulos.
-  Limpeza de movimentações, preservação cadastral e ajustes financeiros
-  (escrita) ainda são objetivos planejados, não funcionalidades de execução.
+- A Home executa `SELECT`s fixos somente leitura para o resumo das empresas.
+  A prévia financeira limitada fica em **Movimento / Financeiro**.
+  Preservação cadastral e demais fluxos legados seguem planejados.
 - DBA Oracle: grade de usuários com filtro `DEFAULT_TABLESPACE = 'DADOS'` e
   exclusão via `DROP USER ... CASCADE` protegida por dois modais. Com sessões
   ativas, o backend pode encerrá-las com `DISCONNECT SESSION IMMEDIATE` antes do

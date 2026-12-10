@@ -213,6 +213,7 @@ export interface CompanyFinancialMovement {
   accountType: string | null;
   documentType: string | null;
   registrationId: string | null;
+  complementId: string | null;
   clientName: string | null;
   documentId: string | null;
   orderId: string | null;
@@ -222,6 +223,7 @@ export interface CompanyFinancialMovement {
   issueDate: string | null;
   dueDate: string | null;
   settlementDate: string | null;
+  rowId: string | null;
 }
 
 /// Typed legacy financial filters (FUNC 000014). The frontend sends only
@@ -249,6 +251,24 @@ export interface CompanyFinancialMovementsFilters {
   accountType?: FinancialAccountTypeFilter;
   status?: FinancialStatusFilter;
   period?: FinancialPeriodFilter | null;
+  limit?: number | null;
+}
+
+export type FinancialDocumentIdMode = "SUFFIX" | "PREFIX";
+
+export interface FinancialMovementAlteration {
+  clearOrderId?: boolean;
+  clearOurNumber?: boolean;
+  documentIdText?: string | null;
+  documentIdMode?: FinancialDocumentIdMode;
+}
+
+export interface FinancialMovementWriteResult {
+  affectedRows: number;
+}
+
+export interface FinancialCreditDeletionResult {
+  deletedCredits: number;
 }
 
 export function getCompanyFinancialMovements(
@@ -259,6 +279,68 @@ export function getCompanyFinancialMovements(
     "get_company_financial_movements",
     { companyId, filters: filters ?? null },
   );
+}
+
+export function deleteCompanyFinancialMovements(
+  companyId: string,
+  rowIds: string[],
+): Promise<FinancialMovementWriteResult> {
+  return invokeBackend<FinancialMovementWriteResult>(
+    "delete_company_financial_movements",
+    { companyId, rowIds },
+  );
+}
+
+export function alterCompanyFinancialMovements(
+  companyId: string,
+  rowIds: string[],
+  alteration: FinancialMovementAlteration,
+): Promise<FinancialMovementWriteResult> {
+  return invokeBackend<FinancialMovementWriteResult>(
+    "alter_company_financial_movements",
+    { companyId, rowIds, alteration },
+  );
+}
+
+export function deleteCompanyFinancialCredits(
+  companyId: string,
+  period?: FinancialPeriodFilter | null,
+): Promise<FinancialCreditDeletionResult> {
+  return invokeBackend<FinancialCreditDeletionResult>(
+    "delete_company_financial_credits",
+    { companyId, period: period ?? null },
+  );
+}
+
+export interface MovementCleanupTable {
+  tableName: string;
+  rowCount: string;
+  protectedTable: boolean;
+}
+
+export interface MovementCleanupAnalysis {
+  tables: MovementCleanupTable[];
+  protectedTables: string[];
+  protectedCount: number;
+  deletableCount: number;
+  deletableRowCount: string;
+}
+
+export interface MovementCleanupResult {
+  deletedRows: number;
+  cleanedTables: number;
+}
+
+export function analyzeMovementCleanup(): Promise<MovementCleanupAnalysis> {
+  return invokeBackend<MovementCleanupAnalysis>("analyze_movement_cleanup", {});
+}
+
+export function cleanMovementTables(
+  tableNames: string[],
+): Promise<MovementCleanupResult> {
+  return invokeBackend<MovementCleanupResult>("clean_movement_tables", {
+    tableNames,
+  });
 }
 
 export function getDbaUsers(): Promise<DbaUser[]> {

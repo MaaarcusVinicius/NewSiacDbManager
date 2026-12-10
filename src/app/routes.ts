@@ -5,11 +5,14 @@ import {
   Briefcase,
   CalendarDays,
   Database,
+  History,
+  Landmark,
   LayoutDashboard,
   Palette,
   Server,
   ShieldCheck,
   Users,
+  Wallet,
 } from "lucide-react";
 
 export const appRoutes = [
@@ -38,6 +41,26 @@ export const appRoutes = [
     eyebrow: "Workspace / Agenda",
     icon: Briefcase,
     parentId: "agenda",
+  },
+  {
+    id: "movement",
+    label: "Movimento",
+    eyebrow: "Workspace",
+    icon: Landmark,
+  },
+  {
+    id: "movement-financial",
+    label: "Financeiro",
+    eyebrow: "Workspace / Movimento",
+    icon: Wallet,
+    parentId: "movement",
+  },
+  {
+    id: "movement-history",
+    label: "Movimentação",
+    eyebrow: "Workspace / Movimento",
+    icon: History,
+    parentId: "movement",
   },
   {
     id: "oracle",

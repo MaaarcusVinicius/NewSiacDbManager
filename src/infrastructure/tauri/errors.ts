@@ -33,6 +33,12 @@ const SAFE_MESSAGES: Record<string, string> = {
     "Confira os filtros do movimento financeiro e tente novamente.",
   ORACLE_INVALID_PERIOD:
     "Confira o período informado: datas válidas, com início igual ou anterior ao fim.",
+  ORACLE_FINANCIAL_WRITE_FAILED:
+    "A alteração/exclusão financeira falhou no Oracle. Consulte os detalhes da falha e tente novamente.",
+  ORACLE_FINANCIAL_CREDIT_DELETE_FAILED:
+    "A exclusão de créditos financeiros falhou no Oracle. Consulte os detalhes da falha e tente novamente.",
+  ORACLE_MOVEMENT_CLEANUP_FAILED:
+    "A análise/limpeza da movimentação falhou no Oracle. Consulte os detalhes da falha e tente novamente.",
   ORACLE_NOT_CONNECTED: "Conecte-se ao Oracle antes de consultar produtos.",
   ORACLE_QUERY_FAILED: "A consulta somente leitura ao Oracle falhou. Consulte os logs locais.",
   DBA_NOT_CONNECTED: "Conecte-se ao Oracle antes de consultar usuários.",

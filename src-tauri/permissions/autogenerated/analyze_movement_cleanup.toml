@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-analyze-movement-cleanup"
+description = "Enables the analyze_movement_cleanup command without any pre-configured scope."
+commands.allow = ["analyze_movement_cleanup"]
+
+[[permission]]
+identifier = "deny-analyze-movement-cleanup"
+description = "Denies the analyze_movement_cleanup command without any pre-configured scope."
+commands.deny = ["analyze_movement_cleanup"]

@@ -122,6 +122,7 @@ async function requestWindowClose() {
 
 describe("AppShell", () => {
   beforeEach(() => {
+    window.localStorage.clear();
     useAgendaAccessStore.setState({ defined: null, unlocked: false });
     useBackendActivityStore.setState({ pendingCount: 0 });
     openUrlMock.mockReset().mockResolvedValue(undefined);
@@ -190,6 +191,26 @@ describe("AppShell", () => {
     expect(submenu.className).toContain("pl-");
   });
 
+  it("applies the translucent sidebar background and hover light to navigation items", () => {
+    const { container } = render(
+      <AppShell activeView="oracle-dba" onNavigate={vi.fn()}>
+        <div />
+      </AppShell>,
+    );
+
+    const sidebar = container.querySelector("aside");
+    expect(sidebar).toBeInTheDocument();
+    expect(sidebar).toHaveClass("app-sidebar");
+    expect(sidebar).not.toHaveClass("bg-sidebar");
+
+    expect(screen.getByRole("button", { name: "Conexão Oracle" })).toHaveClass(
+      "sidebar-nav-item",
+    );
+    expect(screen.getByRole("button", { name: "DBA Oracle" })).toHaveClass(
+      "sidebar-nav-item",
+    );
+  });
+
   it("renders Informações Oracle beside DBA Oracle under Conexão Oracle", () => {
     render(
       <AppShell activeView="oracle-info" onNavigate={vi.fn()}>
@@ -205,6 +226,127 @@ describe("AppShell", () => {
     expect(dba.compareDocumentPosition(info) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(info).toHaveAttribute("aria-current", "page");
     expect(info.className).toContain("pl-");
+  });
+
+  it("retracts to icons only and expands again from the sidebar toggle", async () => {
+    const user = userEvent.setup();
+    render(
+      <AppShell activeView="overview" onNavigate={vi.fn()}>
+        <div />
+      </AppShell>,
+    );
+
+    const sidebar = screen.getByRole("complementary", {
+      name: "Navegação do aplicativo",
+    });
+    expect(sidebar).toHaveAttribute("data-sidebar-state", "expanded");
+    expect(within(sidebar).getByText("Visão geral")).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: "Retrair sidebar" }),
+    );
+
+    expect(sidebar).toHaveAttribute("data-sidebar-state", "collapsed");
+    expect(sidebar).toHaveClass("md:w-[76px]");
+    expect(
+      within(sidebar).queryByText("Visão geral"),
+    ).not.toBeInTheDocument();
+    expect(within(sidebar).queryByText("SIAC / DB")).not.toBeInTheDocument();
+    expect(
+      within(sidebar).queryByText("NewSiacDbManager"),
+    ).not.toBeInTheDocument();
+    expect(
+      window.localStorage.getItem("new-siac-db-manager.sidebar-collapsed"),
+    ).toBe("true");
+
+    const overviewButton = screen.getByRole("button", {
+      name: "Visão geral",
+    });
+    expect(overviewButton).toHaveAttribute("title", "Visão geral");
+    expect(overviewButton).toHaveAttribute("aria-label", "Visão geral");
+
+    await user.click(
+      screen.getByRole("button", { name: "Expandir sidebar" }),
+    );
+
+    expect(sidebar).toHaveAttribute("data-sidebar-state", "expanded");
+    expect(sidebar).toHaveClass("md:w-[252px]");
+    expect(within(sidebar).getByText("Visão geral")).toBeInTheDocument();
+    expect(
+      window.localStorage.getItem("new-siac-db-manager.sidebar-collapsed"),
+    ).toBe("false");
+  });
+
+  it("starts sidebar groups collapsed and expands them from the group chevron", async () => {
+    const user = userEvent.setup();
+    const onNavigate = vi.fn();
+    render(
+      <AppShell activeView="overview" onNavigate={onNavigate}>
+        <div />
+      </AppShell>,
+    );
+
+    expect(
+      screen.queryByRole("button", { name: "DBA Oracle" }),
+    ).not.toBeInTheDocument();
+
+    const expandToggle = screen.getByRole("button", {
+      name: "Expandir Conexão Oracle",
+    });
+    expect(expandToggle).toHaveAttribute("aria-expanded", "false");
+    expect(expandToggle).toHaveAttribute(
+      "aria-controls",
+      "sidebar-group-oracle",
+    );
+
+    await user.click(expandToggle);
+
+    expect(onNavigate).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole("button", { name: "DBA Oracle" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Recolher Conexão Oracle" }),
+    ).toHaveAttribute("aria-expanded", "true");
+
+    await user.click(
+      screen.getByRole("button", { name: "Recolher Conexão Oracle" }),
+    );
+
+    expect(
+      screen.queryByRole("button", { name: "DBA Oracle" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("expands the sidebar and group when a parent icon is clicked while retracted", async () => {
+    const user = userEvent.setup();
+    const onNavigate = vi.fn();
+    render(
+      <AppShell activeView="overview" onNavigate={onNavigate}>
+        <div />
+      </AppShell>,
+    );
+
+    await user.click(
+      screen.getByRole("button", { name: "Retrair sidebar" }),
+    );
+    expect(
+      screen.queryByRole("button", { name: "DBA Oracle" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: "Conexão Oracle" }),
+    );
+
+    expect(onNavigate).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole("complementary", {
+        name: "Navegação do aplicativo",
+      }),
+    ).toHaveAttribute("data-sidebar-state", "expanded");
+    expect(
+      screen.getByRole("button", { name: "DBA Oracle" }),
+    ).toBeInTheDocument();
   });
 
   it("renders official social icons and opens SIAC links externally", async () => {
