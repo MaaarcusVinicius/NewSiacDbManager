@@ -10,7 +10,7 @@
 
 ## Decisions and constraints
 
-1. Keep all project files under `C:\MyProjeto\SiacDBManager\NewSiacDbManager`.
+1. Keep all project files under `C:\SiacDBManager\NewSiacDbManager`.
 2. The documented Go migration is historical proposal material; the requested Rust/Tauri stack is authoritative.
 3. SQLite is accessible only through Rust. Do not register Tauri's SQL frontend plugin or expose arbitrary SQL through IPC.
 4. No Oracle features, credentials, business entities, or business tables are implemented in this foundation.

@@ -107,7 +107,7 @@ estão em [docs/legacy-migration-assessment.md](docs/legacy-migration-assessment
 O desenvolvimento segue o fluxo Issue → branch por tipo → implementação no
 escopo aprovado → validação → Pull Request, conforme as seções 7 a 10 do
 [AGENTS.md](AGENTS.md). Os templates de Issue/PR e o workflow de CI ficam em
-`.github/` na raiz do repositório (`C:\MyProjeto\.github`), único local
-reconhecido pelo GitHub, e estão descritos em
+`.github/` na raiz deste repositório (`C:\SiacDBManager\NewSiacDbManager\.github`),
+único local reconhecido pelo GitHub, e estão descritos em
 [docs/github-management.md](docs/github-management.md). Commits, merge em
 branch principal e fechamento de Issues somente com autorização explícita.

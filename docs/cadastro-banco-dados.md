@@ -4,7 +4,7 @@
 > gerado para servir de base ao NewSiacDbManager. Fontes: metadados e
 > contagens no Oracle (`ORCL`, via SQL*Plus, somente leitura), ERP Siac e
 > subsistemas Delphi em `C:\sistemas` (`Siac\Fontes`, `OS\Fontes`), legado
-> `SiacDBManager` em `C:\MyProjeto\SiacDBManager\Fontes` e o código atual em
+> `SiacDBManager` em `C:\SiacDBManager\Fontes` e o código atual em
 > `src-tauri/src/infrastructure/oracle.rs`. O banco **não tem comentários**
 > em tabelas/colunas: os nomes de blocos são inferidos dos nomes das colunas
 > e do uso nos formulários Delphi — onde a evidência é indireta, o texto diz
