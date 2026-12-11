@@ -47,13 +47,21 @@ static ORACLE_SESSION_GENERATION: AtomicU64 = AtomicU64::new(0);
 const CREATE_USER_TEMPLATE: &str = include_str!("../../../src/Utils/auxUserOracle.txt");
 const CREATE_USER_PLACEHOLDER: &str = ":vUsuario";
 const CREATE_USER_EXISTS_SQL: &str = "SELECT COUNT(*) FROM ALL_USERS WHERE USERNAME = :1";
-/// Movement-cleanup analysis: every table of the connected schema with its
-/// row estimate. `NUM_ROWS` is NULL for tables never analyzed since they
+/// Movement-cleanup analysis: every table owned by the logged-in user
+/// (`USER_TABLES` is scoped to the session user, so other schemas and
+/// SYS/SYSTEM tables never appear) with its row estimate. `NUM_ROWS` is
+/// NULL for tables never analyzed since they
 /// were created, so it is coalesced to `'0'` — a bare `TO_CHAR(NUM_ROWS)`
 /// returns NULL and fails the `String` conversion expected by the driver,
 /// which aborted the whole analysis on real schemas.
 const MOVEMENT_CLEANUP_ANALYSIS_SQL: &str =
     "SELECT TABLE_NAME, NVL(TO_CHAR(NUM_ROWS), '0') FROM USER_TABLES ORDER BY TABLE_NAME";
+/// Ownership re-check before any cleanup DELETE: the name must be a table
+/// owned by the logged-in user (`USER_TABLES` is scoped to the session
+/// user — other schemas, SYS/SYSTEM and DBA views are never listed or
+/// accepted here, and a same-named synonym in the user's schema cannot be
+/// used to reach another schema's table).
+const MOVEMENT_TABLE_OWNERSHIP_SQL: &str = "SELECT COUNT(*) FROM USER_TABLES WHERE TABLE_NAME = :1";
 
 fn oracle_error_diagnostic(error: &oracle::Error) -> OracleDiagnostic {
     let code = error
@@ -1953,6 +1961,16 @@ impl OracleRepository for OracleProductRepository {
                     ) {
                         return Err(OracleRepositoryError::QueryFailed);
                     }
+                    let owned = connection
+                        .query_row_as::<i64>(MOVEMENT_TABLE_OWNERSHIP_SQL, &[table_name])
+                        .map_err(|error| {
+                            OracleRepositoryError::QueryFailedWithDiagnostic(
+                                oracle_error_diagnostic(&error),
+                            )
+                        })?;
+                    if owned == 0 {
+                        return Err(OracleRepositoryError::QueryFailed);
+                    }
                     let statement = connection
                         .execute(&format!("DELETE FROM \"{table_name}\" "), &[])
                         .map_err(|error| {
@@ -2709,14 +2727,14 @@ impl OracleInfoRepository for OracleProductRepository {
 mod tests {
     use super::{
         COMPANIES_SQL, CompanyFinancialMovementBind, DBA_SESSION_TO_KILL_SQL, DBA_USERS_SQL,
-        MOVEMENT_CLEANUP_ANALYSIS_SQL, ORACLE_DATAFILES_SQL, ORACLE_INSTANCE_INFO_SQL,
-        ORACLE_PARAMETERS_SQL, ORACLE_POOL_GET_MODE, ORACLE_POOL_MAX_CONNECTIONS,
-        ORACLE_TABLESPACE_SUMMARY_SQL, OracleProductRepository, clear_active_session,
-        company_financial_movements_count_query, company_financial_movements_query,
-        create_user_statements, disconnect_session_sql, drop_user_sql, ensure_not_current_session,
-        kill_session_sql, make_connection_snapshot, next_oracle_generation, oracle_connect_string,
-        oracle_error_diagnostic, replace_active_session, split_sql_statements,
-        validate_live_session,
+        MOVEMENT_CLEANUP_ANALYSIS_SQL, MOVEMENT_TABLE_OWNERSHIP_SQL, ORACLE_DATAFILES_SQL,
+        ORACLE_INSTANCE_INFO_SQL, ORACLE_PARAMETERS_SQL, ORACLE_POOL_GET_MODE,
+        ORACLE_POOL_MAX_CONNECTIONS, ORACLE_TABLESPACE_SUMMARY_SQL, OracleProductRepository,
+        clear_active_session, company_financial_movements_count_query,
+        company_financial_movements_query, create_user_statements, disconnect_session_sql,
+        drop_user_sql, ensure_not_current_session, kill_session_sql, make_connection_snapshot,
+        next_oracle_generation, oracle_connect_string, oracle_error_diagnostic,
+        replace_active_session, split_sql_statements, validate_live_session,
     };
     use crate::application::dba::DbaRepositoryError;
     use crate::application::oracle::{
@@ -2868,6 +2886,20 @@ mod tests {
         assert!(MOVEMENT_CLEANUP_ANALYSIS_SQL.contains("NVL(TO_CHAR(NUM_ROWS), '0')"));
         assert!(MOVEMENT_CLEANUP_ANALYSIS_SQL.contains("FROM USER_TABLES"));
         assert!(MOVEMENT_CLEANUP_ANALYSIS_SQL.starts_with("SELECT"));
+    }
+
+    #[test]
+    fn movement_cleanup_queries_are_scoped_to_the_logged_in_user() {
+        // Listing and ownership checks must never widen to other schemas:
+        // USER_TABLES only sees tables owned by the session user, unlike
+        // ALL_TABLES/DBA_TABLES (used solely by the Backup module with an
+        // explicitly chosen OWNER).
+        for sql in [MOVEMENT_CLEANUP_ANALYSIS_SQL, MOVEMENT_TABLE_OWNERSHIP_SQL] {
+            assert!(sql.contains("USER_TABLES"), "{sql}");
+            assert!(!sql.contains("ALL_TABLES"), "{sql}");
+            assert!(!sql.contains("DBA_TABLES"), "{sql}");
+        }
+        assert!(MOVEMENT_TABLE_OWNERSHIP_SQL.contains("TABLE_NAME = :1"));
     }
 
     #[test]
