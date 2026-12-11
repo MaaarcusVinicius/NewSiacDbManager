@@ -22,8 +22,8 @@ use application::oracle::{
     FinancialAccountTypeFilter, FinancialCreditDeletionResult, FinancialDocumentIdMode,
     FinancialMovementAlteration, FinancialMovementWriteResult, FinancialPeriodDateType,
     FinancialPeriodFilter, FinancialStatusFilter, MovementCleanupAnalysis, MovementCleanupResult,
-    OracleApplicationError, OracleConnectionInfo, OracleCredentials, OracleDiagnostic,
-    OracleRepositoryError, OracleService, OracleSessionSnapshotError,
+    MovementProtectedTablesResult, OracleApplicationError, OracleConnectionInfo, OracleCredentials,
+    OracleDiagnostic, OracleRepositoryError, OracleService, OracleSessionSnapshotError,
 };
 use application::oracle_info::{
     OracleDatafile, OracleInfoApplicationError, OracleInfoService, OracleInstanceInfo,
@@ -961,6 +961,30 @@ async fn clean_movement_tables(
         .map_err(IpcError::from)
 }
 
+#[tauri::command]
+async fn add_movement_protected_tables(
+    table_names: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<MovementProtectedTablesResult, IpcError> {
+    state
+        .oracle
+        .add_movement_protected_tables(table_names)
+        .await
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
+async fn remove_movement_protected_tables(
+    table_names: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<MovementProtectedTablesResult, IpcError> {
+    state
+        .oracle
+        .remove_movement_protected_tables(table_names)
+        .await
+        .map_err(IpcError::from)
+}
+
 // ---------------------------------------------------------------------------
 // Módulo Agenda (SQLite local — NewAgenda/decisions.md D1/D2/D4)
 // ---------------------------------------------------------------------------
@@ -1302,6 +1326,8 @@ pub fn run() {
             delete_company_financial_credits,
             analyze_movement_cleanup,
             clean_movement_tables,
+            add_movement_protected_tables,
+            remove_movement_protected_tables,
             get_backup_restore_capabilities,
             list_backup_restore_schemas,
             list_backup_restore_tables,

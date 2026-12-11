@@ -27,6 +27,8 @@
     "allow-delete-company-financial-credits",
     "allow-analyze-movement-cleanup",
     "allow-clean-movement-tables",
+    "allow-add-movement-protected-tables",
+    "allow-remove-movement-protected-tables",
     "allow-get-backup-restore-capabilities",
     "allow-list-backup-restore-schemas",
     "allow-list-backup-restore-tables",
