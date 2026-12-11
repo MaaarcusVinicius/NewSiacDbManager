@@ -170,7 +170,10 @@ As rotinas destrutivas não devem ser copiadas literalmente.
 > seletiva transacional (sem `TRUNCATE`) e o equivalente ao botão legado
 > “Add Lista Protegida”: tabelas personalizadas adicionáveis/removíveis,
 > validadas no backend e válidas só na sessão, sobre as 122 reservadas
-> fixas (as 126 entradas legadas deduplicadas). A escrita da 000014 também
+> fixas (as 126 entradas legadas deduplicadas). O layout espelha o legado
+> em duas listas lado a lado, com duplo clique movendo entre os lados
+> (amarelo/azul, deletáveis em ordem decrescente de linhas) — exceto que
+> as reservadas não podem ser movidas para deletáveis. A escrita da 000014 também
 > foi entregue em 2026-12-09/10 (Financeiro completo).
 
 ## 6. Classes e métodos por responsabilidade

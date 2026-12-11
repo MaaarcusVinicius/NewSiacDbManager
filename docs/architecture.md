@@ -77,7 +77,14 @@ React (Presentation)
   acrescidas das personalizadas da sessão (“Add Lista Protegida”, Issue #9),
   adicionáveis/removíveis na tela e mantidas somente em memória no backend
   Rust (limpas ao conectar/desconectar); a limpeza rejeita reservadas e
-  personalizadas no boundary da aplicação e no adapter Oracle.
+  personalizadas no boundary da aplicação e no adapter Oracle. A tela
+  espelha o layout legado em duas listas lado a lado: protegidas
+  (personalizadas primeiro, reservadas depois) e deletáveis ordenadas por
+  contagem decrescente, com duplo clique movendo a linha entre os lados
+  (amarelo ao voltar de protegida para deletável, com fixação no topo; azul
+  ao virar protegida personalizada) — reservadas não podem ser movidas
+  para deletáveis e a limpeza continua restrita às deletáveis selecionadas
+  por checkbox.
 - O submenu Usuários Oracle mantém a tela atual de usuários e sessões. O submenu
   irmão Informações Oracle organiza instância, parâmetros, tablespaces e arquivos
   de dados em abas. Após conexão direta ou salva, as quatro consultas são

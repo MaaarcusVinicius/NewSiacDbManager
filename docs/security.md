@@ -122,7 +122,10 @@
   um identificador inválido rejeita o lote inteiro sem efeito colateral.
   Elas vivem **somente em memória na sessão** do backend Rust — nunca são
   persistidas nem enviadas ao Oracle — e são limpas a cada
-  conectar/desconectar. A remoção afeta apenas entradas personalizadas.
+  conectar/desconectar. A remoção afeta apenas entradas personalizadas
+  (inclusive pelo duplo clique da lista protegida para a deletável);
+  duplo clique em tabela reservada apenas avisa que a proteção é
+  permanente, sem qualquer efeito no backend.
 - Adicionar/remover personalizadas grava auditoria em
   `financial-audit.jsonl` apenas com ação, contagem e resultado, sem nomes
   de tabelas, SQL ou credenciais. Erros Oracle da análise/limpeza preservam

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -197,7 +197,69 @@ describe("MovementHistoryPage (Movimento / Movimentação)", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
-  it("removes only a custom protected table after confirmation", async () => {
+  it("orders deletables by row count desc and moves one to protected (blue) on double click", async () => {
+    const user = userEvent.setup();
+    useOracleSessionStore.setState({ connection: connectedOracleResponse });
+    vi.mocked(analyzeMovementCleanup)
+      .mockResolvedValueOnce({
+        tables: [
+          { tableName: "EMPRESAS", rowCount: "1", protectedTable: true },
+          { tableName: "MOVIMENTO_SMALL", rowCount: "5", protectedTable: false },
+          { tableName: "MOVIMENTO_BIG", rowCount: "100", protectedTable: false },
+        ],
+        protectedTables: ["EMPRESAS"],
+        customProtectedTables: [],
+        protectedCount: 1,
+        deletableCount: 2,
+        deletableRowCount: "105",
+      })
+      .mockResolvedValue({
+        tables: [
+          { tableName: "EMPRESAS", rowCount: "1", protectedTable: true },
+          { tableName: "MOVIMENTO_SMALL", rowCount: "5", protectedTable: true },
+          { tableName: "MOVIMENTO_BIG", rowCount: "100", protectedTable: false },
+        ],
+        protectedTables: ["EMPRESAS", "MOVIMENTO_SMALL"],
+        customProtectedTables: ["MOVIMENTO_SMALL"],
+        protectedCount: 2,
+        deletableCount: 1,
+        deletableRowCount: "100",
+      });
+    vi.mocked(addMovementProtectedTables).mockResolvedValue({
+      customProtectedTables: ["MOVIMENTO_SMALL"],
+      addedCount: 1,
+      removedCount: 0,
+    });
+    renderPage();
+
+    const deletableGrid = await screen.findByRole("table", {
+      name: "Tabelas deletáveis",
+    });
+    const rows = within(deletableGrid).getAllByRole("row").slice(1);
+    expect(rows[0]).toHaveTextContent("MOVIMENTO_BIG");
+    expect(rows[1]).toHaveTextContent("MOVIMENTO_SMALL");
+
+    await user.dblClick(within(deletableGrid).getByText("MOVIMENTO_SMALL"));
+
+    expect(addMovementProtectedTables).toHaveBeenCalledWith([
+      "MOVIMENTO_SMALL",
+    ]);
+
+    const protectedGrid = screen.getByRole("table", {
+      name: "Tabelas protegidas",
+    });
+    expect(
+      await within(protectedGrid).findByText("MOVIMENTO_SMALL"),
+    ).toBeInTheDocument();
+    expect(within(protectedGrid).getByText("Personalizada")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("checkbox", {
+        name: "Selecionar tabela MOVIMENTO_SMALL",
+      }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("moves a custom protected table back to deletable (yellow, pinned on top) on double click", async () => {
     const user = userEvent.setup();
     useOracleSessionStore.setState({ connection: connectedOracleResponse });
     vi.mocked(analyzeMovementCleanup)
@@ -232,25 +294,50 @@ describe("MovementHistoryPage (Movimento / Movimentação)", () => {
     });
     renderPage();
 
-    await user.click(
-      await screen.findByRole("button", {
-        name: "Remover proteção de CUSTOM_A",
-      }),
-    );
-    await user.click(
-      await screen.findByRole("button", { name: "Remover proteção" }),
-    );
+    const protectedGrid = await screen.findByRole("table", {
+      name: "Tabelas protegidas",
+    });
+    await user.dblClick(within(protectedGrid).getByText("CUSTOM_A"));
 
     expect(removeMovementProtectedTables).toHaveBeenCalledWith(["CUSTOM_A"]);
+
+    const deletableGrid = screen.getByRole("table", {
+      name: "Tabelas deletáveis",
+    });
+    const customCell = await within(deletableGrid).findByText("CUSTOM_A");
+    const rows = within(deletableGrid).getAllByRole("row").slice(1);
+    // Moved tables are pinned on top of the deletable list (legacy grid).
+    expect(rows[0]).toHaveTextContent("CUSTOM_A");
+    expect(customCell.closest("tr")?.className).toContain("--warning");
+    // Reserved tables keep no move action.
     expect(
-      await screen.findByRole("checkbox", {
-        name: "Selecionar tabela CUSTOM_A",
-      }),
-    ).toBeInTheDocument();
-    // Reserved tables keep no removal action.
-    expect(
-      screen.queryByRole("button", { name: "Remover proteção de EMPRESAS" }),
+      screen.queryByRole("button", { name: "Mover EMPRESAS para deletáveis" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("does not move reserved tables on double click", async () => {
+    const user = userEvent.setup();
+    useOracleSessionStore.setState({ connection: connectedOracleResponse });
+    vi.mocked(analyzeMovementCleanup).mockResolvedValue({
+      tables: [
+        { tableName: "EMPRESAS", rowCount: "1", protectedTable: true },
+        { tableName: "MOVIMENTO_A", rowCount: "42", protectedTable: false },
+      ],
+      protectedTables: ["EMPRESAS"],
+      customProtectedTables: [],
+      protectedCount: 120,
+      deletableCount: 1,
+      deletableRowCount: "42",
+    });
+    renderPage();
+
+    const protectedGrid = await screen.findByRole("table", {
+      name: "Tabelas protegidas",
+    });
+    await user.dblClick(within(protectedGrid).getByText("EMPRESAS"));
+
+    expect(removeMovementProtectedTables).not.toHaveBeenCalled();
+    expect(within(protectedGrid).getByText("EMPRESAS")).toBeInTheDocument();
   });
 
   it("guides to Oracle connection when disconnected", async () => {
