@@ -330,6 +330,7 @@ export interface MovementCleanupAnalysis {
   tables: MovementCleanupTable[];
   protectedTables: string[];
   customProtectedTables: string[];
+  suspendedReservedTables: string[];
   protectedCount: number;
   deletableCount: number;
   deletableRowCount: string;
@@ -342,6 +343,7 @@ export interface MovementCleanupResult {
 
 export interface MovementProtectedTablesResult {
   customProtectedTables: string[];
+  suspendedReservedTables: string[];
   addedCount: number;
   removedCount: number;
 }

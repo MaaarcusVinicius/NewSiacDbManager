@@ -38,6 +38,7 @@ struct FakeOracleRepository {
     financial_company_ids: Arc<Mutex<Vec<String>>>,
     financial_filters: Arc<Mutex<Vec<CompanyFinancialMovementsFilter>>>,
     custom_protected_tables: Arc<Mutex<Vec<String>>>,
+    suspended_reserved_tables: Arc<Mutex<Vec<String>>>,
 }
 
 impl OracleRepository for FakeOracleRepository {
@@ -140,6 +141,11 @@ impl OracleRepository for FakeOracleRepository {
                 .lock()
                 .expect("custom protected tables lock")
                 .clone(),
+            suspended_reserved_tables: self
+                .suspended_reserved_tables
+                .lock()
+                .expect("suspended reserved tables lock")
+                .clone(),
             protected_count: 1,
             deletable_count: 0,
             deletable_row_count: "0".to_owned(),
@@ -164,15 +170,24 @@ impl OracleRepository for FakeOracleRepository {
             .custom_protected_tables
             .lock()
             .expect("custom protected tables lock");
+        let mut suspended = self
+            .suspended_reserved_tables
+            .lock()
+            .expect("suspended reserved tables lock");
         let mut added_count = 0usize;
         for table_name in &table_names {
-            if is_protected_movement_table(table_name) || custom.contains(table_name) {
+            if suspended.contains(table_name) {
+                suspended.retain(|name| name != table_name);
+                added_count += 1;
+            } else if is_protected_movement_table(table_name) || custom.contains(table_name) {
                 continue;
+            } else {
+                custom.push(table_name.clone());
+                added_count += 1;
             }
-            custom.push(table_name.clone());
-            added_count += 1;
         }
         Ok(MovementProtectedTablesResult {
+            suspended_reserved_tables: suspended.clone(),
             custom_protected_tables: custom.clone(),
             added_count,
             removed_count: 0,
@@ -187,10 +202,23 @@ impl OracleRepository for FakeOracleRepository {
             .custom_protected_tables
             .lock()
             .expect("custom protected tables lock");
-        let before = custom.len();
-        custom.retain(|table_name| !table_names.contains(table_name));
+        let mut suspended = self
+            .suspended_reserved_tables
+            .lock()
+            .expect("suspended reserved tables lock");
+        let mut removed_count = 0usize;
+        for table_name in &table_names {
+            if custom.contains(table_name) {
+                custom.retain(|name| name != table_name);
+                removed_count += 1;
+            } else if is_protected_movement_table(table_name) && !suspended.contains(table_name) {
+                suspended.push(table_name.clone());
+                removed_count += 1;
+            }
+        }
         Ok(MovementProtectedTablesResult {
-            removed_count: before - custom.len(),
+            removed_count,
+            suspended_reserved_tables: suspended.clone(),
             custom_protected_tables: custom.clone(),
             added_count: 0,
         })
@@ -201,6 +229,16 @@ impl OracleRepository for FakeOracleRepository {
             .custom_protected_tables
             .lock()
             .expect("custom protected tables lock")
+            .clone())
+    }
+
+    async fn movement_suspended_reserved_tables(
+        &self,
+    ) -> Result<Vec<String>, OracleRepositoryError> {
+        Ok(self
+            .suspended_reserved_tables
+            .lock()
+            .expect("suspended reserved tables lock")
             .clone())
     }
 }
@@ -273,6 +311,7 @@ fn service() -> (
         financial_company_ids: Arc::clone(&financial_company_ids),
         financial_filters: Arc::clone(&financial_filters),
         custom_protected_tables: Arc::new(Mutex::new(Vec::new())),
+        suspended_reserved_tables: Arc::new(Mutex::new(Vec::new())),
     };
 
     (
@@ -394,6 +433,7 @@ async fn maps_a_missing_oracle_session_to_a_typed_application_error() {
         financial_company_ids: Arc::new(Mutex::new(Vec::new())),
         financial_filters: Arc::new(Mutex::new(Vec::new())),
         custom_protected_tables: Arc::new(Mutex::new(Vec::new())),
+        suspended_reserved_tables: Arc::new(Mutex::new(Vec::new())),
     };
     let service = OracleService::new(repository);
 
@@ -413,6 +453,7 @@ async fn maps_a_missing_oracle_session_for_companies_to_a_typed_error() {
         financial_company_ids: Arc::new(Mutex::new(Vec::new())),
         financial_filters: Arc::new(Mutex::new(Vec::new())),
         custom_protected_tables: Arc::new(Mutex::new(Vec::new())),
+        suspended_reserved_tables: Arc::new(Mutex::new(Vec::new())),
     };
     let service = OracleService::new(repository);
 
@@ -625,8 +666,35 @@ fn service_with_custom_protected_tables(
         financial_company_ids: Arc::new(Mutex::new(Vec::new())),
         financial_filters: Arc::new(Mutex::new(Vec::new())),
         custom_protected_tables: Arc::clone(&custom),
+        suspended_reserved_tables: Arc::new(Mutex::new(Vec::new())),
     };
     (OracleService::new(repository), custom)
+}
+
+type ProtectionStateService = (
+    OracleService<FakeOracleRepository>,
+    Arc<Mutex<Vec<String>>>,
+    Arc<Mutex<Vec<String>>>,
+);
+
+fn service_with_protection_state(
+    custom_protected_tables: Vec<String>,
+    suspended_reserved_tables: Vec<String>,
+) -> ProtectionStateService {
+    let custom = Arc::new(Mutex::new(custom_protected_tables));
+    let suspended = Arc::new(Mutex::new(suspended_reserved_tables));
+    let repository = FakeOracleRepository {
+        connect_result: Err(OracleRepositoryError::Unavailable),
+        products_result: Err(OracleRepositoryError::NotConnected),
+        companies_result: Err(OracleRepositoryError::NotConnected),
+        financial_movements_result: Err(OracleRepositoryError::NotConnected),
+        connect_calls: Arc::new(AtomicUsize::new(0)),
+        financial_company_ids: Arc::new(Mutex::new(Vec::new())),
+        financial_filters: Arc::new(Mutex::new(Vec::new())),
+        custom_protected_tables: Arc::clone(&custom),
+        suspended_reserved_tables: Arc::clone(&suspended),
+    };
+    (OracleService::new(repository), custom, suspended)
 }
 
 #[tokio::test]
@@ -671,22 +739,83 @@ async fn add_movement_protected_tables_rejects_invalid_identifier_without_side_e
 }
 
 #[tokio::test]
-async fn remove_movement_protected_tables_only_removes_custom_entries() {
-    let (service, custom) =
-        service_with_custom_protected_tables(vec!["CUSTOM_A".to_owned(), "CUSTOM_B".to_owned()]);
+async fn remove_movement_protected_tables_removes_custom_and_suspends_reserved() {
+    let (service, custom, suspended) =
+        service_with_protection_state(vec!["CUSTOM_A".to_owned(), "CUSTOM_B".to_owned()], vec![]);
 
     let result = service
         .remove_movement_protected_tables(vec!["custom_a".to_owned(), "EMPRESAS".to_owned()])
         .await
-        .expect("custom entries can be removed");
+        .expect("custom entries can be removed and reserved suspended");
 
-    assert_eq!(result.removed_count, 1);
+    assert_eq!(result.removed_count, 2);
     assert_eq!(result.added_count, 0);
     assert_eq!(result.custom_protected_tables, ["CUSTOM_B".to_owned()]);
+    assert_eq!(result.suspended_reserved_tables, ["EMPRESAS".to_owned()]);
     assert_eq!(
         custom.lock().expect("custom protected tables lock").clone(),
         ["CUSTOM_B".to_owned()]
     );
+    assert_eq!(
+        suspended
+            .lock()
+            .expect("suspended reserved tables lock")
+            .clone(),
+        ["EMPRESAS".to_owned()]
+    );
+}
+
+#[tokio::test]
+async fn clean_allows_suspended_reserved_but_rejects_active_protected() {
+    let (service, _, _) = service_with_protection_state(
+        vec!["CUSTOM_A".to_owned()],
+        vec!["TIPOS_FORNECEDORES".to_owned()],
+    );
+
+    let suspended = service
+        .clean_movement_tables(vec!["TIPOS_FORNECEDORES".to_owned()])
+        .await
+        .expect("session-suspended reserved tables are deletable");
+    assert_eq!(suspended.cleaned_tables, 1);
+
+    for protected in ["PARAMETROS", "CUSTOM_A"] {
+        let rejected = service
+            .clean_movement_tables(vec![protected.to_owned()])
+            .await;
+        assert!(
+            matches!(rejected, Err(OracleApplicationError::InvalidFilter)),
+            "{protected} must stay rejected"
+        );
+    }
+}
+
+#[tokio::test]
+async fn add_movement_protected_tables_unsuspends_reserved() {
+    let (service, _, suspended) =
+        service_with_protection_state(vec![], vec!["EMPRESAS".to_owned()]);
+
+    let result = service
+        .add_movement_protected_tables(vec!["EMPRESAS".to_owned()])
+        .await
+        .expect("suspended reserved tables can be re-protected");
+
+    assert_eq!(result.added_count, 1);
+    assert!(result.suspended_reserved_tables.is_empty());
+    assert!(result.custom_protected_tables.is_empty());
+    assert!(
+        suspended
+            .lock()
+            .expect("suspended reserved tables lock")
+            .is_empty()
+    );
+
+    let rejected = service
+        .clean_movement_tables(vec!["EMPRESAS".to_owned()])
+        .await;
+    assert!(matches!(
+        rejected,
+        Err(OracleApplicationError::InvalidFilter)
+    ));
 }
 
 #[tokio::test]

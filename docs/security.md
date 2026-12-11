@@ -114,19 +114,22 @@
   `clean_movement_tables`; o WebView envia apenas nomes de tabelas,
   validados no backend pela allowlist de identificadores Oracle, e o
   adapter executa `DELETE` transacional (nunca o `TRUNCATE` legado).
-- As 122 tabelas reservadas fixas do legado são permanentes: não podem ser
-  removidas da proteção nem limpas, e a limpeza as rejeita na aplicação e
-  no adapter mesmo se enviadas pela interface.
+- As 122 tabelas reservadas fixas do legado nascem protegidas e a limpeza
+  as rejeita na aplicação e no adapter mesmo se enviadas pela interface —
+  **exceto** as suspensas nesta sessão pelo operador (duplo clique da
+  lista protegida para a deletável, como no legado): a suspensão/resgate
+  é estado **somente em memória na sessão** do backend, limpo a cada
+  conectar com sucesso/desconectar, quando a proteção integral das
+  reservadas é restaurada. Nada disso é persistido nem enviado ao Oracle
+  como SQL.
 - As tabelas protegidas personalizadas (“Add Lista Protegida”, Issue #9)
   são validadas, deduplicadas e limitadas a 500 por operação no backend;
   um identificador inválido rejeita o lote inteiro sem efeito colateral.
-  Elas vivem **somente em memória na sessão** do backend Rust — nunca são
-  persistidas nem enviadas ao Oracle — e são limpas a cada
-  conectar/desconectar. A remoção afeta apenas entradas personalizadas
-  (inclusive pelo duplo clique da lista protegida para a deletável);
-  duplo clique em tabela reservada apenas avisa que a proteção é
-  permanente, sem qualquer efeito no backend.
-- Adicionar/remover personalizadas grava auditoria em
+  Elas também vivem **somente em memória na sessão** do backend Rust.
+  Adicionar restaura uma reservada suspensa ou cria a personalizada;
+  remover apaga a personalizada ou suspende a reservada — sempre só
+  nesta sessão.
+- Adicionar/remover proteção grava auditoria em
   `financial-audit.jsonl` apenas com ação, contagem e resultado, sem nomes
   de tabelas, SQL ou credenciais. Erros Oracle da análise/limpeza preservam
   código e mensagem originais (§6 do `AGENTS.md`).

@@ -85,8 +85,8 @@ export function AddProtectedTablesDialog({
           <p className="text-sm leading-6 text-muted-foreground" id={descriptionId}>
             Digite os nomes das tabelas que deseja proteger, um por linha.
             A lista personalizada vale somente nesta sessão; as tabelas
-            reservadas do legado já são protegidas e nunca podem ser
-            removidas.
+            reservadas do legado já nascem protegidas e só podem deixar a
+            proteção por duplo clique, também só nesta sessão.
           </p>
         </div>
 

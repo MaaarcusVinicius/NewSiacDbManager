@@ -82,9 +82,24 @@ export function MovementHistoryPage({
     () => new Set(analysis?.customProtectedTables ?? []),
     [analysis],
   );
+  // Yellow/pinned sources: tables moved this session on the client plus
+  // reserved tables suspended on the backend (survives re-analysis).
   const movedToDeletableSet = useMemo(
-    () => new Set(movedToDeletable),
-    [movedToDeletable],
+    () =>
+      new Set([
+        ...movedToDeletable,
+        ...(analysis?.suspendedReservedTables ?? []),
+      ]),
+    [analysis, movedToDeletable],
+  );
+  const pinnedDeletableOrder = useMemo(
+    () => [
+      ...movedToDeletable,
+      ...(analysis?.suspendedReservedTables ?? []).filter(
+        (name) => !movedToDeletable.includes(name),
+      ),
+    ],
+    [analysis, movedToDeletable],
   );
 
   // Legacy layout: protected list shows the session-custom tables first
@@ -123,14 +138,14 @@ export function MovementHistoryPage({
     const filtered = term
       ? sorted.filter((table) => table.tableName.includes(term))
       : sorted;
-    const pinned = movedToDeletable
+    const pinned = pinnedDeletableOrder
       .map((name) => filtered.find((table) => table.tableName === name))
       .filter((table) => table !== undefined);
     const rest = filtered.filter(
       (table) => !movedToDeletableSet.has(table.tableName),
     );
     return [...pinned, ...rest];
-  }, [deletableTables, movedToDeletable, movedToDeletableSet, search]);
+  }, [deletableTables, pinnedDeletableOrder, movedToDeletableSet, search]);
 
   const deletableTotalRows = useMemo(
     () =>
@@ -242,8 +257,9 @@ export function MovementHistoryPage({
     }
   };
 
-  // Legacy double-click: protected -> deletable (yellow) — custom tables
-  // only; the fixed reserved list can never be unprotected.
+  // Legacy double-click: protected -> deletable (yellow). Custom tables
+  // leave the custom list; reserved tables are suspended for this session
+  // only (reconnecting restores their protection).
   const handleMoveToDeletable = async (tableName: string) => {
     if (movingTable) return;
     setMovingTable(tableName);
@@ -259,7 +275,7 @@ export function MovementHistoryPage({
         description:
           result.removedCount > 0
             ? `${tableName} voltou para as deletáveis nesta sessão.`
-            : `${tableName} já não estava na lista personalizada.`,
+            : `${tableName} já não estava protegida.`,
       });
     } catch (error) {
       showToast({
@@ -270,14 +286,6 @@ export function MovementHistoryPage({
     } finally {
       setMovingTable(null);
     }
-  };
-
-  const handleReservedDoubleClick = (tableName: string) => {
-    showToast({
-      title: "Tabela reservada do legado",
-      description: `${tableName} é reservada e não pode sair da lista protegida. Apenas tabelas personalizadas podem voltar a deletáveis.`,
-      variant: "warning",
-    });
   };
 
   return (
@@ -411,7 +419,8 @@ export function MovementHistoryPage({
 
             <p className="text-xs text-muted-foreground" role="status">
               Duplo clique em uma linha move a tabela para o outro lado.
-              Tabelas reservadas do legado não podem sair da proteção.
+              Proteger/desproteger vale só nesta sessão: ao reconectar, as
+              reservadas voltam à proteção integral.
             </p>
 
             <div className="grid items-start gap-6 xl:grid-cols-2">
@@ -449,15 +458,9 @@ export function MovementHistoryPage({
                               : "bg-[color-mix(in_srgb,var(--success)_13%,transparent)]"
                           }
                           onDoubleClick={() =>
-                            custom
-                              ? void handleMoveToDeletable(tableName)
-                              : handleReservedDoubleClick(tableName)
+                            void handleMoveToDeletable(tableName)
                           }
-                          title={
-                            custom
-                              ? "Duplo clique: mover para deletáveis"
-                              : "Tabela reservada: proteção permanente"
-                          }
+                          title="Duplo clique: mover para deletáveis (só nesta sessão)"
                         >
                           <td
                             className={
@@ -472,23 +475,21 @@ export function MovementHistoryPage({
                             </Badge>
                           </td>
                           <td>
-                            {custom ? (
-                              <Button
-                                aria-label={`Mover ${tableName} para deletáveis`}
-                                disabled={movingTable !== null}
-                                onClick={() =>
-                                  void handleMoveToDeletable(tableName)
-                                }
-                                onDoubleClick={(event) =>
-                                  event.stopPropagation()
-                                }
-                                size="sm"
-                                type="button"
-                                variant="ghost"
-                              >
-                                <ArrowRight aria-hidden="true" />
-                              </Button>
-                            ) : null}
+                            <Button
+                              aria-label={`Mover ${tableName} para deletáveis`}
+                              disabled={movingTable !== null}
+                              onClick={() =>
+                                void handleMoveToDeletable(tableName)
+                              }
+                              onDoubleClick={(event) =>
+                                event.stopPropagation()
+                              }
+                              size="sm"
+                              type="button"
+                              variant="ghost"
+                            >
+                              <ArrowRight aria-hidden="true" />
+                            </Button>
                           </td>
                         </tr>
                       ))}
@@ -685,11 +686,11 @@ export function MovementHistoryPage({
             Oracle original é exibido para diagnóstico.
           </p>
           <p>
-            Duplo clique move a tabela entre as listas: a personalizada
-            movida para deletáveis fica amarela e no topo; a deletável movida
-            para protegidas fica azul. As tabelas protegidas personalizadas
-            valem somente nesta sessão; apenas elas podem voltar a
-            deletáveis. As reservadas do legado são permanentes.
+            Duplo clique move a tabela entre as listas: a protegida movida
+            para deletáveis fica amarela e no topo; a deletável movida para
+            protegidas fica azul. Proteger/desproteger vale somente nesta
+            sessão: ao reconectar, as reservadas voltam à proteção integral
+            e as personalizadas são limpas.
           </p>
         </CardContent>
       </Card>

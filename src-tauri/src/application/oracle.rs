@@ -253,6 +253,10 @@ pub struct MovementCleanupAnalysis {
     pub tables: Vec<MovementCleanupTable>,
     pub protected_tables: Vec<String>,
     pub custom_protected_tables: Vec<String>,
+    /// Reserved (fixed) tables whose protection the operator suspended
+    /// for this session only (legacy protected-grid double-click). They
+    /// are deletable now; reconnecting restores their protection.
+    pub suspended_reserved_tables: Vec<String>,
     pub protected_count: usize,
     pub deletable_count: usize,
     pub deletable_row_count: String,
@@ -265,14 +269,17 @@ pub struct MovementCleanupResult {
     pub cleaned_tables: usize,
 }
 
-/// Outcome of adding/removing session-custom protected tables (legacy
-/// “Add Lista Protegida”): the effective custom list after the change plus
-/// how many entries were actually added/removed. Reserved (fixed) tables
-/// are never part of the custom list and can never be removed from it.
+/// Outcome of adding/removing protection (legacy protected/deletable
+/// double-click and “Add Lista Protegida”): the effective custom and
+/// suspended-reserved lists after the change plus how many tables changed
+/// protection state in the requested direction. Adding unsuspends a
+/// reserved table or customizes a new one; removing deletes a custom
+/// entry or suspends a reserved table for this session only.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MovementProtectedTablesResult {
     pub custom_protected_tables: Vec<String>,
+    pub suspended_reserved_tables: Vec<String>,
     pub added_count: usize,
     pub removed_count: usize,
 }
@@ -494,11 +501,16 @@ pub fn is_protected_movement_table(table_name: &str) -> bool {
 }
 
 /// Effective protected set for the movement cleanup: the fixed reserved
-/// list plus the session-custom tables, deduplicated (reserved first, in
-/// their fixed order, then custom tables in insertion order).
-pub fn merged_movement_protected_tables(custom_protected_tables: &[String]) -> Vec<String> {
+/// list minus the session-suspended reserved tables, plus the
+/// session-custom tables, deduplicated (reserved first, in their fixed
+/// order, then custom tables in insertion order).
+pub fn merged_movement_protected_tables(
+    custom_protected_tables: &[String],
+    suspended_reserved_tables: &[String],
+) -> Vec<String> {
     let mut merged: Vec<String> = PROTECTED_MOVEMENT_TABLES
         .iter()
+        .filter(|name| !suspended_reserved_tables.contains(&name.to_string()))
         .map(|name| (*name).to_owned())
         .collect();
     for table_name in custom_protected_tables {
@@ -507,6 +519,22 @@ pub fn merged_movement_protected_tables(custom_protected_tables: &[String]) -> V
         }
     }
     merged
+}
+
+/// Whether a table is effectively protected right now: custom-protected,
+/// or reserved and not suspended for this session.
+pub fn is_effectively_protected_movement_table(
+    table_name: &str,
+    custom_protected_tables: &[String],
+    suspended_reserved_tables: &[String],
+) -> bool {
+    custom_protected_tables
+        .iter()
+        .any(|name| name == table_name)
+        || (is_protected_movement_table(table_name)
+            && !suspended_reserved_tables
+                .iter()
+                .any(|name| name == table_name))
 }
 
 /// Validates/normalizes operator-supplied protected-table names for the
@@ -718,6 +746,11 @@ pub trait OracleRepository: Send + Sync {
     fn movement_custom_protected_tables(
         &self,
     ) -> impl Future<Output = Result<Vec<String>, OracleRepositoryError>> + Send + '_;
+    /// Reserved tables whose protection is suspended for this session
+    /// only (normalized names); cleared on connect/disconnect.
+    fn movement_suspended_reserved_tables(
+        &self,
+    ) -> impl Future<Output = Result<Vec<String>, OracleRepositoryError>> + Send + '_;
 }
 
 #[derive(Clone)]
@@ -883,9 +916,6 @@ where
         for table_name in &table_names {
             let normalized_name = normalize_movement_table_name(table_name)
                 .ok_or(OracleApplicationError::InvalidFilter)?;
-            if is_protected_movement_table(&normalized_name) {
-                return Err(OracleApplicationError::InvalidFilter);
-            }
             if !normalized.contains(&normalized_name) {
                 normalized.push(normalized_name);
             }
@@ -895,10 +925,18 @@ where
             .movement_custom_protected_tables()
             .await
             .map_err(map_cleanup_repository_error)?;
-        if normalized
-            .iter()
-            .any(|name| custom_protected_tables.contains(name))
-        {
+        let suspended_reserved_tables = self
+            .repository
+            .movement_suspended_reserved_tables()
+            .await
+            .map_err(map_cleanup_repository_error)?;
+        if normalized.iter().any(|name| {
+            is_effectively_protected_movement_table(
+                name,
+                &custom_protected_tables,
+                &suspended_reserved_tables,
+            )
+        }) {
             return Err(OracleApplicationError::InvalidFilter);
         }
 
@@ -908,10 +946,10 @@ where
             .map_err(map_cleanup_repository_error)
     }
 
-    /// Adds session-custom protected tables (legacy “Add Lista
-    /// Protegida”). Identifiers are validated at this boundary; names that
-    /// are already reserved (fixed) or already custom are ignored by the
-    /// repository, so the reserved set can never be weakened or duplicated.
+    /// Adds protection (legacy “Add Lista Protegida” / deletable-grid
+    /// double-click): customizes new tables and unsuspends reserved ones
+    /// suspended this session. Identifiers are validated at this boundary;
+    /// already-effectively-protected names are ignored by the repository.
     pub async fn add_movement_protected_tables(
         &self,
         table_names: Vec<String>,
@@ -923,8 +961,9 @@ where
             .map_err(map_cleanup_repository_error)
     }
 
-    /// Removes session-custom protected tables. Only custom entries can be
-    /// removed; reserved (fixed) tables are unaffected even if named here.
+    /// Removes protection (legacy protected-grid double-click): custom
+    /// entries are deleted and reserved tables are suspended for this
+    /// session only (reconnecting restores their protection).
     pub async fn remove_movement_protected_tables(
         &self,
         table_names: Vec<String>,
@@ -983,9 +1022,38 @@ fn map_repository_error(error: OracleRepositoryError) -> OracleApplicationError 
 mod tests {
     use super::{
         OracleApplicationError, OracleDiagnostic, OracleRepositoryError, OracleSessionSnapshot,
-        OracleSessionSnapshotError, map_repository_error, normalize_company_id,
-        validate_session_snapshot,
+        OracleSessionSnapshotError, is_effectively_protected_movement_table, map_repository_error,
+        merged_movement_protected_tables, normalize_company_id, validate_session_snapshot,
     };
+
+    #[test]
+    fn merged_protected_tables_excludes_suspended_reserved_and_adds_custom() {
+        let custom = vec!["CUSTOM_A".to_owned()];
+        let suspended = vec!["EMPRESAS".to_owned(), "TIPOS_FORNECEDORES".to_owned()];
+
+        let merged = merged_movement_protected_tables(&custom, &suspended);
+
+        assert!(!merged.contains(&"EMPRESAS".to_owned()));
+        assert!(!merged.contains(&"TIPOS_FORNECEDORES".to_owned()));
+        assert!(merged.contains(&"PARAMETROS".to_owned()));
+        assert!(merged.contains(&"CUSTOM_A".to_owned()));
+        assert!(is_effectively_protected_movement_table(
+            "CUSTOM_A", &custom, &suspended
+        ));
+        assert!(is_effectively_protected_movement_table(
+            "PARAMETROS",
+            &custom,
+            &suspended
+        ));
+        assert!(!is_effectively_protected_movement_table(
+            "EMPRESAS", &custom, &suspended
+        ));
+        assert!(!is_effectively_protected_movement_table(
+            "OTHER_TABLE",
+            &custom,
+            &suspended
+        ));
+    }
 
     fn snapshot(generation: u64) -> OracleSessionSnapshot {
         OracleSessionSnapshot {

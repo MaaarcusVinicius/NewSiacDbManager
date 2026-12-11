@@ -45,6 +45,7 @@ vi.mock("@/infrastructure/tauri/commands", () => ({
     tables: [],
     protectedTables: [],
     customProtectedTables: [],
+    suspendedReservedTables: [],
     protectedCount: 0,
     deletableCount: 0,
     deletableRowCount: "0",

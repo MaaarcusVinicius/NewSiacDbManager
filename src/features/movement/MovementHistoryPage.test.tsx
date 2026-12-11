@@ -60,6 +60,7 @@ describe("MovementHistoryPage (Movimento / Movimentação)", () => {
       ],
       protectedTables: ["EMPRESAS"],
       customProtectedTables: [],
+      suspendedReservedTables: [],
       protectedCount: 120,
       deletableCount: 3,
       deletableRowCount: "50",
@@ -106,6 +107,7 @@ describe("MovementHistoryPage (Movimento / Movimentação)", () => {
         ],
         protectedTables: ["EMPRESAS"],
         customProtectedTables: [],
+        suspendedReservedTables: [],
         protectedCount: 120,
         deletableCount: 1,
         deletableRowCount: "42",
@@ -117,12 +119,14 @@ describe("MovementHistoryPage (Movimento / Movimentação)", () => {
         ],
         protectedTables: ["EMPRESAS", "MOVIMENTO_A"],
         customProtectedTables: ["MOVIMENTO_A"],
+        suspendedReservedTables: [],
         protectedCount: 121,
         deletableCount: 0,
         deletableRowCount: "0",
       });
     vi.mocked(addMovementProtectedTables).mockResolvedValue({
       customProtectedTables: ["MOVIMENTO_A"],
+      suspendedReservedTables: [],
       addedCount: 1,
       removedCount: 0,
     });
@@ -169,6 +173,7 @@ describe("MovementHistoryPage (Movimento / Movimentação)", () => {
       ],
       protectedTables: ["EMPRESAS"],
       customProtectedTables: [],
+      suspendedReservedTables: [],
       protectedCount: 120,
       deletableCount: 1,
       deletableRowCount: "42",
@@ -209,6 +214,7 @@ describe("MovementHistoryPage (Movimento / Movimentação)", () => {
         ],
         protectedTables: ["EMPRESAS"],
         customProtectedTables: [],
+        suspendedReservedTables: [],
         protectedCount: 1,
         deletableCount: 2,
         deletableRowCount: "105",
@@ -221,12 +227,14 @@ describe("MovementHistoryPage (Movimento / Movimentação)", () => {
         ],
         protectedTables: ["EMPRESAS", "MOVIMENTO_SMALL"],
         customProtectedTables: ["MOVIMENTO_SMALL"],
+        suspendedReservedTables: [],
         protectedCount: 2,
         deletableCount: 1,
         deletableRowCount: "100",
       });
     vi.mocked(addMovementProtectedTables).mockResolvedValue({
       customProtectedTables: ["MOVIMENTO_SMALL"],
+      suspendedReservedTables: [],
       addedCount: 1,
       removedCount: 0,
     });
@@ -271,6 +279,7 @@ describe("MovementHistoryPage (Movimento / Movimentação)", () => {
         ],
         protectedTables: ["EMPRESAS", "CUSTOM_A"],
         customProtectedTables: ["CUSTOM_A"],
+        suspendedReservedTables: [],
         protectedCount: 121,
         deletableCount: 1,
         deletableRowCount: "42",
@@ -283,12 +292,14 @@ describe("MovementHistoryPage (Movimento / Movimentação)", () => {
         ],
         protectedTables: ["EMPRESAS"],
         customProtectedTables: [],
+        suspendedReservedTables: [],
         protectedCount: 120,
         deletableCount: 2,
         deletableRowCount: "47",
       });
     vi.mocked(removeMovementProtectedTables).mockResolvedValue({
       customProtectedTables: [],
+      suspendedReservedTables: [],
       addedCount: 0,
       removedCount: 1,
     });
@@ -309,25 +320,45 @@ describe("MovementHistoryPage (Movimento / Movimentação)", () => {
     // Moved tables are pinned on top of the deletable list (legacy grid).
     expect(rows[0]).toHaveTextContent("CUSTOM_A");
     expect(customCell.closest("tr")?.className).toContain("--warning");
-    // Reserved tables keep no move action.
+    // Reserved tables also offer the move action (session suspension).
     expect(
-      screen.queryByRole("button", { name: "Mover EMPRESAS para deletáveis" }),
-    ).not.toBeInTheDocument();
+      screen.getByRole("button", { name: "Mover EMPRESAS para deletáveis" }),
+    ).toBeInTheDocument();
   });
 
-  it("does not move reserved tables on double click", async () => {
+  it("moves a reserved table to deletable (yellow) on double click, suspending it for the session", async () => {
     const user = userEvent.setup();
     useOracleSessionStore.setState({ connection: connectedOracleResponse });
-    vi.mocked(analyzeMovementCleanup).mockResolvedValue({
-      tables: [
-        { tableName: "EMPRESAS", rowCount: "1", protectedTable: true },
-        { tableName: "MOVIMENTO_A", rowCount: "42", protectedTable: false },
-      ],
-      protectedTables: ["EMPRESAS"],
+    vi.mocked(analyzeMovementCleanup)
+      .mockResolvedValueOnce({
+        tables: [
+          { tableName: "EMPRESAS", rowCount: "1", protectedTable: true },
+          { tableName: "MOVIMENTO_A", rowCount: "42", protectedTable: false },
+        ],
+        protectedTables: ["EMPRESAS"],
+        customProtectedTables: [],
+        suspendedReservedTables: [],
+        protectedCount: 120,
+        deletableCount: 1,
+        deletableRowCount: "42",
+      })
+      .mockResolvedValue({
+        tables: [
+          { tableName: "EMPRESAS", rowCount: "1", protectedTable: false },
+          { tableName: "MOVIMENTO_A", rowCount: "42", protectedTable: false },
+        ],
+        protectedTables: [],
+        customProtectedTables: [],
+        suspendedReservedTables: ["EMPRESAS"],
+        protectedCount: 0,
+        deletableCount: 2,
+        deletableRowCount: "43",
+      });
+    vi.mocked(removeMovementProtectedTables).mockResolvedValue({
       customProtectedTables: [],
-      protectedCount: 120,
-      deletableCount: 1,
-      deletableRowCount: "42",
+      suspendedReservedTables: ["EMPRESAS"],
+      addedCount: 0,
+      removedCount: 1,
     });
     renderPage();
 
@@ -336,8 +367,15 @@ describe("MovementHistoryPage (Movimento / Movimentação)", () => {
     });
     await user.dblClick(within(protectedGrid).getByText("EMPRESAS"));
 
-    expect(removeMovementProtectedTables).not.toHaveBeenCalled();
-    expect(within(protectedGrid).getByText("EMPRESAS")).toBeInTheDocument();
+    expect(removeMovementProtectedTables).toHaveBeenCalledWith(["EMPRESAS"]);
+
+    const deletableGrid = screen.getByRole("table", {
+      name: "Tabelas deletáveis",
+    });
+    const empresasCell = await within(deletableGrid).findByText("EMPRESAS");
+    const rows = within(deletableGrid).getAllByRole("row").slice(1);
+    expect(rows[0]).toHaveTextContent("EMPRESAS");
+    expect(empresasCell.closest("tr")?.className).toContain("--warning");
   });
 
   it("guides to Oracle connection when disconnected", async () => {

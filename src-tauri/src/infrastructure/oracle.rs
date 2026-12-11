@@ -27,8 +27,8 @@ use crate::application::oracle::{
     MovementCleanupAnalysis, MovementCleanupResult, MovementCleanupTable,
     MovementProtectedTablesResult, OracleConnectionInfo, OracleCredentials, OracleDiagnostic,
     OracleRepository, OracleRepositoryError, OracleSessionSnapshot, OracleSessionSnapshotError,
-    is_protected_movement_table, merged_movement_protected_tables, normalize_movement_table_name,
-    validate_session_snapshot,
+    is_effectively_protected_movement_table, is_protected_movement_table,
+    merged_movement_protected_tables, normalize_movement_table_name, validate_session_snapshot,
 };
 use crate::application::oracle_info::{
     OracleDatafile, OracleInfoRepository, OracleInfoRepositoryError, OracleInstanceInfo,
@@ -858,6 +858,12 @@ pub struct OracleProductRepository {
     /// The fixed reserved list (`PROTECTED_MOVEMENT_TABLES`) is separate
     /// and can never be changed through this list.
     custom_protected_tables: Arc<RwLock<Vec<String>>>,
+    /// Reserved tables whose protection the operator suspended for this
+    /// session only (legacy protected-grid double-click). In memory only,
+    /// cleared on every successful connect/disconnect, which restores the
+    /// full fixed protection. Suspended tables are deletable; every other
+    /// reserved table stays protected.
+    suspended_reserved_tables: Arc<RwLock<Vec<String>>>,
 }
 
 impl OracleProductRepository {
@@ -869,6 +875,7 @@ impl OracleProductRepository {
             user_creation_gate: Arc::new(Mutex::new(())),
             audit_dir: None,
             custom_protected_tables: Arc::new(RwLock::new(Vec::new())),
+            suspended_reserved_tables: Arc::new(RwLock::new(Vec::new())),
         }
     }
 
@@ -878,6 +885,14 @@ impl OracleProductRepository {
 
     async fn clear_custom_protected_tables(&self) {
         self.custom_protected_tables.write().await.clear();
+    }
+
+    async fn suspended_reserved_tables_snapshot(&self) -> Vec<String> {
+        self.suspended_reserved_tables.read().await.clone()
+    }
+
+    async fn clear_suspended_reserved_tables(&self) {
+        self.suspended_reserved_tables.write().await.clear();
     }
 
     async fn oracle_pool_is_connected(&self) -> bool {
@@ -1204,9 +1219,11 @@ impl OracleRepository for OracleProductRepository {
         drop(active_session);
         drop(pool_state);
         drop(previous_pool);
-        // A new Oracle session starts with no custom protected tables; a
-        // failed connect (early return above) keeps the previous list.
+        // A new Oracle session starts with no custom protected tables and
+        // no suspended reserved ones; a failed connect (early return
+        // above) keeps the previous session state.
         self.clear_custom_protected_tables().await;
+        self.clear_suspended_reserved_tables().await;
 
         Ok(snapshot)
     }
@@ -1217,6 +1234,7 @@ impl OracleRepository for OracleProductRepository {
         let mut active_session = self.active_session.write().await;
         clear_active_session(&mut active_session);
         self.clear_custom_protected_tables().await;
+        self.clear_suspended_reserved_tables().await;
         let _ = next_oracle_generation();
         let pool = pool_state.take();
         drop(active_session);
@@ -1825,6 +1843,7 @@ impl OracleRepository for OracleProductRepository {
             .cloned()
             .ok_or(OracleRepositoryError::NotConnected)?;
         let custom_protected_tables = self.custom_protected_tables_snapshot().await;
+        let suspended_reserved_tables = self.suspended_reserved_tables_snapshot().await;
 
         tokio::task::spawn_blocking(move || {
             let connection = pool.get().map_err(|error| {
@@ -1856,8 +1875,11 @@ impl OracleRepository for OracleProductRepository {
                 let Some(table_name) = normalize_movement_table_name(&table_name) else {
                     continue;
                 };
-                let protected_table = is_protected_movement_table(&table_name)
-                    || custom_protected_tables.contains(&table_name);
+                let protected_table = is_effectively_protected_movement_table(
+                    &table_name,
+                    &custom_protected_tables,
+                    &suspended_reserved_tables,
+                );
                 tables.push(MovementCleanupTable {
                     table_name,
                     row_count,
@@ -1874,12 +1896,16 @@ impl OracleRepository for OracleProductRepository {
                 }
             }
 
-            let protected_tables = merged_movement_protected_tables(&custom_protected_tables);
+            let protected_tables = merged_movement_protected_tables(
+                &custom_protected_tables,
+                &suspended_reserved_tables,
+            );
             Ok(MovementCleanupAnalysis {
                 protected_count: protected_tables.len(),
                 tables,
                 protected_tables,
                 custom_protected_tables,
+                suspended_reserved_tables,
                 deletable_count,
                 deletable_row_count: deletable_rows.to_string(),
             })
@@ -1902,6 +1928,7 @@ impl OracleRepository for OracleProductRepository {
         let audit = self.clone();
         let audit_count = table_names.len();
         let custom_protected_tables = self.custom_protected_tables_snapshot().await;
+        let suspended_reserved_tables = self.suspended_reserved_tables_snapshot().await;
 
         let result = tokio::task::spawn_blocking(move || {
             let connection = pool.get().map_err(|error| {
@@ -1919,9 +1946,11 @@ impl OracleRepository for OracleProductRepository {
             let mut cleaned_tables = 0usize;
             let write_result: Result<(), OracleRepositoryError> = (|| {
                 for table_name in &table_names {
-                    if is_protected_movement_table(table_name)
-                        || custom_protected_tables.contains(table_name)
-                    {
+                    if is_effectively_protected_movement_table(
+                        table_name,
+                        &custom_protected_tables,
+                        &suspended_reserved_tables,
+                    ) {
                         return Err(OracleRepositoryError::QueryFailed);
                     }
                     let statement = connection
@@ -1975,18 +2004,24 @@ impl OracleRepository for OracleProductRepository {
         }
 
         let mut added_count = 0usize;
-        let custom_protected_tables = {
+        let (custom_protected_tables, suspended_reserved_tables) = {
             let mut custom = self.custom_protected_tables.write().await;
+            let mut suspended = self.suspended_reserved_tables.write().await;
             for table_name in &table_names {
-                // Reserved (fixed) names are already protected; never copy
-                // them into the removable custom list.
-                if is_protected_movement_table(table_name) || custom.contains(table_name) {
+                if suspended.contains(table_name) {
+                    // Re-protect a reserved table suspended this session.
+                    suspended.retain(|name| name != table_name);
+                    added_count += 1;
+                } else if is_protected_movement_table(table_name) || custom.contains(table_name) {
+                    // Already effectively protected (fixed reserved never
+                    // enters the custom list).
                     continue;
+                } else {
+                    custom.push(table_name.clone());
+                    added_count += 1;
                 }
-                custom.push(table_name.clone());
-                added_count += 1;
             }
-            custom.clone()
+            (custom.clone(), suspended.clone())
         };
 
         self.append_financial_audit(
@@ -1999,6 +2034,7 @@ impl OracleRepository for OracleProductRepository {
 
         Ok(MovementProtectedTablesResult {
             custom_protected_tables,
+            suspended_reserved_tables,
             added_count,
             removed_count: 0,
         })
@@ -2012,12 +2048,22 @@ impl OracleRepository for OracleProductRepository {
             return Err(OracleRepositoryError::NotConnected);
         }
 
-        let (custom_protected_tables, removed_count) = {
+        let (custom_protected_tables, suspended_reserved_tables, removed_count) = {
             let mut custom = self.custom_protected_tables.write().await;
-            let before = custom.len();
-            custom.retain(|table_name| !table_names.contains(table_name));
-            let removed_count = before - custom.len();
-            (custom.clone(), removed_count)
+            let mut suspended = self.suspended_reserved_tables.write().await;
+            let mut removed_count = 0usize;
+            for table_name in &table_names {
+                if custom.contains(table_name) {
+                    custom.retain(|name| name != table_name);
+                    removed_count += 1;
+                } else if is_protected_movement_table(table_name) && !suspended.contains(table_name)
+                {
+                    // Suspend this session only; reconnecting restores.
+                    suspended.push(table_name.clone());
+                    removed_count += 1;
+                }
+            }
+            (custom.clone(), suspended.clone(), removed_count)
         };
 
         self.append_financial_audit(
@@ -2030,6 +2076,7 @@ impl OracleRepository for OracleProductRepository {
 
         Ok(MovementProtectedTablesResult {
             custom_protected_tables,
+            suspended_reserved_tables,
             added_count: 0,
             removed_count,
         })
@@ -2037,6 +2084,12 @@ impl OracleRepository for OracleProductRepository {
 
     async fn movement_custom_protected_tables(&self) -> Result<Vec<String>, OracleRepositoryError> {
         Ok(self.custom_protected_tables_snapshot().await)
+    }
+
+    async fn movement_suspended_reserved_tables(
+        &self,
+    ) -> Result<Vec<String>, OracleRepositoryError> {
+        Ok(self.suspended_reserved_tables_snapshot().await)
     }
 }
 
