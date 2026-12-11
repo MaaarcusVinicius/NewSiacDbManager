@@ -47,6 +47,13 @@ static ORACLE_SESSION_GENERATION: AtomicU64 = AtomicU64::new(0);
 const CREATE_USER_TEMPLATE: &str = include_str!("../../../src/Utils/auxUserOracle.txt");
 const CREATE_USER_PLACEHOLDER: &str = ":vUsuario";
 const CREATE_USER_EXISTS_SQL: &str = "SELECT COUNT(*) FROM ALL_USERS WHERE USERNAME = :1";
+/// Movement-cleanup analysis: every table of the connected schema with its
+/// row estimate. `NUM_ROWS` is NULL for tables never analyzed since they
+/// were created, so it is coalesced to `'0'` — a bare `TO_CHAR(NUM_ROWS)`
+/// returns NULL and fails the `String` conversion expected by the driver,
+/// which aborted the whole analysis on real schemas.
+const MOVEMENT_CLEANUP_ANALYSIS_SQL: &str =
+    "SELECT TABLE_NAME, NVL(TO_CHAR(NUM_ROWS), '0') FROM USER_TABLES ORDER BY TABLE_NAME";
 
 fn oracle_error_diagnostic(error: &oracle::Error) -> OracleDiagnostic {
     let code = error
@@ -1832,10 +1839,7 @@ impl OracleRepository for OracleProductRepository {
                 })?;
 
             let rows = connection
-                .query_as::<(String, String)>(
-                    "SELECT TABLE_NAME, TO_CHAR(NUM_ROWS) FROM USER_TABLES ORDER BY TABLE_NAME",
-                    &[],
-                )
+                .query_as::<(String, String)>(MOVEMENT_CLEANUP_ANALYSIS_SQL, &[])
                 .map_err(|error| {
                     OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
                         &error,
@@ -2652,13 +2656,14 @@ impl OracleInfoRepository for OracleProductRepository {
 mod tests {
     use super::{
         COMPANIES_SQL, CompanyFinancialMovementBind, DBA_SESSION_TO_KILL_SQL, DBA_USERS_SQL,
-        ORACLE_DATAFILES_SQL, ORACLE_INSTANCE_INFO_SQL, ORACLE_PARAMETERS_SQL,
-        ORACLE_POOL_GET_MODE, ORACLE_POOL_MAX_CONNECTIONS, ORACLE_TABLESPACE_SUMMARY_SQL,
-        OracleProductRepository, clear_active_session, company_financial_movements_count_query,
-        company_financial_movements_query, create_user_statements, disconnect_session_sql,
-        drop_user_sql, ensure_not_current_session, kill_session_sql, make_connection_snapshot,
-        next_oracle_generation, oracle_connect_string, oracle_error_diagnostic,
-        replace_active_session, split_sql_statements, validate_live_session,
+        MOVEMENT_CLEANUP_ANALYSIS_SQL, ORACLE_DATAFILES_SQL, ORACLE_INSTANCE_INFO_SQL,
+        ORACLE_PARAMETERS_SQL, ORACLE_POOL_GET_MODE, ORACLE_POOL_MAX_CONNECTIONS,
+        ORACLE_TABLESPACE_SUMMARY_SQL, OracleProductRepository, clear_active_session,
+        company_financial_movements_count_query, company_financial_movements_query,
+        create_user_statements, disconnect_session_sql, drop_user_sql, ensure_not_current_session,
+        kill_session_sql, make_connection_snapshot, next_oracle_generation, oracle_connect_string,
+        oracle_error_diagnostic, replace_active_session, split_sql_statements,
+        validate_live_session,
     };
     use crate::application::dba::DbaRepositoryError;
     use crate::application::oracle::{
@@ -2800,6 +2805,16 @@ mod tests {
         assert!(DBA_USERS_SQL.contains("DEFAULT_TABLESPACE = 'DADOS'"));
         assert!(DBA_USERS_SQL.contains("DBA_USERS"));
         assert!(DBA_USERS_SQL.contains("DBA_SEGMENTS"));
+    }
+
+    #[test]
+    fn movement_cleanup_analysis_query_coalesces_nullable_num_rows() {
+        // Regression: USER_TABLES.NUM_ROWS is NULL for tables never
+        // analyzed since creation; the bare TO_CHAR(NUM_ROWS) made the
+        // whole analysis fail on real schemas.
+        assert!(MOVEMENT_CLEANUP_ANALYSIS_SQL.contains("NVL(TO_CHAR(NUM_ROWS), '0')"));
+        assert!(MOVEMENT_CLEANUP_ANALYSIS_SQL.contains("FROM USER_TABLES"));
+        assert!(MOVEMENT_CLEANUP_ANALYSIS_SQL.starts_with("SELECT"));
     }
 
     #[test]
