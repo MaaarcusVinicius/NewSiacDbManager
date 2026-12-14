@@ -329,6 +329,8 @@ export interface MovementCleanupTable {
 export interface MovementCleanupAnalysis {
   tables: MovementCleanupTable[];
   protectedTables: string[];
+  customProtectedTables: string[];
+  suspendedReservedTables: string[];
   protectedCount: number;
   deletableCount: number;
   deletableRowCount: string;
@@ -337,6 +339,13 @@ export interface MovementCleanupAnalysis {
 export interface MovementCleanupResult {
   deletedRows: number;
   cleanedTables: number;
+}
+
+export interface MovementProtectedTablesResult {
+  customProtectedTables: string[];
+  suspendedReservedTables: string[];
+  addedCount: number;
+  removedCount: number;
 }
 
 export function analyzeMovementCleanup(): Promise<MovementCleanupAnalysis> {
@@ -349,6 +358,24 @@ export function cleanMovementTables(
   return invokeBackend<MovementCleanupResult>("clean_movement_tables", {
     tableNames,
   });
+}
+
+export function addMovementProtectedTables(
+  tableNames: string[],
+): Promise<MovementProtectedTablesResult> {
+  return invokeBackend<MovementProtectedTablesResult>(
+    "add_movement_protected_tables",
+    { tableNames },
+  );
+}
+
+export function removeMovementProtectedTables(
+  tableNames: string[],
+): Promise<MovementProtectedTablesResult> {
+  return invokeBackend<MovementProtectedTablesResult>(
+    "remove_movement_protected_tables",
+    { tableNames },
+  );
 }
 
 export function getDbaUsers(): Promise<DbaUser[]> {

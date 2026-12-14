@@ -24,6 +24,8 @@ fn main() {
             "delete_company_financial_credits",
             "analyze_movement_cleanup",
             "clean_movement_tables",
+            "add_movement_protected_tables",
+            "remove_movement_protected_tables",
             "get_backup_restore_capabilities",
             "list_backup_restore_schemas",
             "list_backup_restore_tables",

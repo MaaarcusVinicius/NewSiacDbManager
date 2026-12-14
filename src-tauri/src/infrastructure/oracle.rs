@@ -24,10 +24,11 @@ use crate::application::oracle::{
     DEFAULT_COMPANY_FINANCIAL_PAGE_SIZE, FinancialAccountTypeFilter, FinancialCreditDeletionResult,
     FinancialDocumentIdMode, FinancialMovementAlteration, FinancialMovementWriteResult,
     FinancialPeriodDateType, FinancialStatusFilter, MAX_COMPANY_FINANCIAL_PAGE,
-    MovementCleanupAnalysis, MovementCleanupResult, MovementCleanupTable, OracleConnectionInfo,
-    OracleCredentials, OracleDiagnostic, OracleRepository, OracleRepositoryError,
-    OracleSessionSnapshot, OracleSessionSnapshotError, PROTECTED_MOVEMENT_TABLES,
-    is_protected_movement_table, normalize_movement_table_name, validate_session_snapshot,
+    MovementCleanupAnalysis, MovementCleanupResult, MovementCleanupTable,
+    MovementProtectedTablesResult, OracleConnectionInfo, OracleCredentials, OracleDiagnostic,
+    OracleRepository, OracleRepositoryError, OracleSessionSnapshot, OracleSessionSnapshotError,
+    is_effectively_protected_movement_table, is_protected_movement_table,
+    merged_movement_protected_tables, normalize_movement_table_name, validate_session_snapshot,
 };
 use crate::application::oracle_info::{
     OracleDatafile, OracleInfoRepository, OracleInfoRepositoryError, OracleInstanceInfo,
@@ -46,6 +47,21 @@ static ORACLE_SESSION_GENERATION: AtomicU64 = AtomicU64::new(0);
 const CREATE_USER_TEMPLATE: &str = include_str!("../../../src/Utils/auxUserOracle.txt");
 const CREATE_USER_PLACEHOLDER: &str = ":vUsuario";
 const CREATE_USER_EXISTS_SQL: &str = "SELECT COUNT(*) FROM ALL_USERS WHERE USERNAME = :1";
+/// Movement-cleanup analysis: every table owned by the logged-in user
+/// (`USER_TABLES` is scoped to the session user, so other schemas and
+/// SYS/SYSTEM tables never appear) with its row estimate. `NUM_ROWS` is
+/// NULL for tables never analyzed since they
+/// were created, so it is coalesced to `'0'` — a bare `TO_CHAR(NUM_ROWS)`
+/// returns NULL and fails the `String` conversion expected by the driver,
+/// which aborted the whole analysis on real schemas.
+const MOVEMENT_CLEANUP_ANALYSIS_SQL: &str =
+    "SELECT TABLE_NAME, NVL(TO_CHAR(NUM_ROWS), '0') FROM USER_TABLES ORDER BY TABLE_NAME";
+/// Ownership re-check before any cleanup DELETE: the name must be a table
+/// owned by the logged-in user (`USER_TABLES` is scoped to the session
+/// user — other schemas, SYS/SYSTEM and DBA views are never listed or
+/// accepted here, and a same-named synonym in the user's schema cannot be
+/// used to reach another schema's table).
+const MOVEMENT_TABLE_OWNERSHIP_SQL: &str = "SELECT COUNT(*) FROM USER_TABLES WHERE TABLE_NAME = :1";
 
 fn oracle_error_diagnostic(error: &oracle::Error) -> OracleDiagnostic {
     let code = error
@@ -845,6 +861,17 @@ pub struct OracleProductRepository {
     connection_gate: Arc<Mutex<()>>,
     user_creation_gate: Arc<Mutex<()>>,
     audit_dir: Option<PathBuf>,
+    /// Session-custom protected tables (legacy “Add Lista Protegida”):
+    /// in memory only, cleared on every successful connect/disconnect.
+    /// The fixed reserved list (`PROTECTED_MOVEMENT_TABLES`) is separate
+    /// and can never be changed through this list.
+    custom_protected_tables: Arc<RwLock<Vec<String>>>,
+    /// Reserved tables whose protection the operator suspended for this
+    /// session only (legacy protected-grid double-click). In memory only,
+    /// cleared on every successful connect/disconnect, which restores the
+    /// full fixed protection. Suspended tables are deletable; every other
+    /// reserved table stays protected.
+    suspended_reserved_tables: Arc<RwLock<Vec<String>>>,
 }
 
 impl OracleProductRepository {
@@ -855,7 +882,29 @@ impl OracleProductRepository {
             connection_gate: Arc::new(Mutex::new(())),
             user_creation_gate: Arc::new(Mutex::new(())),
             audit_dir: None,
+            custom_protected_tables: Arc::new(RwLock::new(Vec::new())),
+            suspended_reserved_tables: Arc::new(RwLock::new(Vec::new())),
         }
+    }
+
+    async fn custom_protected_tables_snapshot(&self) -> Vec<String> {
+        self.custom_protected_tables.read().await.clone()
+    }
+
+    async fn clear_custom_protected_tables(&self) {
+        self.custom_protected_tables.write().await.clear();
+    }
+
+    async fn suspended_reserved_tables_snapshot(&self) -> Vec<String> {
+        self.suspended_reserved_tables.read().await.clone()
+    }
+
+    async fn clear_suspended_reserved_tables(&self) {
+        self.suspended_reserved_tables.write().await.clear();
+    }
+
+    async fn oracle_pool_is_connected(&self) -> bool {
+        self.pool.read().await.is_some()
     }
 
     pub fn with_audit_dir(mut self, audit_dir: PathBuf) -> Self {
@@ -1178,6 +1227,11 @@ impl OracleRepository for OracleProductRepository {
         drop(active_session);
         drop(pool_state);
         drop(previous_pool);
+        // A new Oracle session starts with no custom protected tables and
+        // no suspended reserved ones; a failed connect (early return
+        // above) keeps the previous session state.
+        self.clear_custom_protected_tables().await;
+        self.clear_suspended_reserved_tables().await;
 
         Ok(snapshot)
     }
@@ -1187,6 +1241,8 @@ impl OracleRepository for OracleProductRepository {
         let mut pool_state = self.pool.write().await;
         let mut active_session = self.active_session.write().await;
         clear_active_session(&mut active_session);
+        self.clear_custom_protected_tables().await;
+        self.clear_suspended_reserved_tables().await;
         let _ = next_oracle_generation();
         let pool = pool_state.take();
         drop(active_session);
@@ -1794,6 +1850,8 @@ impl OracleRepository for OracleProductRepository {
             .as_ref()
             .cloned()
             .ok_or(OracleRepositoryError::NotConnected)?;
+        let custom_protected_tables = self.custom_protected_tables_snapshot().await;
+        let suspended_reserved_tables = self.suspended_reserved_tables_snapshot().await;
 
         tokio::task::spawn_blocking(move || {
             let connection = pool.get().map_err(|error| {
@@ -1808,10 +1866,7 @@ impl OracleRepository for OracleProductRepository {
                 })?;
 
             let rows = connection
-                .query_as::<(String, String)>(
-                    "SELECT TABLE_NAME, TO_CHAR(NUM_ROWS) FROM USER_TABLES ORDER BY TABLE_NAME",
-                    &[],
-                )
+                .query_as::<(String, String)>(MOVEMENT_CLEANUP_ANALYSIS_SQL, &[])
                 .map_err(|error| {
                     OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
                         &error,
@@ -1828,7 +1883,11 @@ impl OracleRepository for OracleProductRepository {
                 let Some(table_name) = normalize_movement_table_name(&table_name) else {
                     continue;
                 };
-                let protected_table = is_protected_movement_table(&table_name);
+                let protected_table = is_effectively_protected_movement_table(
+                    &table_name,
+                    &custom_protected_tables,
+                    &suspended_reserved_tables,
+                );
                 tables.push(MovementCleanupTable {
                     table_name,
                     row_count,
@@ -1845,13 +1904,16 @@ impl OracleRepository for OracleProductRepository {
                 }
             }
 
+            let protected_tables = merged_movement_protected_tables(
+                &custom_protected_tables,
+                &suspended_reserved_tables,
+            );
             Ok(MovementCleanupAnalysis {
+                protected_count: protected_tables.len(),
                 tables,
-                protected_tables: PROTECTED_MOVEMENT_TABLES
-                    .iter()
-                    .map(|name| (*name).to_owned())
-                    .collect(),
-                protected_count: PROTECTED_MOVEMENT_TABLES.len(),
+                protected_tables,
+                custom_protected_tables,
+                suspended_reserved_tables,
                 deletable_count,
                 deletable_row_count: deletable_rows.to_string(),
             })
@@ -1873,6 +1935,8 @@ impl OracleRepository for OracleProductRepository {
             .ok_or(OracleRepositoryError::NotConnected)?;
         let audit = self.clone();
         let audit_count = table_names.len();
+        let custom_protected_tables = self.custom_protected_tables_snapshot().await;
+        let suspended_reserved_tables = self.suspended_reserved_tables_snapshot().await;
 
         let result = tokio::task::spawn_blocking(move || {
             let connection = pool.get().map_err(|error| {
@@ -1890,7 +1954,21 @@ impl OracleRepository for OracleProductRepository {
             let mut cleaned_tables = 0usize;
             let write_result: Result<(), OracleRepositoryError> = (|| {
                 for table_name in &table_names {
-                    if is_protected_movement_table(table_name) {
+                    if is_effectively_protected_movement_table(
+                        table_name,
+                        &custom_protected_tables,
+                        &suspended_reserved_tables,
+                    ) {
+                        return Err(OracleRepositoryError::QueryFailed);
+                    }
+                    let owned = connection
+                        .query_row_as::<i64>(MOVEMENT_TABLE_OWNERSHIP_SQL, &[table_name])
+                        .map_err(|error| {
+                            OracleRepositoryError::QueryFailedWithDiagnostic(
+                                oracle_error_diagnostic(&error),
+                            )
+                        })?;
+                    if owned == 0 {
                         return Err(OracleRepositoryError::QueryFailed);
                     }
                     let statement = connection
@@ -1933,6 +2011,103 @@ impl OracleRepository for OracleProductRepository {
             deleted_rows,
             cleaned_tables,
         })
+    }
+
+    async fn add_movement_protected_tables(
+        &self,
+        table_names: Vec<String>,
+    ) -> Result<MovementProtectedTablesResult, OracleRepositoryError> {
+        if !self.oracle_pool_is_connected().await {
+            return Err(OracleRepositoryError::NotConnected);
+        }
+
+        let mut added_count = 0usize;
+        let (custom_protected_tables, suspended_reserved_tables) = {
+            let mut custom = self.custom_protected_tables.write().await;
+            let mut suspended = self.suspended_reserved_tables.write().await;
+            for table_name in &table_names {
+                if suspended.contains(table_name) {
+                    // Re-protect a reserved table suspended this session.
+                    suspended.retain(|name| name != table_name);
+                    added_count += 1;
+                } else if is_protected_movement_table(table_name) || custom.contains(table_name) {
+                    // Already effectively protected (fixed reserved never
+                    // enters the custom list).
+                    continue;
+                } else {
+                    custom.push(table_name.clone());
+                    added_count += 1;
+                }
+            }
+            (custom.clone(), suspended.clone())
+        };
+
+        self.append_financial_audit(
+            "add_movement_protected_tables",
+            "schema",
+            &[],
+            added_count,
+            "success",
+        );
+
+        Ok(MovementProtectedTablesResult {
+            custom_protected_tables,
+            suspended_reserved_tables,
+            added_count,
+            removed_count: 0,
+        })
+    }
+
+    async fn remove_movement_protected_tables(
+        &self,
+        table_names: Vec<String>,
+    ) -> Result<MovementProtectedTablesResult, OracleRepositoryError> {
+        if !self.oracle_pool_is_connected().await {
+            return Err(OracleRepositoryError::NotConnected);
+        }
+
+        let (custom_protected_tables, suspended_reserved_tables, removed_count) = {
+            let mut custom = self.custom_protected_tables.write().await;
+            let mut suspended = self.suspended_reserved_tables.write().await;
+            let mut removed_count = 0usize;
+            for table_name in &table_names {
+                if custom.contains(table_name) {
+                    custom.retain(|name| name != table_name);
+                    removed_count += 1;
+                } else if is_protected_movement_table(table_name) && !suspended.contains(table_name)
+                {
+                    // Suspend this session only; reconnecting restores.
+                    suspended.push(table_name.clone());
+                    removed_count += 1;
+                }
+            }
+            (custom.clone(), suspended.clone(), removed_count)
+        };
+
+        self.append_financial_audit(
+            "remove_movement_protected_tables",
+            "schema",
+            &[],
+            removed_count,
+            "success",
+        );
+
+        Ok(MovementProtectedTablesResult {
+            custom_protected_tables,
+            suspended_reserved_tables,
+            added_count: 0,
+            removed_count,
+        })
+    }
+
+    async fn movement_custom_protected_tables(&self) -> Result<Vec<String>, OracleRepositoryError> {
+        Ok(self.custom_protected_tables_snapshot().await)
+    }
+
+    async fn movement_suspended_reserved_tables(
+        &self,
+    ) -> Result<Vec<String>, OracleRepositoryError> {
+        Ok(self.suspended_reserved_tables_snapshot().await)
     }
 }
 
@@ -2552,9 +2727,10 @@ impl OracleInfoRepository for OracleProductRepository {
 mod tests {
     use super::{
         COMPANIES_SQL, CompanyFinancialMovementBind, DBA_SESSION_TO_KILL_SQL, DBA_USERS_SQL,
-        ORACLE_DATAFILES_SQL, ORACLE_INSTANCE_INFO_SQL, ORACLE_PARAMETERS_SQL,
-        ORACLE_POOL_GET_MODE, ORACLE_POOL_MAX_CONNECTIONS, ORACLE_TABLESPACE_SUMMARY_SQL,
-        OracleProductRepository, clear_active_session, company_financial_movements_count_query,
+        MOVEMENT_CLEANUP_ANALYSIS_SQL, MOVEMENT_TABLE_OWNERSHIP_SQL, ORACLE_DATAFILES_SQL,
+        ORACLE_INSTANCE_INFO_SQL, ORACLE_PARAMETERS_SQL, ORACLE_POOL_GET_MODE,
+        ORACLE_POOL_MAX_CONNECTIONS, ORACLE_TABLESPACE_SUMMARY_SQL, OracleProductRepository,
+        clear_active_session, company_financial_movements_count_query,
         company_financial_movements_query, create_user_statements, disconnect_session_sql,
         drop_user_sql, ensure_not_current_session, kill_session_sql, make_connection_snapshot,
         next_oracle_generation, oracle_connect_string, oracle_error_diagnostic,
@@ -2700,6 +2876,30 @@ mod tests {
         assert!(DBA_USERS_SQL.contains("DEFAULT_TABLESPACE = 'DADOS'"));
         assert!(DBA_USERS_SQL.contains("DBA_USERS"));
         assert!(DBA_USERS_SQL.contains("DBA_SEGMENTS"));
+    }
+
+    #[test]
+    fn movement_cleanup_analysis_query_coalesces_nullable_num_rows() {
+        // Regression: USER_TABLES.NUM_ROWS is NULL for tables never
+        // analyzed since creation; the bare TO_CHAR(NUM_ROWS) made the
+        // whole analysis fail on real schemas.
+        assert!(MOVEMENT_CLEANUP_ANALYSIS_SQL.contains("NVL(TO_CHAR(NUM_ROWS), '0')"));
+        assert!(MOVEMENT_CLEANUP_ANALYSIS_SQL.contains("FROM USER_TABLES"));
+        assert!(MOVEMENT_CLEANUP_ANALYSIS_SQL.starts_with("SELECT"));
+    }
+
+    #[test]
+    fn movement_cleanup_queries_are_scoped_to_the_logged_in_user() {
+        // Listing and ownership checks must never widen to other schemas:
+        // USER_TABLES only sees tables owned by the session user, unlike
+        // ALL_TABLES/DBA_TABLES (used solely by the Backup module with an
+        // explicitly chosen OWNER).
+        for sql in [MOVEMENT_CLEANUP_ANALYSIS_SQL, MOVEMENT_TABLE_OWNERSHIP_SQL] {
+            assert!(sql.contains("USER_TABLES"), "{sql}");
+            assert!(!sql.contains("ALL_TABLES"), "{sql}");
+            assert!(!sql.contains("DBA_TABLES"), "{sql}");
+        }
+        assert!(MOVEMENT_TABLE_OWNERSHIP_SQL.contains("TABLE_NAME = :1"));
     }
 
     #[test]

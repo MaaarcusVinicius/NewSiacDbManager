@@ -164,6 +164,18 @@ As rotinas destrutivas não devem ser copiadas literalmente.
 > Seguem faltantes as partes de escrita da 000014 e as demais funcionalidades
 > destrutivas. Registro da entrega em
 > `docs/plans/2026-12-09-company-selection-financial-readonly.md`.
+>
+> **Atualização 2026-12-10 (Issue #9):** a 000013 foi concluída em
+> Movimento → Movimentação — análise protegidas/deletáveis, limpeza
+> seletiva transacional (sem `TRUNCATE`) e o equivalente ao botão legado
+> “Add Lista Protegida”: tabelas personalizadas adicionáveis/removíveis,
+> validadas no backend e válidas só na sessão, sobre as 122 reservadas
+> fixas (as 126 entradas legadas deduplicadas). O layout espelha o legado
+> em duas listas lado a lado, com duplo clique movendo entre os lados
+> (amarelo/azul, deletáveis em ordem decrescente de linhas); reservadas
+> movidas para deletáveis ficam suspensas só na sessão e voltam à
+> proteção integral ao reconectar. A escrita da 000014 também
+> foi entregue em 2026-12-09/10 (Financeiro completo).
 
 ## 6. Classes e métodos por responsabilidade
 

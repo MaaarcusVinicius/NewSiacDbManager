@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-add-movement-protected-tables"
+description = "Enables the add_movement_protected_tables command without any pre-configured scope."
+commands.allow = ["add_movement_protected_tables"]
+
+[[permission]]
+identifier = "deny-add-movement-protected-tables"
+description = "Denies the add_movement_protected_tables command without any pre-configured scope."
+commands.deny = ["add_movement_protected_tables"]
