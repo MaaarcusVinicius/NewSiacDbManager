@@ -69,6 +69,16 @@ Para criar o instalador NSIS, execute `npm run tauri:build`.
   deletável movida para protegidas fica azul. O botão **Add Lista
   Protegida** adiciona tabelas protegidas personalizadas válidas só na
   sessão; reservadas só podem ser limpas quando suspensas nesta sessão.
+- **Empresas / Troca Empresa**: altera o CNPJ da empresa selecionada em todas
+  as referências (`EMPRESA_ID`, `SIAC_EMPRESA_ID`, `EMPRESA_ALTERACAO`),
+  com prévia das tabelas/colunas, bloqueio se o CNPJ de destino já existir
+  e execução transacional com binds.
+- **Empresas / Deleta Empresa**: transfere cadastros/funcionários da empresa
+  selecionada para outra (com desativação opcional) e exclui a empresa em
+  transação única. `CADASTROS` e `FUNCIONARIOS` são preservados (transfira
+  antes, se necessário); se a empresa for a padrão, `EMPRESA_PADRAO` é
+  reassumida por outra empresa na mesma transação — sem substituta, a
+  exclusão é bloqueada na prévia.
 - Aparência: 44 temas (SIAC + presets do tweakcn), modo claro/escuro e fonte
   configurável, com preferências persistidas localmente.
 - Comunicação React/Rust implementada por `get_diagnostics` e pelo evento
@@ -100,7 +110,10 @@ Para criar o instalador NSIS, execute `npm run tauri:build`.
   também permite atualização manual e trata falhas de forma independente. Em
   falhas do driver, a interface exibe o código e a mensagem Oracle sanitizados,
   sem SQL, valores bindados ou credenciais. O pool de uma conexão aguarda sua
-  liberação para evitar falhas entre consultas concorrentes.
+  liberação para evitar falhas entre consultas concorrentes. O submenu irmão
+  **Objetos do banco** lista triggers e constraints do schema conectado com
+  status e permite ativar/desativar em lote, com o diagnóstico Oracle
+  original reportado por objeto em caso de falha.
 - Conexões salvas: o usuário escolhe quando salvar; a senha fica protegida pelo
   DPAPI do perfil Windows. Selecionar “Conectar como…” tenta a conexão no backend;
   a senha descriptografada nunca é devolvida à interface.

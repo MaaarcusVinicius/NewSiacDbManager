@@ -1,8 +1,13 @@
 # Arquitetura
 
-> **Estado em 09/12/2026:** conexão Oracle, conexões salvas DPAPI, prévia de
+> **Estado em 11/12/2026:** conexão Oracle, conexões salvas DPAPI, prévia de
 > produtos, consultas DBA read-only de instância/tablespaces/arquivos e módulo
 > DBA com consulta, criação e exclusão protegida de usuários foram implementados.
+> As operações legadas de empresa (FUNC 000004–000007) também foram
+> implementadas: trocar CNPJ, excluir empresa (com transferência prévia de
+> cadastros/funcionários e handover da empresa padrão na mesma transação) e
+> ativar/desativar triggers e constraints do schema conectado — ver
+> `application/company_operations.rs` e `features/company/`.
 > O menu **Movimento** reúne **Financeiro** (consulta legada completa dos
 > títulos, com exclusão/alteração em lote e créditos) e **Movimentação**
 > (análise/limpeza de tabelas do schema conectado).
@@ -25,10 +30,12 @@ DBA lê usuários/sessões e informações de instância, tablespaces e arquivos
 dados. Implementa `CREATE USER` com o template fixo embutido no executável e
 `DROP USER ... CASCADE` como operações de escrita protegidas por controles. A
 Home consulta e exibe um resumo somente leitura das empresas Oracle. Os
-títulos financeiros ficam em **Movimento / Financeiro**. Não
-implementa autenticação SOAP nem os fluxos de escrita de limpeza de
-movimentações e ajuste financeiro do SiacDBManager legado (backup/restauração
-Oracle está descrito na seção própria abaixo).
+títulos financeiros ficam em **Movimento / Financeiro** e as operações de
+manutenção da empresa selecionada em **Empresas** (Troca Empresa / Deleta
+Empresa, com transferência de cadastros/funcionários). Não implementa
+autenticação SOAP, relatório de cadastros, e-mail de log pós-operação nem
+permissões por ação do legado (backup/restauração Oracle está descrito na
+seção própria abaixo).
 
 ## Camadas
 
@@ -140,7 +147,15 @@ além de exclusões de usuários e encerramentos de sessões, no diretório de l
 ## Fluxo IPC
 
 1. A tela de diagnóstico chama `getDiagnostics`; `get_diagnostics` consulta o
-   port SQLite e retorna um DTO controlado.
+   port SQLite e retorna um DTO controlado. O mesmo DTO carrega o snapshot
+   somente leitura da estação (Issue #12: host/SO/build/uptime, processador,
+   memória RAM e volumes), coletado no backend por
+   `infrastructure::system_info::SysinfoStationCollector` (crate `sysinfo`,
+   sem shell nem comando novo) e injetado no `DiagnosticsService` pela porta
+   `SystemInfoCollector`. Falha da coleta degrada só o bloco da estação
+   (`station: null`); o diagnóstico de aplicativo/SQLite permanece válido.
+   A tela exibe cards fixos com resumo e todos os detalhes técnicos sempre
+   visíveis (sem clique/expansão), sem polling contínuo.
 2. A tela Oracle envia usuário, senha transitória e IPv4 do servidor por IPC para
    `connect_oracle`; o backend valida o endereço e monta `//IP:1521/ORCL`
    internamente antes de criar o pool.

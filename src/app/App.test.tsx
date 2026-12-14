@@ -73,6 +73,7 @@ vi.mock("@/infrastructure/tauri/commands", () => ({
     operatingSystem: "Windows",
     architecture: "x86_64",
     database: { status: "connected", schemaVersion: 0 },
+    station: null,
   }),
   getAgendaPasswordStatus: vi.fn().mockResolvedValue({
     defined: true,

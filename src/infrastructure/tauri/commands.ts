@@ -45,6 +45,52 @@ export interface DiagnosticsResponse {
     status: "connected" | "unavailable";
     schemaVersion: number;
   };
+  /** Snapshot somente leitura da estação; `null` quando a coleta falhou. */
+  station: StationInfo | null;
+}
+
+export interface StationInfo {
+  hostName: string | null;
+  operatingSystemName: string | null;
+  osVersion: string | null;
+  kernelVersion: string | null;
+  uptimeSeconds: number;
+  bootTimeSeconds: number;
+  processor: ProcessorInfo;
+  memory: MemoryInfo;
+  disks: DiskInfo[];
+}
+
+export interface ProcessorInfo {
+  name: string | null;
+  vendorId: string | null;
+  frequencyMhz: number | null;
+  physicalCores: number | null;
+  logicalCores: number;
+  usagePercent: number;
+  perCpuUsagePercent: number[];
+  processCount: number;
+}
+
+export interface MemoryInfo {
+  totalBytes: number;
+  usedBytes: number;
+  availableBytes: number;
+  freeBytes: number;
+  swapTotalBytes: number;
+  swapUsedBytes: number;
+}
+
+export interface DiskInfo {
+  mountPoint: string;
+  name: string;
+  fileSystem: string;
+  kind: string;
+  totalBytes: number;
+  availableBytes: number;
+  usedBytes: number;
+  isRemovable: boolean;
+  isSystemVolume: boolean;
 }
 
 export interface OracleConnectionRequest {
@@ -376,6 +422,170 @@ export function removeMovementProtectedTables(
     "remove_movement_protected_tables",
     { tableNames },
   );
+}
+
+/// One `(table, column)` pair reached by the legacy company operations
+/// (FUNC 000004/000005), discovered by the Rust adapter from the connected
+/// schema dictionary — identifiers never come from the frontend.
+export interface CompanyOperationTarget {
+  tableName: string;
+  columnName: string;
+}
+
+export interface CompanyCnpjChangePreview {
+  companyId: string;
+  newCompanyId: string;
+  targets: CompanyOperationTarget[];
+  targetCount: number;
+  destinationExists: boolean;
+}
+
+export interface CompanyCnpjChangeResult {
+  updatedTables: number;
+  affectedRows: number;
+}
+
+export interface CompanyDeletionPreview {
+  companyId: string;
+  targets: CompanyOperationTarget[];
+  targetCount: number;
+  preservedRegistrations: number;
+  preservedEmployees: number;
+  isDefaultCompany: boolean;
+  defaultReplacementCompanyId: string | null;
+  canDelete: boolean;
+}
+
+export interface CompanyDeletionResult {
+  deletedTables: number;
+  deletedRows: number;
+  defaultReassignedTo: string | null;
+}
+
+export interface CompanyTransferPreview {
+  originCompanyId: string;
+  destinationCompanyId: string;
+  destinationExists: boolean;
+  registrationsCount: number;
+  employeesCount: number;
+}
+
+export interface CompanyTransferRequest {
+  originCompanyId: string;
+  destinationCompanyId: string;
+  transferRegistrations: boolean;
+  deactivateRegistrations: boolean;
+  transferEmployees: boolean;
+  deactivateEmployees: boolean;
+}
+
+export interface CompanyTransferResult {
+  registrationsAffected: number;
+  employeesAffected: number;
+}
+
+export interface DatabaseTriggerInfo {
+  name: string;
+  status: string;
+}
+
+export interface DatabaseConstraintInfo {
+  name: string;
+  tableName: string;
+  constraintType: string;
+  status: string;
+}
+
+export interface DatabaseObjectsPreview {
+  triggers: DatabaseTriggerInfo[];
+  constraints: DatabaseConstraintInfo[];
+}
+
+export interface DatabaseObjectOracleError {
+  code: string | null;
+  message: string;
+}
+
+export interface DatabaseObjectOperationOutcome {
+  kind: string;
+  name: string;
+  tableName: string | null;
+  success: boolean;
+  oracleError?: DatabaseObjectOracleError | null;
+}
+
+export interface DatabaseObjectsSetResult {
+  enabled: boolean;
+  items: DatabaseObjectOperationOutcome[];
+  succeededCount: number;
+  failedCount: number;
+}
+
+export function previewCompanyCnpjChange(
+  companyId: string,
+  newCompanyId: string,
+): Promise<CompanyCnpjChangePreview> {
+  return invokeBackend<CompanyCnpjChangePreview>("preview_company_cnpj_change", {
+    companyId,
+    newCompanyId,
+  });
+}
+
+export function changeCompanyCnpj(
+  companyId: string,
+  newCompanyId: string,
+): Promise<CompanyCnpjChangeResult> {
+  return invokeBackend<CompanyCnpjChangeResult>("change_company_cnpj", {
+    companyId,
+    newCompanyId,
+  });
+}
+
+export function previewCompanyDeletion(
+  companyId: string,
+): Promise<CompanyDeletionPreview> {
+  return invokeBackend<CompanyDeletionPreview>("preview_company_deletion", {
+    companyId,
+  });
+}
+
+export function deleteCompany(companyId: string): Promise<CompanyDeletionResult> {
+  return invokeBackend<CompanyDeletionResult>("delete_company", { companyId });
+}
+
+export function previewCompanyTransfer(
+  originCompanyId: string,
+  destinationCompanyId: string,
+): Promise<CompanyTransferPreview> {
+  return invokeBackend<CompanyTransferPreview>("preview_company_transfer", {
+    originCompanyId,
+    destinationCompanyId,
+  });
+}
+
+export function transferCompanyRegistrations(
+  request: CompanyTransferRequest,
+): Promise<CompanyTransferResult> {
+  return invokeBackend<CompanyTransferResult>("transfer_company_registrations", {
+    originCompanyId: request.originCompanyId,
+    destinationCompanyId: request.destinationCompanyId,
+    transferRegistrations: request.transferRegistrations,
+    deactivateRegistrations: request.deactivateRegistrations,
+    transferEmployees: request.transferEmployees,
+    deactivateEmployees: request.deactivateEmployees,
+  });
+}
+
+export function previewDatabaseObjects(): Promise<DatabaseObjectsPreview> {
+  return invokeBackend<DatabaseObjectsPreview>("preview_database_objects", {});
+}
+
+export function setDatabaseObjectsEnabled(
+  enabled: boolean,
+): Promise<DatabaseObjectsSetResult> {
+  return invokeBackend<DatabaseObjectsSetResult>("set_database_objects_enabled", {
+    enabled,
+  });
 }
 
 export function getDbaUsers(): Promise<DbaUser[]> {

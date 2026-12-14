@@ -39,6 +39,30 @@ const SAFE_MESSAGES: Record<string, string> = {
     "A exclusão de créditos financeiros falhou no Oracle. Consulte os detalhes da falha e tente novamente.",
   ORACLE_MOVEMENT_CLEANUP_FAILED:
     "A análise/limpeza da movimentação falhou no Oracle. Consulte os detalhes da falha e tente novamente.",
+  COMPANY_OPS_NOT_CONNECTED:
+    "Conecte-se ao Oracle antes de executar operações de empresa.",
+  COMPANY_OPS_INVALID_COMPANY:
+    "Selecione uma empresa válida antes de continuar.",
+  COMPANY_OPS_INVALID_CNPJ:
+    "Informe um CNPJ válido com 14 dígitos para a troca de empresa.",
+  COMPANY_OPS_SAME_COMPANY:
+    "A empresa de destino é igual à empresa selecionada. Selecione outra empresa.",
+  COMPANY_OPS_INVALID_TRANSFER:
+    "Selecione ao menos uma transferência (cadastros ou funcionários) para continuar.",
+  COMPANY_OPS_ORIGIN_NOT_FOUND:
+    "A empresa selecionada não foi encontrada na base. Atualize a lista e selecione-a novamente.",
+  COMPANY_OPS_DESTINATION_NOT_FOUND:
+    "A empresa de destino não foi encontrada na base. Atualize a lista de empresas.",
+  COMPANY_OPS_DESTINATION_EXISTS:
+    "Já existe uma empresa cadastrada com este CNPJ. A troca foi cancelada para não misturar os dados das duas empresas.",
+  COMPANY_OPS_DEFAULT_REPLACEMENT_UNAVAILABLE:
+    "Esta é a empresa padrão e não existe outra empresa para substituí-la. Cadastre outra empresa antes de excluí-la.",
+  COMPANY_OPS_NO_TARGETS:
+    "Nenhuma tabela foi localizada para esta operação no schema conectado. Nada foi alterado.",
+  COMPANY_OPS_QUERY_FAILED:
+    "A consulta da operação de empresa falhou no Oracle. Consulte os detalhes da falha e tente novamente.",
+  COMPANY_OPS_WRITE_FAILED:
+    "A operação de empresa falhou no Oracle e foi desfeita (rollback). Consulte os detalhes da falha e tente novamente.",
   ORACLE_NOT_CONNECTED: "Conecte-se ao Oracle antes de consultar produtos.",
   ORACLE_QUERY_FAILED: "A consulta somente leitura ao Oracle falhou. Consulte os logs locais.",
   DBA_NOT_CONNECTED: "Conecte-se ao Oracle antes de consultar usuários.",

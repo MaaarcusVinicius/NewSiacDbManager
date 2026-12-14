@@ -11,6 +11,9 @@ import { AppearancePage } from "@/features/appearance/AppearancePage";
 import { DbaUsersPage } from "@/features/dba/DbaUsersPage";
 import { OracleInfoPage } from "@/features/dba/OracleInfoPage";
 import { BackupRestorePage } from "@/features/backup-restore/BackupRestorePage";
+import { CompanyChangePage } from "@/features/company/CompanyChangePage";
+import { CompanyDeletePage } from "@/features/company/CompanyDeletePage";
+import { DatabaseObjectsPage } from "@/features/dba/DatabaseObjectsPage";
 import { FinancialPage } from "@/features/movement/FinancialPage";
 import { MovementHistoryPage } from "@/features/movement/MovementHistoryPage";
 import { DiagnosticsPage } from "@/features/diagnostics/DiagnosticsPage";
@@ -57,6 +60,18 @@ export function App() {
           <FinancialPage onConnectOracle={() => navigateTo("oracle")} />
         ) : activeView === "oracle" ? (
           <OracleProductsPage />
+        ) : activeView === "company-change" || activeView === "company" ? (
+          <CompanyChangePage
+            onConnectOracle={() => navigateTo("oracle")}
+          />
+        ) : activeView === "company-delete" ? (
+          <CompanyDeletePage
+            onConnectOracle={() => navigateTo("oracle")}
+          />
+        ) : activeView === "oracle-objects" ? (
+          <DatabaseObjectsPage
+            onConnectOracle={() => navigateTo("oracle")}
+          />
         ) : activeView === "oracle-dba" ? (
           <DbaUsersPage />
         ) : activeView === "backup-restore" ? (
