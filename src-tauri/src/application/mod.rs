@@ -1,6 +1,7 @@
 pub mod agenda;
 pub mod agenda_email;
 pub mod backup_restore;
+pub mod company_operations;
 pub mod dba;
 pub mod diagnostics;
 pub mod oracle;

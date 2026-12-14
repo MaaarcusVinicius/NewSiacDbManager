@@ -10,6 +10,12 @@ use application::agenda::{
     AppointmentInput, AppointmentRecord, ClientInput, ClientRecord, ProfessionalInput,
     ProfessionalRecord, SmtpConfigInput, SmtpConfigView,
 };
+use application::company_operations::{
+    CompanyCnpjChangePreview, CompanyCnpjChangeResult, CompanyDeletionPreview,
+    CompanyDeletionResult, CompanyOperationsApplicationError, CompanyOperationsService,
+    CompanyTransferPreview, CompanyTransferRequest, CompanyTransferResult, DatabaseObjectsPreview,
+    DatabaseObjectsSetResult,
+};
 use application::dba::{
     CreateOracleUserRequest, CreateOracleUserResult, DbaApplicationError, DbaService, DbaUser,
     KillOracleSessionRequest, OracleUserCreationProgress,
@@ -40,6 +46,7 @@ use infrastructure::{
     agenda::AgendaSqliteRepository, backup_restore::BackupRestoreManager,
     oracle::OracleProductRepository, saved_oracle_connections::SavedOracleConnectionRepository,
     secret_protection::WindowsDpapiProtector, sqlite::SqliteDiagnosticsRepository,
+    system_info::SysinfoStationCollector,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, State};
@@ -57,6 +64,7 @@ struct AppState {
         OracleService<OracleProductRepository>,
     >,
     backup_restore: BackupRestoreManager,
+    company_operations: CompanyOperationsService<OracleProductRepository>,
     agenda: AgendaService<AgendaSqliteRepository, LettreAgendaMailer>,
 }
 
@@ -259,6 +267,45 @@ impl From<DbaApplicationError> for IpcError {
             DbaApplicationError::KillFailed => Self::new("DBA_KILL_SESSION_FAILED"),
             DbaApplicationError::KillFailedWithDiagnostic(diagnostic) => {
                 Self::with_oracle_error("DBA_KILL_SESSION_FAILED", diagnostic)
+            }
+        }
+    }
+}
+
+impl From<CompanyOperationsApplicationError> for IpcError {
+    fn from(error: CompanyOperationsApplicationError) -> Self {
+        match error {
+            CompanyOperationsApplicationError::InvalidCompanyId => {
+                Self::new("COMPANY_OPS_INVALID_COMPANY")
+            }
+            CompanyOperationsApplicationError::InvalidCnpj => Self::new("COMPANY_OPS_INVALID_CNPJ"),
+            CompanyOperationsApplicationError::SameCompany => Self::new("COMPANY_OPS_SAME_COMPANY"),
+            CompanyOperationsApplicationError::InvalidTransfer => {
+                Self::new("COMPANY_OPS_INVALID_TRANSFER")
+            }
+            CompanyOperationsApplicationError::NotConnected => {
+                Self::new("COMPANY_OPS_NOT_CONNECTED")
+            }
+            CompanyOperationsApplicationError::OriginNotFound => {
+                Self::new("COMPANY_OPS_ORIGIN_NOT_FOUND")
+            }
+            CompanyOperationsApplicationError::DestinationNotFound => {
+                Self::new("COMPANY_OPS_DESTINATION_NOT_FOUND")
+            }
+            CompanyOperationsApplicationError::DestinationAlreadyExists => {
+                Self::new("COMPANY_OPS_DESTINATION_EXISTS")
+            }
+            CompanyOperationsApplicationError::DefaultCompanyWithoutReplacement => {
+                Self::new("COMPANY_OPS_DEFAULT_REPLACEMENT_UNAVAILABLE")
+            }
+            CompanyOperationsApplicationError::NoTargets => Self::new("COMPANY_OPS_NO_TARGETS"),
+            CompanyOperationsApplicationError::QueryFailed => Self::new("COMPANY_OPS_QUERY_FAILED"),
+            CompanyOperationsApplicationError::QueryFailedWithDiagnostic(diagnostic) => {
+                Self::with_oracle_error("COMPANY_OPS_QUERY_FAILED", diagnostic)
+            }
+            CompanyOperationsApplicationError::WriteFailed => Self::new("COMPANY_OPS_WRITE_FAILED"),
+            CompanyOperationsApplicationError::WriteFailedWithDiagnostic(diagnostic) => {
+                Self::with_oracle_error("COMPANY_OPS_WRITE_FAILED", diagnostic)
             }
         }
     }
@@ -986,6 +1033,127 @@ async fn remove_movement_protected_tables(
 }
 
 // ---------------------------------------------------------------------------
+// Operações legadas de empresa (FUNC 000004–000007, Issue #11)
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+async fn preview_company_cnpj_change(
+    company_id: String,
+    new_company_id: String,
+    state: State<'_, AppState>,
+) -> Result<CompanyCnpjChangePreview, IpcError> {
+    state
+        .company_operations
+        .preview_company_cnpj_change(company_id, new_company_id)
+        .await
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
+async fn change_company_cnpj(
+    company_id: String,
+    new_company_id: String,
+    state: State<'_, AppState>,
+) -> Result<CompanyCnpjChangeResult, IpcError> {
+    state
+        .company_operations
+        .change_company_cnpj(company_id, new_company_id)
+        .await
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
+async fn preview_company_deletion(
+    company_id: String,
+    state: State<'_, AppState>,
+) -> Result<CompanyDeletionPreview, IpcError> {
+    state
+        .company_operations
+        .preview_company_deletion(company_id)
+        .await
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
+async fn delete_company(
+    company_id: String,
+    state: State<'_, AppState>,
+) -> Result<CompanyDeletionResult, IpcError> {
+    state
+        .company_operations
+        .delete_company(company_id)
+        .await
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
+async fn preview_company_transfer(
+    origin_company_id: String,
+    destination_company_id: String,
+    state: State<'_, AppState>,
+) -> Result<CompanyTransferPreview, IpcError> {
+    state
+        .company_operations
+        .preview_company_transfer(CompanyTransferRequest {
+            origin_company_id,
+            destination_company_id,
+            transfer_registrations: true,
+            deactivate_registrations: false,
+            transfer_employees: true,
+            deactivate_employees: false,
+        })
+        .await
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
+async fn transfer_company_registrations(
+    origin_company_id: String,
+    destination_company_id: String,
+    transfer_registrations: bool,
+    deactivate_registrations: bool,
+    transfer_employees: bool,
+    deactivate_employees: bool,
+    state: State<'_, AppState>,
+) -> Result<CompanyTransferResult, IpcError> {
+    state
+        .company_operations
+        .transfer_company_registrations(CompanyTransferRequest {
+            origin_company_id,
+            destination_company_id,
+            transfer_registrations,
+            deactivate_registrations,
+            transfer_employees,
+            deactivate_employees,
+        })
+        .await
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
+async fn preview_database_objects(
+    state: State<'_, AppState>,
+) -> Result<DatabaseObjectsPreview, IpcError> {
+    state
+        .company_operations
+        .preview_database_objects()
+        .await
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
+async fn set_database_objects_enabled(
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<DatabaseObjectsSetResult, IpcError> {
+    state
+        .company_operations
+        .set_database_objects_enabled(enabled)
+        .await
+        .map_err(IpcError::from)
+}
+
+// ---------------------------------------------------------------------------
 // Módulo Agenda (SQLite local — NewAgenda/decisions.md D1/D2/D4)
 // ---------------------------------------------------------------------------
 
@@ -1280,19 +1448,23 @@ pub fn run() {
                 oracle_service.clone(),
             );
             let backup_restore = BackupRestoreManager::new(log_dir.clone());
+            let company_operations_service =
+                CompanyOperationsService::new(oracle_repository.clone());
             let agenda_service = AgendaService::new(
                 AgendaSqliteRepository::new(repository.shared_pool()),
                 LettreAgendaMailer,
             )
             .with_audit_dir(log_dir.clone());
             app.manage(AppState {
-                diagnostics: DiagnosticsService::new(repository, runtime_metadata(app.handle())),
+                diagnostics: DiagnosticsService::new(repository, runtime_metadata(app.handle()))
+                    .with_system_info_collector(SysinfoStationCollector),
                 oracle: oracle_service,
                 oracle_repository: oracle_repository.clone(),
                 dba: DbaService::new(oracle_repository),
                 oracle_info: oracle_info_service,
                 saved_connections: saved_connection_service,
                 backup_restore,
+                company_operations: company_operations_service,
                 agenda: agenda_service,
             });
             app.emit(
@@ -1328,6 +1500,14 @@ pub fn run() {
             clean_movement_tables,
             add_movement_protected_tables,
             remove_movement_protected_tables,
+            preview_company_cnpj_change,
+            change_company_cnpj,
+            preview_company_deletion,
+            delete_company,
+            preview_company_transfer,
+            transfer_company_registrations,
+            preview_database_objects,
+            set_database_objects_enabled,
             get_backup_restore_capabilities,
             list_backup_restore_schemas,
             list_backup_restore_tables,

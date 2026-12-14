@@ -176,6 +176,22 @@ As rotinas destrutivas não devem ser copiadas literalmente.
 > movidas para deletáveis ficam suspensas só na sessão e voltam à
 > proteção integral ao reconectar. A escrita da 000014 também
 > foi entregue em 2026-12-09/10 (Financeiro completo).
+>
+> **Atualização 2026-12-11 (Issue #11):** as FUNC 000004–000007 foram
+> concluídas em **Empresas → Troca Empresa / Deleta Empresa** e em
+> **Conexão Oracle → Objetos do banco**, com prévia read-only, confirmação,
+> binds, transação única (rollback preservando o erro Oracle original) e
+> auditoria local JSONL. Correções em relação ao legado: o CNPJ novo é
+> validado com 14 dígitos e gravado na máscara canônica armazenada
+> (comparação/existência somente por dígitos), com destino já existente
+> bloqueado; o predicado contraditório de funcionários
+> (`AND EMPRESA_ID IS NULL`, zero linhas) foi removido; a exclusão reassume
+> a empresa padrão na mesma transação (sem substituta, é bloqueada) e
+> preserva `CADASTROS`/`FUNCIONARIOS` como no legado; triggers/constraints
+> são derivados do schema da sessão (não de usuário digitado), com a
+> contrapartida ENABLE como reversão e resultado por objeto. Restam do
+> legado: 000001 (login SOAP), 000016 (relatório FastReport), 000017
+> (e-mail de log) e 000018 (permissões por ação).
 
 ## 6. Classes e métodos por responsabilidade
 

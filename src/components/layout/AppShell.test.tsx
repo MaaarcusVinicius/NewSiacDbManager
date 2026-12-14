@@ -176,6 +176,40 @@ describe("AppShell", () => {
     ).toBeInTheDocument();
   });
 
+  it("renders top-level sidebar items in the defined sequence", () => {
+    render(
+      <AppShell activeView="overview" onNavigate={vi.fn()}>
+        <div />
+      </AppShell>,
+    );
+
+    const expectedOrder = [
+      "Visão geral",
+      "Empresas",
+      "Movimento",
+      "Conexão Oracle",
+      "Backup e Restauração",
+      "Agenda",
+      "Aparência",
+      "Diagnóstico técnico",
+    ];
+    const buttons = expectedOrder.map((label) =>
+      screen.getByRole("button", { name: label }),
+    );
+
+    for (let index = 1; index < buttons.length; index += 1) {
+      const previous = buttons[index - 1];
+      const current = buttons[index];
+      if (!previous || !current) {
+        throw new Error("Top-level sidebar button was not rendered");
+      }
+      expect(
+        previous.compareDocumentPosition(current) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    }
+  });
+
   it("renders Usuários Oracle as a submenu under Conexão Oracle", () => {
     render(
       <AppShell activeView="oracle-dba" onNavigate={vi.fn()}>

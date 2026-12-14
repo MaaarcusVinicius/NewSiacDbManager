@@ -13,6 +13,7 @@ import {
 import { getDiagnostics } from "@/infrastructure/tauri/commands";
 import { normalizeIpcError } from "@/infrastructure/tauri/errors";
 import { listenBackendReady } from "@/infrastructure/tauri/events";
+import { StationSection } from "./StationCards";
 
 export function DiagnosticsPage() {
   const [backendEventReceived, setBackendEventReceived] = useState(false);
@@ -69,8 +70,9 @@ export function DiagnosticsPage() {
             Diagnóstico do sistema
           </h1>
           <p className="max-w-xl text-sm leading-6 text-muted-foreground">
-            Estado do aplicativo e da persistência local. Nenhuma operação de
-            negócio é executada nesta tela.
+            Estado do aplicativo, da persistência local e informações somente
+            leitura desta estação (processador, memória e discos). Nenhuma
+            operação de negócio é executada nesta tela.
           </p>
         </div>
 
@@ -183,6 +185,12 @@ export function DiagnosticsPage() {
               </div>
             </CardContent>
           </Card>
+
+          <StationSection
+            isFetching={diagnostics.isFetching}
+            onRetry={() => void diagnostics.refetch()}
+            station={diagnostics.data.station}
+          />
 
           <div className="grid gap-4 md:grid-cols-2">
             <Card size="sm">
