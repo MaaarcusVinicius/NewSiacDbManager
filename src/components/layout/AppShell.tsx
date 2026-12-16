@@ -16,12 +16,12 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   ChevronDown,
   ChevronRight,
-  Database,
   Globe2,
   Lock,
   PanelLeftClose,
   PanelLeftOpen,
 } from "lucide-react";
+import siacLogo from "@/assets/logo-siac.png";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ExitConfirmationDialog } from "@/components/layout/ExitConfirmationDialog";
@@ -496,9 +496,12 @@ export function AppShell({
             isSidebarCollapsed ? "justify-center gap-1 px-1" : "gap-3 px-6"
           }`}
         >
-          <div className="grid size-10 shrink-0 place-items-center rounded-[var(--radius-control)] bg-primary text-primary-foreground shadow-sm ring-1 ring-primary-foreground/10">
-            <Database aria-hidden="true" className="size-5" />
-          </div>
+          <img
+            alt="SiAC Sistemas"
+            className="size-10 shrink-0 rounded-[var(--radius-control)] object-cover shadow-sm ring-1 ring-primary-foreground/10"
+            draggable={false}
+            src={siacLogo}
+          />
           {!isSidebarCollapsed ? (
             <div>
               <p className="technical-label text-[10px] tracking-[0.2em] text-sidebar-foreground/70 uppercase">

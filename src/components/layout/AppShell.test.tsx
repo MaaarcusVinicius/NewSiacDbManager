@@ -279,6 +279,14 @@ describe("AppShell", () => {
     expect(sidebar).toHaveAttribute("data-sidebar-state", "expanded");
     expect(within(sidebar).getByText("Visão geral")).toBeInTheDocument();
 
+    const brandLogo = within(sidebar).getByRole("img", {
+      name: "SiAC Sistemas",
+    });
+    expect(brandLogo).toHaveClass("size-10");
+    expect(brandLogo).toHaveClass("rounded-[var(--radius-control)]");
+    expect(brandLogo.parentElement).toHaveClass("h-[76px]");
+    expect(brandLogo.getAttribute("src")).toContain("logo-siac");
+
     const retractToggle = screen.getByRole("button", {
       name: "Retrair sidebar",
     });
@@ -295,6 +303,9 @@ describe("AppShell", () => {
       within(sidebar).queryByText("Visão geral"),
     ).not.toBeInTheDocument();
     expect(within(sidebar).queryByText("SIAC / DB")).not.toBeInTheDocument();
+    expect(
+      within(sidebar).getByRole("img", { name: "SiAC Sistemas" }),
+    ).toHaveClass("size-10");
     expect(
       within(sidebar).queryByText("NewSiacDbManager"),
     ).not.toBeInTheDocument();
