@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main-capability",
-  "description": "Permite comandos aprovados, eventos, abertura de URLs e fechamento confirmado da janela principal.",
+  "description": "Permite comandos aprovados, eventos, abertura de URLs, fechamento confirmado da janela principal e abertura/foco de janelas destacadas de log de job.",
   "windows": ["main"],
   "permissions": [
     "allow-connect-oracle",
@@ -63,6 +63,10 @@
     "opener:allow-open-url",
     "opener:allow-default-urls",
     "core:window:allow-destroy",
+    "core:window:allow-get-all-windows",
+    "core:window:allow-unminimize",
+    "core:window:allow-set-focus",
+    "core:webview:allow-create-webview-window",
     "core:event:allow-listen",
     "dialog:allow-open",
     "dialog:allow-save"

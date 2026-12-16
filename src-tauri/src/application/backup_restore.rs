@@ -8,6 +8,35 @@ use crate::{application::oracle::OracleDiagnostic, domain::backup_restore::JobSt
 pub const MAX_ACTIVE_BACKUP_RESTORE_JOBS: usize = 2;
 pub const MAX_TERMINAL_BACKUP_RESTORE_JOBS: usize = 50;
 pub const BACKUP_RESTORE_EVENT_NAME: &str = "backup-restore://job-event";
+/// Tail bound for the accumulated (block) safe output shown while a job is
+/// running. Matches the final preview clip in the infrastructure layer so
+/// the running view and the finished log have the same size ceiling.
+pub const MAX_ACCUMULATED_OUTPUT_CHARS: usize = 16_000;
+const OUTPUT_TRUNCATED_MARKER: &str = "[earlier output omitted]\n";
+
+/// Appends one output chunk to the accumulated block, keeping only the most
+/// recent `MAX_ACCUMULATED_OUTPUT_CHARS` (starting at a line boundary) so a
+/// long-running utility never grows the snapshot without bound.
+fn append_bounded_output(slot: &mut Option<String>, chunk: &str) {
+    let mut text = slot.take().unwrap_or_default();
+    text.push_str(chunk);
+    if text.chars().count() > MAX_ACCUMULATED_OUTPUT_CHARS {
+        let tail: String = text
+            .chars()
+            .rev()
+            .take(MAX_ACCUMULATED_OUTPUT_CHARS)
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        let tail = match tail.find('\n') {
+            Some(index) => &tail[index + 1..],
+            None => &tail[..],
+        };
+        text = format!("{OUTPUT_TRUNCATED_MARKER}{tail}");
+    }
+    *slot = Some(text);
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BackupRestoreClassification {
@@ -488,7 +517,12 @@ impl BackupRestoreJobStore {
         record.snapshot.state = next;
         record.snapshot.sequence = record.snapshot.sequence.saturating_add(1);
         record.snapshot.stage = stage.into();
-        record.snapshot.safe_output = safe_output.clone();
+        // A transition without output (e.g. cancellation requested) must not
+        // wipe the block accumulated so far; the final transition carries
+        // the full preview and replaces it explicitly.
+        if safe_output.is_some() {
+            record.snapshot.safe_output = safe_output.clone();
+        }
         record.snapshot.diagnostic = diagnostic.clone();
         record.snapshot.progress_percent = None;
         if next.is_terminal() {
@@ -538,8 +572,8 @@ impl BackupRestoreJobStore {
             .ok_or(JobRegistryError::UnknownJob)?;
         record.snapshot.sequence = record.snapshot.sequence.saturating_add(1);
         record.snapshot.stage = stage.into();
-        if safe_output.is_some() {
-            record.snapshot.safe_output = safe_output.clone();
+        if let Some(chunk) = &safe_output {
+            append_bounded_output(&mut record.snapshot.safe_output, chunk);
         }
         if diagnostic.is_some() {
             record.snapshot.diagnostic = diagnostic.clone();
@@ -553,7 +587,10 @@ impl BackupRestoreJobStore {
             timestamp_unix_ms,
             stage: record.snapshot.stage.clone(),
             state: record.snapshot.state,
-            safe_output,
+            // Events carry the accumulated block (not just the new chunk) so
+            // every window renders the full running log, even if an earlier
+            // chunk event was lost on the way.
+            safe_output: record.snapshot.safe_output.clone(),
             diagnostic,
             progress_percent: record.snapshot.progress_percent,
         })
@@ -585,8 +622,8 @@ impl BackupRestoreJobStore {
 mod tests {
     use super::{
         BackupRestoreJobStore, BackupRestoreOperationKind, ConnectionSnapshot, JobEvent,
-        JobRegistry, JobRegistryError, MAX_ACTIVE_BACKUP_RESTORE_JOBS,
-        MAX_TERMINAL_BACKUP_RESTORE_JOBS,
+        JobRegistry, JobRegistryError, MAX_ACCUMULATED_OUTPUT_CHARS,
+        MAX_ACTIVE_BACKUP_RESTORE_JOBS, MAX_TERMINAL_BACKUP_RESTORE_JOBS,
     };
     use crate::{application::oracle::OracleDiagnostic, domain::backup_restore::JobState};
 
@@ -803,6 +840,108 @@ mod tests {
         assert_eq!(
             store.snapshot(&snapshot.job_id).unwrap().state,
             JobState::Running
+        );
+    }
+
+    fn started_running_job(store: &mut BackupRestoreJobStore) -> String {
+        let snapshot = store
+            .try_start(
+                BackupRestoreOperationKind::Export,
+                "classic".to_owned(),
+                "SIAC".to_owned(),
+                "backup.dmp".to_owned(),
+                ConnectionSnapshot {
+                    generation: 7,
+                    username: "SIAC".to_owned(),
+                    server_ip: "127.0.0.1".to_owned(),
+                    service: "ORCL".to_owned(),
+                    port: 1521,
+                },
+                100,
+            )
+            .unwrap();
+        store
+            .apply_state(
+                &snapshot.job_id,
+                JobState::Running,
+                "running",
+                110,
+                None,
+                None,
+            )
+            .unwrap();
+        snapshot.job_id
+    }
+
+    #[test]
+    fn job_store_accumulates_output_chunks_as_a_block_while_running() {
+        let mut store = BackupRestoreJobStore::new();
+        let job_id = started_running_job(&mut store);
+
+        let first = store
+            .record_progress(
+                &job_id,
+                "output",
+                120,
+                Some(".. exporting table A".to_owned()),
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(first.safe_output.as_deref(), Some(".. exporting table A"));
+
+        let second = store
+            .record_progress(
+                &job_id,
+                "output",
+                130,
+                Some(" 0 rows exported\n.. exporting table B\n".to_owned()),
+                None,
+                None,
+            )
+            .unwrap();
+        // The event carries the accumulated block, not only the new chunk,
+        // so log windows read the whole running log in block (issue #14).
+        let expected = ".. exporting table A 0 rows exported\n.. exporting table B\n";
+        assert_eq!(second.safe_output.as_deref(), Some(expected));
+        assert_eq!(
+            store.snapshot(&job_id).unwrap().safe_output.as_deref(),
+            Some(expected)
+        );
+
+        // A transition without output must not wipe the accumulated block.
+        store.request_cancel(&job_id, 140).unwrap();
+        assert_eq!(
+            store.snapshot(&job_id).unwrap().safe_output.as_deref(),
+            Some(expected)
+        );
+    }
+
+    #[test]
+    fn accumulated_output_keeps_only_the_tail_from_a_line_boundary() {
+        let mut store = BackupRestoreJobStore::new();
+        let job_id = started_running_job(&mut store);
+
+        store
+            .record_progress(
+                &job_id,
+                "output",
+                120,
+                Some(format!(
+                    "{}\n",
+                    "a".repeat(MAX_ACCUMULATED_OUTPUT_CHARS - 10)
+                )),
+                None,
+                None,
+            )
+            .unwrap();
+        let event = store
+            .record_progress(&job_id, "output", 130, Some("b".repeat(100)), None, None)
+            .unwrap();
+
+        assert_eq!(
+            event.safe_output.as_deref(),
+            Some(format!("[earlier output omitted]\n{}", "b".repeat(100)).as_str())
         );
     }
 

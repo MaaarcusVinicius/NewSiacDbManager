@@ -20,3 +20,33 @@ export function jobCanBeCancelled(state: BackupRestoreJobStateValue): boolean {
     state === "cancellation_requested"
   );
 }
+
+const STATE_LABELS: Record<BackupRestoreJobStateValue, string> = {
+  starting: "Iniciando",
+  running: "Em execução",
+  cancellation_requested: "Cancelamento solicitado",
+  success: "Concluído",
+  completed_with_warnings: "Concluído com avisos",
+  failed: "Falhou",
+  cancelled_confirmed: "Cancelado",
+  outcome_unconfirmed: "Resultado não confirmado",
+};
+
+export function jobStateLabel(state: BackupRestoreJobStateValue): string {
+  return STATE_LABELS[state];
+}
+
+/**
+ * Full copyable log text: the original Oracle diagnostic (code + message,
+ * AGENTS §6) followed by the redacted safe output. Empty when neither exists.
+ */
+export function buildJobLogText(job: BackupRestoreJobSnapshot): string {
+  return [
+    job.diagnostic
+      ? `Erro Oracle${job.diagnostic.code ? ` (${job.diagnostic.code})` : ""}:\n${job.diagnostic.message}`
+      : "",
+    job.safeOutput ?? "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
