@@ -1540,6 +1540,18 @@ pub fn run() {
             get_agenda_smtp_config,
             save_agenda_smtp_config
         ])
+        // Detached job-log windows (issue #14) must not outlive the main
+        // window: when the (confirmed) exit destroys `main`, close any
+        // orphaned `job-log-*` windows instead of leaving them floating.
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) && window.label() == "main" {
+                for (label, log_window) in window.app_handle().webview_windows() {
+                    if label.starts_with("job-log-") {
+                        let _ = log_window.close();
+                    }
+                }
+            }
+        })
         .run(tauri::generate_context!())
         .expect("error while running NewSiacDbManager");
 }

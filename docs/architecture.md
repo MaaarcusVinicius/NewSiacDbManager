@@ -287,6 +287,7 @@ registrados.
 - O backend valida o request, resolve o endpoint pela sessão ativa (geração esperada), constrói argumentos tipados sem shell e executa o binário diretamente.
 - A listagem de schemas usa consulta fixa no Rust; a listagem de diretórios usa `DBA_DIRECTORIES` (não afirma permissão de filesystem).
 - Saída/erros exibidos são redigidos; progresso é por etapa (sem porcentagem fictícia). Resultado incerto permanece explícito.
+- O log do job abre em **janela Tauri destacada, não-modal e redimensionável** (uma por job, label `job-log-*`, 1180×760 inicial, mínima 640×420, sem máximo e sem `parent`), roteada pela mesma entrada (`?view=job-log&jobId=...`); fora do Tauri (dev no navegador) degrada para painel inline não-modal redimensionável. Durante a execução, a saída é **acumulada em bloco** no snapshot do job (cauda limitada a 16.000 caracteres, marcador `[earlier output omitted]` ao truncar) e cada evento carrega o bloco acumulado; o log final vem do preview/transcript. Fechar a janela de log não cancela o job; destruir a janela principal também fecha as janelas de log abertas.
 
 ## Módulo Agenda (SQLite local)
 

@@ -1,23 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Copy, FileText, Square, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { FileText, Square } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { BackupRestoreJobSnapshot } from "@/infrastructure/tauri/commands";
-import { jobCanBeCancelled } from "./job-state";
-
-function stateLabel(state: BackupRestoreJobSnapshot["state"]): string {
-  const labels: Record<BackupRestoreJobSnapshot["state"], string> = {
-    starting: "Iniciando",
-    running: "Em execução",
-    cancellation_requested: "Cancelamento solicitado",
-    success: "Concluído",
-    completed_with_warnings: "Concluído com avisos",
-    failed: "Falhou",
-    cancelled_confirmed: "Cancelado",
-    outcome_unconfirmed: "Resultado não confirmado",
-  };
-  return labels[state];
-}
+import { JobLogPanel } from "./JobLogWindow";
+import { jobCanBeCancelled, jobStateLabel } from "./job-state";
+import { openJobLogWindow } from "./job-log-window";
 
 function stateVariant(
   state: BackupRestoreJobSnapshot["state"],
@@ -50,7 +38,10 @@ interface BackupRestoreJobCardProps {
 }
 
 export function BackupRestoreJobCard({ job, onCancel }: BackupRestoreJobCardProps) {
-  const [logOpen, setLogOpen] = useState(false);
+  // Fallback only: shown when a detached Tauri window cannot be created
+  // (plain browser dev). Never modal — the app stays operable behind it.
+  const [logPanelOpen, setLogPanelOpen] = useState(false);
+  const [openingLog, setOpeningLog] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const isLive =
     job.state === "starting" ||
@@ -65,32 +56,16 @@ export function BackupRestoreJobCard({ job, onCancel }: BackupRestoreJobCardProp
 
   const elapsedMs = Math.max(0, nowMs - job.startedAtUnixMs);
   const progressPercent = job.progressPercent ?? null;
-  const logDialogRef = useRef<HTMLDialogElement>(null);
 
-  useLayoutEffect(() => {
-    const dialog = logDialogRef.current;
-    if (!dialog) return;
-    if (logOpen && !dialog.open) {
-      dialog.showModal();
-    } else if (!logOpen && dialog.open) {
-      dialog.close();
-    }
-  }, [logOpen]);
-
-  const fullLogText = [
-    job.diagnostic
-      ? `Erro Oracle${job.diagnostic.code ? ` (${job.diagnostic.code})` : ""}:\n${job.diagnostic.message}`
-      : "",
-    job.safeOutput ?? "",
-  ]
-    .filter(Boolean)
-    .join("\n");
-
-  const copyJobLog = async () => {
+  const openLog = async () => {
+    setOpeningLog(true);
     try {
-      await navigator.clipboard.writeText(fullLogText);
-    } catch {
-      // Clipboard unavailable (permission/context): the log stays selectable.
+      const opened = await openJobLogWindow(job.jobId);
+      if (!opened) {
+        setLogPanelOpen(true);
+      }
+    } finally {
+      setOpeningLog(false);
     }
   };
 
@@ -106,7 +81,7 @@ export function BackupRestoreJobCard({ job, onCancel }: BackupRestoreJobCardProp
               {job.mode === "classic" ? "Clássico" : "Data Pump"}
             </Badge>
             <Badge variant={stateVariant(job.state)}>
-              {stateLabel(job.state)}
+              {jobStateLabel(job.state)}
             </Badge>
             <span className="text-xs text-muted-foreground">{job.jobId}</span>
           </div>
@@ -168,7 +143,8 @@ export function BackupRestoreJobCard({ job, onCancel }: BackupRestoreJobCardProp
             <Button
               size="sm"
               variant="outline"
-              onClick={() => setLogOpen(true)}
+              onClick={() => void openLog()}
+              disabled={openingLog}
             >
               <FileText className="size-3.5" /> Ver log
             </Button>
@@ -215,67 +191,18 @@ export function BackupRestoreJobCard({ job, onCancel }: BackupRestoreJobCardProp
           repetir.
         </p>
       ) : null}
-      {logOpen ? (
-        <dialog
-          aria-labelledby="backup-job-log-title"
-          className="fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-4xl overflow-y-auto rounded-[var(--radius-surface)] border border-border bg-card text-card-foreground shadow-xl"
-          onCancel={() => setLogOpen(false)}
-          ref={logDialogRef}
+      {logPanelOpen ? (
+        // Inline fallback, only when no detached Tauri window is available.
+        // Non-modal and CSS-resizable (`resize-both`): the app behind it
+        // stays fully operable and the size is adjusted by dragging.
+        <div
+          aria-label={`Log do job ${job.jobId}`}
+          aria-modal="false"
+          className="fixed inset-x-4 top-16 bottom-4 z-50 mx-auto w-auto max-w-6xl min-w-80 resize overflow-hidden rounded-[var(--radius-surface)] border border-border bg-card text-card-foreground shadow-xl"
           role="dialog"
         >
-          <header className="flex items-start justify-between gap-3 border-b border-border px-5 py-3.5">
-            <div>
-              <h2
-                className="text-base font-semibold"
-                id="backup-job-log-title"
-              >
-                Log do job {job.jobId}
-              </h2>
-              <p className="text-sm text-muted-foreground">
-                {job.operation === "export" ? "Exportação" : "Restauração"} ·{" "}
-                {job.mode === "classic" ? "Clássico" : "Data Pump"} ·{" "}
-                {stateLabel(job.state)} · Schema: {job.schema}
-              </p>
-            </div>
-            <Button
-              aria-label="Fechar janela do log"
-              onClick={() => setLogOpen(false)}
-              size="icon"
-              type="button"
-              variant="ghost"
-            >
-              <X className="size-4" />
-            </Button>
-          </header>
-          <div className="space-y-4 p-5">
-            {job.diagnostic ? (
-              <div className="rounded-[var(--radius-surface)] border border-destructive/30 bg-destructive/5 p-3 text-sm">
-                <p className="font-medium text-destructive">
-                  Erro Oracle
-                  {job.diagnostic.code ? ` (${job.diagnostic.code})` : ""}
-                </p>
-                <pre className="mt-1 whitespace-pre-wrap break-words text-xs text-muted-foreground">
-                  {job.diagnostic.message}
-                </pre>
-              </div>
-            ) : null}
-            <pre className="max-h-[50dvh] overflow-auto rounded-[var(--radius-surface)] bg-muted p-4 text-xs whitespace-pre-wrap break-words">
-              {job.safeOutput || "Sem saída capturada ainda."}
-            </pre>
-          </div>
-          <footer className="flex flex-wrap justify-end gap-2 border-t border-border px-5 py-4">
-            <Button
-              onClick={() => void copyJobLog()}
-              type="button"
-              variant="outline"
-            >
-              <Copy className="size-4" /> Copiar log
-            </Button>
-            <Button onClick={() => setLogOpen(false)} type="button">
-              Fechar
-            </Button>
-          </footer>
-        </dialog>
+          <JobLogPanel job={job} onClose={() => setLogPanelOpen(false)} />
+        </div>
       ) : null}
     </div>
   );

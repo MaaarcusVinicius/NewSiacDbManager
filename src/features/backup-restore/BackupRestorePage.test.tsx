@@ -504,7 +504,7 @@ describe("BackupRestorePage", () => {
     expect(logInput.value).toBe(String.raw`E:\Logs\import_custom.log`);
   });
 
-  it("opens a wide log window for a job from its card", async () => {
+  it("opens a wide, non-modal log window for a job from its card", async () => {
     const user = userEvent.setup();
     connectOracle();
     useBackupRestoreStore.setState({
@@ -529,6 +529,11 @@ describe("BackupRestorePage", () => {
     await user.click(screen.getByRole("button", { name: /Ver log/ }));
 
     const dialog = await screen.findByRole("dialog");
+    // Issue #14: in Tauri this opens a detached window; in jsdom (no Tauri
+    // internals) it must degrade to the inline fallback — never a modal
+    // native <dialog>, so the app behind stays operable.
+    expect(dialog.tagName).not.toBe("DIALOG");
+    expect(dialog.getAttribute("aria-modal")).toBe("false");
     expect(within(dialog).getByText(/full import log line/)).toBeInTheDocument();
     expect(
       within(dialog).getByText(/ORA-01017: invalid username\/password/),

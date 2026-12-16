@@ -17,7 +17,14 @@
   desenvolvimento acrescenta apenas o Vite/HMR em `localhost:1420`.
 - A capability da janela `main` permite apenas comandos nomeados: diagnóstico,
   operações Oracle aprovadas, abrir URLs HTTP/HTTPS externas, ouvir eventos e
-  destruir a janela após confirmação explícita.
+  destruir a janela após confirmação explícita. Para o log destacado do job
+  (Issue #14), a `main` também pode criar/focar essas janelas
+  (`core:webview:allow-create-webview-window`, `core:window:allow-get-all-windows`,
+  `allow-unminimize`, `allow-set-focus`).
+- A capability `job-log-capability` (janelas `job-log-*`) é mínima e somente
+  leitura: `get_backup_restore_job`/`list_backup_restore_jobs`, escuta dos
+  eventos `backup-restore://job-event` e fechar a própria janela — sem comandos
+  Oracle, destrutivos ou de cancelamento.
 - O command de conexão Oracle aceita credenciais de conexão. O comando de criação
   aceita somente o username; nenhum SQL, DDL ou caminho de arquivo é enviado pelo
   frontend.

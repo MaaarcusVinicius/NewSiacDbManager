@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "job-log-capability",
+  "description": "Janela destacada de log de job (issue #14): apenas leitura do job, escuta dos eventos backup-restore://job-event e fechamento da própria janela. Nenhum comando destrutivo, de conexão Oracle ou de cancelamento.",
+  "windows": ["job-log-*"],
+  "permissions": [
+    "allow-get-backup-restore-job",
+    "allow-list-backup-restore-jobs",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-close"
+  ]
+}

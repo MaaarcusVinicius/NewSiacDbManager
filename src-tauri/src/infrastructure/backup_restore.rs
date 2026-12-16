@@ -14,7 +14,8 @@ use crate::{
     application::{
         backup_restore::{
             BACKUP_RESTORE_EVENT_NAME, BackupRestoreJobSnapshot, BackupRestoreJobStore,
-            BackupRestoreOperationKind, JobEvent, classify_backup_restore_process,
+            BackupRestoreOperationKind, JobEvent, MAX_ACCUMULATED_OUTPUT_CHARS,
+            classify_backup_restore_process,
         },
         oracle::OracleDiagnostic,
     },
@@ -30,7 +31,7 @@ use crate::{
     },
 };
 
-const MAX_RECENT_OUTPUT_CHARS: usize = 16_000;
+const MAX_RECENT_OUTPUT_CHARS: usize = MAX_ACCUMULATED_OUTPUT_CHARS;
 
 /// Prefix of the internal start error that carries the conflicting job id;
 /// `lib.rs` maps it to the `BACKUP_RESTORE_IMPORT_CONFLICT` IPC code.
