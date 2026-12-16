@@ -276,7 +276,20 @@ os detalhes estruturados disponíveis.
 
 `tracing` grava logs JSON rotativos no diretório de logs do aplicativo.
 Credenciais, consultas com dados sensíveis e conteúdo de banco não devem ser
-registrados.
+registrados. Falhas de `kill_oracle_session` e `drop_oracle_user` registram no
+log JSON o comando, o alvo normalizado, o código IPC e o diagnóstico original do
+Oracle (`oracle_code`/`oracle_message`), sem SQL ou credenciais.
+
+O diálogo de exclusão de usuário Oracle exibe, abaixo da mensagem vermelha de
+erro de cada etapa que falhou, o botão **Visualizar log**, que abre o diálogo
+somente leitura **Logs locais** (`LocalLogsDialog`, dentro do próprio app, sem
+janela destacada). O comando Tauri `read_local_logs` não recebe caminho do
+WebView: lê apenas os trechos finais dos arquivos permitidos em `app_log_dir`
+(`new-siac-db-manager.log*` e os arquivos `*-audit.jsonl` conhecidos, por
+whitelist), no máximo 8 arquivos, 16 KB e 200 linhas por arquivo, ignorando
+arquivos vazios, diretórios e nomes fora da whitelist. O diálogo permite
+selecionar arquivo, atualizar, copiar o trecho e fechar (Esc ou botão), com
+estados de carregamento, vazio e erro de leitura.
 
 ## Backup e restauração Oracle
 

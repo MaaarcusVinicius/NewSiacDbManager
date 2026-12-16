@@ -3,6 +3,7 @@ pub mod agenda_email;
 pub mod backup_restore;
 pub mod backup_restore_command;
 pub mod backup_restore_process;
+pub mod local_logs;
 pub mod oracle;
 pub(crate) mod oracle_script;
 pub mod saved_oracle_connections;

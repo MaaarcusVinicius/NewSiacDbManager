@@ -1,7 +1,15 @@
-import { useEffect, useId, useLayoutEffect, useRef } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
-import { Check, Circle, Hand, RefreshCw, X } from "lucide-react";
+import { Check, Circle, FileText, Hand, RefreshCw, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { LocalLogsDialog } from "./LocalLogsDialog";
 
 export type UserDeletionStepStatus =
   | "pending"
@@ -75,6 +83,10 @@ export function UserDeletionProgressDialog({
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const timelineRef = useRef<HTMLOListElement>(null);
   const timelineStepRefs = useRef(new Map<string, HTMLLIElement>());
+  const [isLogDialogOpen, setIsLogDialogOpen] = useState(false);
+  const isLogDialogOpenRef = useRef(false);
+  isLogDialogOpenRef.current = isLogDialogOpen;
+  const closeLogDialog = useCallback(() => setIsLogDialogOpen(false), []);
   const completedSteps = progress.steps.filter(
     (step) => step.status === "complete",
   ).length;
@@ -172,6 +184,10 @@ export function UserDeletionProgressDialog({
     (closeButtonRef.current ?? dialogRef.current)?.focus();
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (isLogDialogOpenRef.current) {
+        return;
+      }
+
       if (event.key === "Escape") {
         if (!isRunning) {
           event.preventDefault();
@@ -226,7 +242,8 @@ export function UserDeletionProgressDialog({
       onMouseDown={(event) => {
         if (
           event.target === event.currentTarget &&
-          !isRunning
+          !isRunning &&
+          !isLogDialogOpen
         ) {
           onClose();
         }
@@ -383,9 +400,21 @@ export function UserDeletionProgressDialog({
                     {step.description}
                   </p>
                   {step.errorMessage ? (
-                    <p className="mt-2 text-xs leading-5 text-destructive">
-                      {step.errorMessage}
-                    </p>
+                    <div className="mt-2 space-y-2">
+                      <p className="text-xs leading-5 text-destructive">
+                        {step.errorMessage}
+                      </p>
+                      <Button
+                        aria-haspopup="dialog"
+                        onClick={() => setIsLogDialogOpen(true)}
+                        size="xs"
+                        type="button"
+                        variant="outline"
+                      >
+                        <FileText aria-hidden="true" />
+                        Visualizar log
+                      </Button>
+                    </div>
                   ) : null}
                 </div>
               </li>
@@ -428,6 +457,9 @@ export function UserDeletionProgressDialog({
           ) : null}
         </footer>
       </div>
+      {isLogDialogOpen ? (
+        <LocalLogsDialog onClose={closeLogDialog} />
+      ) : null}
     </div>,
     document.body,
   );

@@ -11,6 +11,7 @@ import { useOracleSessionStore } from "@/stores/oracle-session-store";
 import { DbaUsersPage } from "./DbaUsersPage";
 
 const createOracleUserMock = vi.hoisted(() => vi.fn());
+const getLocalLogsMock = vi.hoisted(() => vi.fn());
 
 vi.mock("@/infrastructure/tauri/commands", () => ({
   connectOracle: vi.fn(),
@@ -20,6 +21,7 @@ vi.mock("@/infrastructure/tauri/commands", () => ({
   createOracleUser: createOracleUserMock,
   dropOracleUser: vi.fn(),
   killOracleSession: vi.fn(),
+  getLocalLogs: getLocalLogsMock,
 }));
 
 const session: DbaSession = {
@@ -85,6 +87,8 @@ describe("DbaUsersPage", () => {
       totalSteps: 5,
       auditWarning: false,
     });
+    getLocalLogsMock.mockReset();
+    getLocalLogsMock.mockResolvedValue({ files: [] });
     useOracleSessionStore.setState({
       connection: connectedOracleResponse,
       products: [],
@@ -917,11 +921,66 @@ describe("DbaUsersPage", () => {
     expect(progressDialog).toHaveTextContent(
       "Não foi possível encerrar a sessão Oracle.",
     );
+    expect(
+      within(progressDialog).getByRole("button", { name: "Visualizar log" }),
+    ).toBeInTheDocument();
     expect(dropOracleUser).not.toHaveBeenCalled();
     expect(
       within(progressDialog).getByRole("progressbar", {
         name: "Progresso da exclusão",
       }),
     ).not.toHaveAttribute("aria-valuenow", "100");
+  });
+
+  it("opens the local logs from the failed user deletion step", async () => {
+    const user = userEvent.setup();
+    vi.mocked(dropOracleUser).mockRejectedValueOnce({
+      code: "DBA_DROP_FAILED",
+      oracleError: {
+        code: "ORA-01940",
+        message: "ORA-01940: cannot drop a user that is currently connected",
+      },
+    });
+    getLocalLogsMock.mockResolvedValueOnce({
+      files: [
+        {
+          name: "new-siac-db-manager.log.2026-12-16",
+          modifiedAtUnixMs: 1797444433000,
+          sizeBytes: 320,
+          truncated: false,
+          content:
+            '{"command":"drop_oracle_user","code":"DBA_DROP_FAILED","oracle_code":"ORA-01940"}',
+        },
+      ],
+    });
+    render(<DbaUsersPage />);
+
+    await user.click(
+      await screen.findByRole("button", { name: "Excluir usuário ADMIN" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Excluir" }));
+
+    const progressDialog = await screen.findByRole("dialog", {
+      name: "Exclusão de usuário",
+    });
+    expect(await within(progressDialog).findByText("Falhou")).toBeInTheDocument();
+    const errorMessage = within(progressDialog).getByText(
+      "Não foi possível excluir o usuário Oracle. Consulte os logs locais.",
+    );
+    const logButton = within(progressDialog).getByRole("button", {
+      name: "Visualizar log",
+    });
+    expect(errorMessage.parentElement).toContainElement(logButton);
+
+    await user.click(logButton);
+
+    expect(
+      await screen.findByRole("dialog", { name: "Logs locais" }),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByLabelText(
+        "Conteúdo do log new-siac-db-manager.log.2026-12-16",
+      ),
+    ).toHaveTextContent("ORA-01940");
   });
 });

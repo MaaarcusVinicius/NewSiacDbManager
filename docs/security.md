@@ -114,6 +114,15 @@
   senhas, SQL e dados de negócio não são auditados.
 - Mensagens IPC não incluem caminhos, SQL ou credenciais.
 - Logs locais não devem conter credenciais, SQL com valores ou dados pessoais.
+- O comando somente leitura `read_local_logs` não recebe parâmetros do
+  WebView e lê apenas arquivos da whitelist em `app_log_dir`
+  (`new-siac-db-manager.log*` e os `*-audit.jsonl` conhecidos), limitado aos 8
+  arquivos mais recentes e a 16 KB/200 linhas por arquivo. Arquivos vazios,
+  diretórios, symlinks e nomes fora da whitelist são ignorados; caminhos do
+  diretório de logs não são retornados pelo IPC.
+- Falhas de `drop_oracle_user` e `kill_oracle_session` registram no log JSON
+  apenas comando, alvo normalizado, código IPC e diagnóstico original do
+  Oracle (código/mensagem), sem SQL, binds ou credenciais.
 
 ## Movimento / Movimentação
 
