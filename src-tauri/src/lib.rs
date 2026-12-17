@@ -13,7 +13,8 @@ use application::agenda::{
 use application::company_operations::{
     CompanyCnpjChangePreview, CompanyCnpjChangeResult, CompanyDeletionPreview,
     CompanyDeletionResult, CompanyOperationsApplicationError, CompanyOperationsService,
-    CompanyTransferPreview, CompanyTransferRequest, CompanyTransferResult, DatabaseObjectsPreview,
+    CompanyTransferPreview, CompanyTransferRequest, CompanyTransferResult,
+    DATABASE_OBJECTS_PROGRESS_EVENT_NAME, DatabaseObjectsPreview, DatabaseObjectsProgress,
     DatabaseObjectsSetResult,
 };
 use application::dba::{
@@ -1212,12 +1213,16 @@ async fn preview_database_objects(
 
 #[tauri::command]
 async fn set_database_objects_enabled(
+    app: tauri::AppHandle,
     enabled: bool,
     state: State<'_, AppState>,
 ) -> Result<DatabaseObjectsSetResult, IpcError> {
+    let on_progress = std::sync::Arc::new(move |progress: DatabaseObjectsProgress| {
+        let _ = app.emit(DATABASE_OBJECTS_PROGRESS_EVENT_NAME, &progress);
+    });
     state
         .company_operations
-        .set_database_objects_enabled(enabled)
+        .set_database_objects_enabled(enabled, on_progress)
         .await
         .map_err(IpcError::from)
 }

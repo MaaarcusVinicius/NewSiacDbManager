@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-change-company-cnpj"
+description = "Enables the change_company_cnpj command without any pre-configured scope."
+commands.allow = ["change_company_cnpj"]
+
+[[permission]]
+identifier = "deny-change-company-cnpj"
+description = "Denies the change_company_cnpj command without any pre-configured scope."
+commands.deny = ["change_company_cnpj"]

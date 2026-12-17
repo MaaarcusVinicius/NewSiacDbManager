@@ -12,6 +12,7 @@ import {
   killOracleSession,
   listSavedOracleConnections,
   saveOracleConnection,
+  setDatabaseObjectsEnabled,
   startBackupRestoreJob,
   verifyAgendaPassword,
 } from "./commands";
@@ -232,6 +233,25 @@ describe("backend command error notifications", () => {
     await expect(request).resolves.toEqual(response);
 
     expect(useBackendActivityStore.getState().pendingCount).toBe(0);
+  });
+
+  it("suppresses the generic overlay for the database objects batch", async () => {
+    vi.mocked(invoke).mockResolvedValue({
+      enabled: false,
+      items: [],
+      succeededCount: 0,
+      failedCount: 0,
+    });
+
+    const request = setDatabaseObjectsEnabled(false);
+
+    expect(useBackendActivityStore.getState().pendingCount).toBe(1);
+    expect(useBackendActivityStore.getState().overlaySuppressedCount).toBe(1);
+
+    await request;
+
+    expect(useBackendActivityStore.getState().pendingCount).toBe(0);
+    expect(useBackendActivityStore.getState().overlaySuppressedCount).toBe(0);
   });
 
   it("shows original Oracle errors in a persistent toast and still rejects", async () => {

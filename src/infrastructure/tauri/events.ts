@@ -38,3 +38,22 @@ export function listenBackupRestoreJobEvent(
     handler(payload);
   });
 }
+
+export interface DatabaseObjectsProgressEvent {
+  enabled: boolean;
+  total: number;
+  processed: number;
+  succeededCount: number;
+  failedCount: number;
+}
+
+export function listenDatabaseObjectsProgress(
+  handler: (payload: DatabaseObjectsProgressEvent) => void,
+): Promise<() => void> {
+  return listen<DatabaseObjectsProgressEvent>(
+    "database-objects://progress",
+    ({ payload }) => {
+      handler(payload);
+    },
+  );
+}

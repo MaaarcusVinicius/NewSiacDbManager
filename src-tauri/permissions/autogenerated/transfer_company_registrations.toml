@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-transfer-company-registrations"
+description = "Enables the transfer_company_registrations command without any pre-configured scope."
+commands.allow = ["transfer_company_registrations"]
+
+[[permission]]
+identifier = "deny-transfer-company-registrations"
+description = "Denies the transfer_company_registrations command without any pre-configured scope."
+commands.deny = ["transfer_company_registrations"]

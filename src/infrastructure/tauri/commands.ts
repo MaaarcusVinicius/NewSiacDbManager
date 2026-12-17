@@ -7,11 +7,20 @@ import {
   normalizeIpcError,
 } from "./errors";
 
+interface InvokeBackendOptions {
+  hideLoadingOverlay?: boolean;
+}
+
 async function invokeBackend<T>(
   command: string,
   args?: Record<string, unknown>,
+  options?: InvokeBackendOptions,
 ): Promise<T> {
-  const finishCommand = useBackendActivityStore.getState().beginCommand();
+  const finishCommand = useBackendActivityStore
+    .getState()
+    .beginCommand(
+      options?.hideLoadingOverlay === true ? { hideOverlay: true } : undefined,
+    );
 
   try {
     return args === undefined
@@ -599,9 +608,11 @@ export function previewDatabaseObjects(): Promise<DatabaseObjectsPreview> {
 export function setDatabaseObjectsEnabled(
   enabled: boolean,
 ): Promise<DatabaseObjectsSetResult> {
-  return invokeBackend<DatabaseObjectsSetResult>("set_database_objects_enabled", {
-    enabled,
-  });
+  return invokeBackend<DatabaseObjectsSetResult>(
+    "set_database_objects_enabled",
+    { enabled },
+    { hideLoadingOverlay: true },
+  );
 }
 
 export function getDbaUsers(): Promise<DbaUser[]> {

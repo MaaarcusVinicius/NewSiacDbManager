@@ -3,8 +3,11 @@ import { useBackendActivityStore } from "@/stores/backend-activity-store";
 
 export function BackendLoadingOverlay() {
   const pendingCount = useBackendActivityStore((state) => state.pendingCount);
+  const overlaySuppressedCount = useBackendActivityStore(
+    (state) => state.overlaySuppressedCount,
+  );
 
-  if (pendingCount === 0) {
+  if (pendingCount - overlaySuppressedCount <= 0) {
     return null;
   }
 

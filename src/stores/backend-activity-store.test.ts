@@ -3,7 +3,10 @@ import { useBackendActivityStore } from "./backend-activity-store";
 
 describe("useBackendActivityStore", () => {
   beforeEach(() => {
-    useBackendActivityStore.setState({ pendingCount: 0 });
+    useBackendActivityStore.setState({
+      pendingCount: 0,
+      overlaySuppressedCount: 0,
+    });
   });
 
   it("stays busy until every concurrent backend command finishes", () => {
@@ -26,5 +29,19 @@ describe("useBackendActivityStore", () => {
     finishCommand();
 
     expect(useBackendActivityStore.getState().pendingCount).toBe(0);
+  });
+
+  it("keeps the app busy while suppressing only the generic overlay", () => {
+    const finishCommand = useBackendActivityStore
+      .getState()
+      .beginCommand({ hideOverlay: true });
+
+    expect(useBackendActivityStore.getState().pendingCount).toBe(1);
+    expect(useBackendActivityStore.getState().overlaySuppressedCount).toBe(1);
+
+    finishCommand();
+
+    expect(useBackendActivityStore.getState().pendingCount).toBe(0);
+    expect(useBackendActivityStore.getState().overlaySuppressedCount).toBe(0);
   });
 });

@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::sync::Arc;
 
 use serde::Serialize;
 use thiserror::Error;
@@ -155,6 +156,23 @@ pub struct DatabaseObjectsSetResult {
     pub succeeded_count: usize,
     pub failed_count: usize,
 }
+
+/// Tauri event emitted while a triggers/constraints batch runs so the UI can
+/// show real progress (`processed / total`).
+pub const DATABASE_OBJECTS_PROGRESS_EVENT_NAME: &str = "database-objects://progress";
+
+/// Progress snapshot of a triggers/constraints enable/disable batch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseObjectsProgress {
+    pub enabled: bool,
+    pub total: usize,
+    pub processed: usize,
+    pub succeeded_count: usize,
+    pub failed_count: usize,
+}
+
+pub type DatabaseObjectsProgressCallback = Arc<dyn Fn(DatabaseObjectsProgress) + Send + Sync>;
 
 /// Digits-only normalization used to compare company identifiers regardless
 /// of display masks (the legacy stored the masked edit text; the new flow
@@ -384,6 +402,7 @@ pub trait CompanyOperationsRepository: Send + Sync {
     fn set_database_objects_enabled(
         &self,
         enabled: bool,
+        on_progress: DatabaseObjectsProgressCallback,
     ) -> impl Future<Output = Result<DatabaseObjectsSetResult, CompanyOperationsRepositoryError>>
     + Send
     + '_;
@@ -547,13 +566,15 @@ where
 
     /// Enables (`true`) or disables (`false`) every trigger/constraint of
     /// the connected schema currently in the opposite state. DDL does not
-    /// roll back, so the result reports each object individually.
+    /// roll back, so the result reports each object individually and the
+    /// callback receives progress snapshots while the batch runs.
     pub async fn set_database_objects_enabled(
         &self,
         enabled: bool,
+        on_progress: DatabaseObjectsProgressCallback,
     ) -> Result<DatabaseObjectsSetResult, CompanyOperationsApplicationError> {
         self.repository
-            .set_database_objects_enabled(enabled)
+            .set_database_objects_enabled(enabled, on_progress)
             .await
             .map_err(map_repository_error)
     }
