@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-database-objects-enabled"
+description = "Enables the set_database_objects_enabled command without any pre-configured scope."
+commands.allow = ["set_database_objects_enabled"]
+
+[[permission]]
+identifier = "deny-set-database-objects-enabled"
+description = "Denies the set_database_objects_enabled command without any pre-configured scope."
+commands.deny = ["set_database_objects_enabled"]
