@@ -305,6 +305,7 @@ estados de carregamento, vazio e erro de leitura.
 
 - A página `Backup e Restauração` (abas Exportar/Restaurar) usa comandos Tauri nomeados; o React nunca envia SQL e nunca acessa Oracle diretamente.
 - Jobs são gerenciados no app (máx. 2 ativos), com ID, snapshot da conexão (`generation/username/serverIp/service/port`), estado auditável e eventos `backup-restore://job-event`.
+- Enquanto um job está ativo (`starting`, `running` ou `cancellation_requested`), o card do job exibe a animação SVG `LibraryTransferAnimation` na direção da operação: importação/restauração com livros saindo da caixa e se encaixando na estante (`operation: import`); exportação com livros saindo da estante e entrando na caixa (`operation: export`). A animação é `aria-hidden`, usa tokens do tema e fica estática em `prefers-reduced-motion`; jobs terminais não a exibem.
 - Ferramentas suportadas: `exp/imp` (clássico, arquivos locais) e `expdp/impdp` (Data Pump, `DIRECTORY` Oracle no servidor, sem transferência automática).
 - Export avançado: lista de tabelas do schema (`DBA_TABLES` com bind, teto de 5000) com seleção por clique/Ctrl/Shift, toggles de Constraints/Grants/Indexes/Triggers, `Statistics` (None/Estimate/Compute) mapeados no builder e compactação local pós-exportação somente no modo clássico (`.ZIP` via crate `zip`), com `progressPercent` nos eventos/snapshot do job durante a compactação.
 - O backend valida o request, resolve o endpoint pela sessão ativa (geração esperada), constrói argumentos tipados sem shell e executa o binário diretamente.
