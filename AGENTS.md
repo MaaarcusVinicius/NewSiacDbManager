@@ -84,6 +84,7 @@ Essa diretriz se aplica a toda implementação que acessar o Oracle. A interface
 - Não faça merge, não feche Issues e não integre alterações à branch principal sem autorização explícita.
 - Não crie commits sem solicitação explícita do usuário.
 - Não invente autoria, identidade ou endereço de coautoria em commits.
+- O comando abreviado **“feche issue”** significa executar, em sequência: criar o commit das alterações, fazer push da branch, fazer merge na branch principal, fazer push da branch principal, apagar a branch (local e remota) e fechar a Issue no GitHub. Esse comando autoriza explicitamente todas essas ações para a Issue correspondente, sem nova confirmação. Se houver mais de uma Issue aberta ou houver dúvida sobre qual Issue encerrar, pergunte qual antes de executar.
 
 ## 9. Validação e relatório de entrega
 

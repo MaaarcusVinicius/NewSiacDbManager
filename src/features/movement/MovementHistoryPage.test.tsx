@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -93,6 +93,76 @@ describe("MovementHistoryPage (Movimento / Movimentação)", () => {
       screen.getByRole("button", { name: "Limpar movimentação" }),
     );
 
+    expect(cleanMovementTables).toHaveBeenCalledWith(["MOVIMENTO_A"]);
+  });
+
+  it("shows the waiting animation while the Oracle cleanup is running", async () => {
+    const user = userEvent.setup();
+    useOracleSessionStore.setState({ connection: connectedOracleResponse });
+    vi.mocked(analyzeMovementCleanup).mockResolvedValue({
+      tables: [
+        { tableName: "MOVIMENTO_A", rowCount: "42", protectedTable: false },
+      ],
+      protectedTables: ["EMPRESAS"],
+      customProtectedTables: [],
+      suspendedReservedTables: [],
+      protectedCount: 120,
+      deletableCount: 1,
+      deletableRowCount: "42",
+    });
+    let resolveClean!: (result: {
+      deletedRows: number;
+      cleanedTables: number;
+    }) => void;
+    vi.mocked(cleanMovementTables).mockReturnValue(
+      new Promise((resolve) => {
+        resolveClean = resolve;
+      }),
+    );
+    renderPage();
+
+    await user.click(
+      await screen.findByRole("checkbox", {
+        name: "Selecionar tabela MOVIMENTO_A",
+      }),
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Limpar movimentação selecionada" }),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Limpar movimentação" }),
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "Limpeza da movimentação",
+    });
+    expect(dialog).toHaveTextContent("1 tabela(s)");
+    expect(dialog).toHaveTextContent("42 linha(s)");
+    expect(dialog).toHaveTextContent("MOVIMENTO_A");
+
+    const animation = within(dialog).getByTestId(
+      "movement-cleanup-animation",
+    );
+    expect(animation).toHaveAttribute("aria-hidden", "true");
+    expect(animation.querySelector("svg")).toBeInTheDocument();
+    expect(within(dialog).getByRole("status")).toHaveTextContent(
+      "Aguardando o Oracle concluir a limpeza das tabelas…",
+    );
+
+    await user.keyboard("{Escape}");
+    expect(
+      screen.getByRole("dialog", { name: "Limpeza da movimentação" }),
+    ).toBeInTheDocument();
+
+    await act(async () => {
+      resolveClean({ deletedRows: 42, cleanedTables: 1 });
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: "Limpeza da movimentação" }),
+      ).not.toBeInTheDocument();
+    });
     expect(cleanMovementTables).toHaveBeenCalledWith(["MOVIMENTO_A"]);
   });
 

@@ -60,13 +60,22 @@ const CREATE_USER_PLACEHOLDER: &str = ":vUsuario";
 const CREATE_USER_EXISTS_SQL: &str = "SELECT COUNT(*) FROM ALL_USERS WHERE USERNAME = :1";
 /// Movement-cleanup analysis: every table owned by the logged-in user
 /// (`USER_TABLES` is scoped to the session user, so other schemas and
-/// SYS/SYSTEM tables never appear) with its row estimate. `NUM_ROWS` is
-/// NULL for tables never analyzed since they
-/// were created, so it is coalesced to `'0'` — a bare `TO_CHAR(NUM_ROWS)`
-/// returns NULL and fails the `String` conversion expected by the driver,
-/// which aborted the whole analysis on real schemas.
+/// SYS/SYSTEM tables never appear). Only the table names are read here;
+/// each deletable table's row count comes from a real `SELECT COUNT(*)`
+/// (legacy `GerarSQLContagemTabelas`). `USER_TABLES.NUM_ROWS` is only an
+/// optimizer estimate and is NULL/0 for tables without gathered statistics,
+/// which hid every deletable table in the UI.
 const MOVEMENT_CLEANUP_ANALYSIS_SQL: &str =
-    "SELECT TABLE_NAME, NVL(TO_CHAR(NUM_ROWS), '0') FROM USER_TABLES ORDER BY TABLE_NAME";
+    "SELECT TABLE_NAME FROM USER_TABLES ORDER BY TABLE_NAME";
+
+/// Builds the real row-count query for one validated table of the connected
+/// schema. The identifier goes through the same Oracle allowlist used by the
+/// cleanup and is double-quoted, so no SQL from the WebView or dictionary can
+/// escape the statement.
+fn movement_cleanup_count_sql(table_name: &str) -> Option<String> {
+    let normalized = normalize_movement_table_name(table_name)?;
+    Some(format!("SELECT COUNT(*) FROM \"{normalized}\""))
+}
 /// Ownership re-check before any cleanup DELETE: the name must be a table
 /// owned by the logged-in user (`USER_TABLES` is scoped to the session
 /// user — other schemas, SYS/SYSTEM and DBA views are never listed or
@@ -405,6 +414,13 @@ fn disconnect_session_sql(sid: u32, serial: u32) -> String {
 /// bases grandes; o DDL aguarda a resposta do Oracle sem timeout de chamada,
 /// enquanto as consultas e o encerramento de sessões mantêm o timeout finito.
 fn drop_user_ddl_call_timeout() -> Option<Duration> {
+    None
+}
+
+/// Limpeza da Movimentação pode remover milhões de linhas em transação; assim
+/// como o `DROP USER`, aguarda a resposta do Oracle sem timeout de chamada e
+/// restaura o timeout padrão antes de devolver a conexão ao pool.
+fn movement_cleanup_call_timeout() -> Option<Duration> {
     None
 }
 
@@ -2156,7 +2172,7 @@ impl OracleRepository for OracleProductRepository {
                 })?;
 
             let rows = connection
-                .query_as::<(String, String)>(MOVEMENT_CLEANUP_ANALYSIS_SQL, &[])
+                .query_as::<(String,)>(MOVEMENT_CLEANUP_ANALYSIS_SQL, &[])
                 .map_err(|error| {
                     OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
                         &error,
@@ -2165,7 +2181,7 @@ impl OracleRepository for OracleProductRepository {
 
             let mut tables = Vec::new();
             for row in rows {
-                let (table_name, row_count) = row.map_err(|error| {
+                let (table_name,) = row.map_err(|error| {
                     OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
                         &error,
                     ))
@@ -2178,6 +2194,20 @@ impl OracleRepository for OracleProductRepository {
                     &custom_protected_tables,
                     &suspended_reserved_tables,
                 );
+                let row_count = if protected_table {
+                    "0".to_owned()
+                } else {
+                    let count_sql = movement_cleanup_count_sql(&table_name)
+                        .ok_or(OracleRepositoryError::QueryFailed)?;
+                    connection
+                        .query_row_as::<i64>(&count_sql, &[])
+                        .map_err(|error| {
+                            OracleRepositoryError::QueryFailedWithDiagnostic(
+                                oracle_error_diagnostic(&error),
+                            )
+                        })?
+                        .to_string()
+                };
                 tables.push(MovementCleanupTable {
                     table_name,
                     row_count,
@@ -2233,7 +2263,7 @@ impl OracleRepository for OracleProductRepository {
                 OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(&error))
             })?;
             connection
-                .set_call_timeout(Some(Duration::from_secs(30)))
+                .set_call_timeout(movement_cleanup_call_timeout())
                 .map_err(|error| {
                     OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
                         &error,
@@ -2271,21 +2301,18 @@ impl OracleRepository for OracleProductRepository {
                     deleted_rows += statement.row_count().unwrap_or(0) as i64;
                     cleaned_tables += 1;
                 }
-                Ok(())
-            })();
-
-            match write_result {
-                Ok(()) => connection.commit().map_err(|error| {
+                connection.commit().map_err(|error| {
                     OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
                         &error,
                     ))
-                })?,
-                Err(error) => {
-                    let _ = connection.rollback();
-                    return Err(error);
-                }
+                })
+            })();
+            if write_result.is_err() {
+                let _ = connection.rollback();
             }
-            Ok((deleted_rows, cleaned_tables))
+            let _ = connection.set_call_timeout(Some(ORACLE_OPERATION_TIMEOUT));
+
+            write_result.map(|()| (deleted_rows, cleaned_tables))
         })
         .await
         .map_err(|_| OracleRepositoryError::QueryFailed)?;
@@ -3721,9 +3748,10 @@ mod tests {
         clear_active_session, company_financial_movements_count_query,
         company_financial_movements_query, create_user_statements, disconnect_session_sql,
         drop_user_ddl_call_timeout, drop_user_sql, ensure_not_current_session, kill_session_sql,
-        make_connection_snapshot, next_oracle_generation, oracle_connect_string,
-        oracle_error_diagnostic, replace_active_session, session_disconnect_is_already_handled,
-        session_is_marked_for_kill, split_sql_statements, validate_live_session,
+        make_connection_snapshot, movement_cleanup_call_timeout, movement_cleanup_count_sql,
+        next_oracle_generation, oracle_connect_string, oracle_error_diagnostic,
+        replace_active_session, session_disconnect_is_already_handled, session_is_marked_for_kill,
+        split_sql_statements, validate_live_session,
     };
     use crate::application::dba::{DbaRepositoryError, DbaSession};
     use crate::application::oracle::{
@@ -3868,13 +3896,41 @@ mod tests {
     }
 
     #[test]
-    fn movement_cleanup_analysis_query_coalesces_nullable_num_rows() {
-        // Regression: USER_TABLES.NUM_ROWS is NULL for tables never
-        // analyzed since creation; the bare TO_CHAR(NUM_ROWS) made the
-        // whole analysis fail on real schemas.
-        assert!(MOVEMENT_CLEANUP_ANALYSIS_SQL.contains("NVL(TO_CHAR(NUM_ROWS), '0')"));
+    fn movement_cleanup_analysis_lists_tables_for_real_row_counts() {
+        // Regression: USER_TABLES.NUM_ROWS is only an optimizer estimate
+        // (NULL/0 for tables without gathered statistics); using it hid
+        // every deletable table. The analysis lists only table names and
+        // counts real rows per deletable table afterwards.
+        assert!(MOVEMENT_CLEANUP_ANALYSIS_SQL.contains("TABLE_NAME"));
         assert!(MOVEMENT_CLEANUP_ANALYSIS_SQL.contains("FROM USER_TABLES"));
-        assert!(MOVEMENT_CLEANUP_ANALYSIS_SQL.starts_with("SELECT"));
+        assert!(!MOVEMENT_CLEANUP_ANALYSIS_SQL.contains("NUM_ROWS"));
+        assert!(MOVEMENT_CLEANUP_ANALYSIS_SQL.starts_with("SELECT "));
+    }
+
+    #[test]
+    fn movement_cleanup_count_sql_quotes_validated_table_names_and_rejects_invalid_ones() {
+        assert_eq!(
+            movement_cleanup_count_sql(" movimentos "),
+            Some("SELECT COUNT(*) FROM \"MOVIMENTOS\"".to_owned())
+        );
+        assert_eq!(
+            movement_cleanup_count_sql("ITENS_MOVIMENTO"),
+            Some("SELECT COUNT(*) FROM \"ITENS_MOVIMENTO\"".to_owned())
+        );
+        for invalid in [
+            "",
+            "MOVIMENTOS; DROP TABLE X",
+            "MOVIMENTOS\"",
+            "TABELA COM ESPACO",
+            "1_TABELA",
+        ] {
+            assert_eq!(movement_cleanup_count_sql(invalid), None, "{invalid}");
+        }
+    }
+
+    #[test]
+    fn movement_cleanup_waits_for_oracle_without_a_call_timeout() {
+        assert_eq!(movement_cleanup_call_timeout(), None);
     }
 
     #[test]

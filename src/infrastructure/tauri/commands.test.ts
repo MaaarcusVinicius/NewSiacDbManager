@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import {
+  cleanMovementTables,
   createOracleUser,
   connectSavedOracleConnection,
   deleteSavedOracleConnection,
@@ -261,6 +262,25 @@ describe("backend command error notifications", () => {
 
     await request;
 
+    expect(useBackendActivityStore.getState().pendingCount).toBe(0);
+    expect(useBackendActivityStore.getState().overlaySuppressedCount).toBe(0);
+  });
+
+  it("suppresses the generic overlay while movement cleanup waits for Oracle", async () => {
+    vi.mocked(invoke).mockResolvedValue({ deletedRows: 42, cleanedTables: 1 });
+
+    const request = cleanMovementTables(["MOVIMENTO_A"]);
+
+    expect(useBackendActivityStore.getState().pendingCount).toBe(1);
+    expect(useBackendActivityStore.getState().overlaySuppressedCount).toBe(1);
+
+    await expect(request).resolves.toEqual({
+      deletedRows: 42,
+      cleanedTables: 1,
+    });
+    expect(invoke).toHaveBeenCalledWith("clean_movement_tables", {
+      tableNames: ["MOVIMENTO_A"],
+    });
     expect(useBackendActivityStore.getState().pendingCount).toBe(0);
     expect(useBackendActivityStore.getState().overlaySuppressedCount).toBe(0);
   });
