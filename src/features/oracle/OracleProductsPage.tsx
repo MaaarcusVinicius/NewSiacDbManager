@@ -327,7 +327,10 @@ export function OracleProductsPage() {
                 className="h-9 w-full rounded-[var(--radius-control)] border border-input bg-background px-3 text-sm font-normal outline-none transition focus-visible:ring-2 focus-visible:ring-ring"
                 disabled={connected || isBusy}
                 onChange={(event) =>
-                  updateRequest("username", event.currentTarget.value)
+                  updateRequest(
+                    "username",
+                    event.currentTarget.value.toUpperCase(),
+                  )
                 }
                 required
                 value={request.username}
@@ -340,7 +343,10 @@ export function OracleProductsPage() {
                 className="h-9 w-full rounded-[var(--radius-control)] border border-input bg-background px-3 text-sm font-normal outline-none transition focus-visible:ring-2 focus-visible:ring-ring"
                 disabled={connected || isBusy}
                 onChange={(event) =>
-                  updateRequest("password", event.currentTarget.value)
+                  updateRequest(
+                    "password",
+                    event.currentTarget.value.toUpperCase(),
+                  )
                 }
                 required
                 type="password"

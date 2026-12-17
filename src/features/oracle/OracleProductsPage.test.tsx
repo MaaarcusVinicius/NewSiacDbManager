@@ -115,18 +115,22 @@ describe("OracleProductsPage", () => {
 
     render(<OracleProductsPage />);
 
-    await user.type(screen.getByLabelText("Usuário Oracle"), "ADMIN");
+    await user.type(screen.getByLabelText("Usuário Oracle"), "admin");
     await user.type(screen.getByLabelText("Senha Oracle"), "temporary-secret");
     await user.type(
       screen.getByRole("textbox", { name: "IP do servidor" }),
       "192.168.0.206",
+    );
+    expect(screen.getByLabelText("Usuário Oracle")).toHaveValue("ADMIN");
+    expect(screen.getByLabelText("Senha Oracle")).toHaveValue(
+      "TEMPORARY-SECRET",
     );
     await user.click(screen.getByRole("button", { name: "Conectar Oracle" }));
 
     expect(await screen.findByText("Conectado · Oracle 19.3.0.0.0")).toBeInTheDocument();
     expect(connectOracle).toHaveBeenCalledWith({
       username: "ADMIN",
-      password: "temporary-secret",
+      password: "TEMPORARY-SECRET",
       serverIp: "192.168.0.206",
     });
     expect(screen.getByLabelText("Senha Oracle")).toHaveValue("");
@@ -161,7 +165,7 @@ describe("OracleProductsPage", () => {
 
     expect(saveOracleConnection).toHaveBeenCalledWith({
       username: "ADMIN",
-      password: "temporary-secret",
+      password: "TEMPORARY-SECRET",
       serverIp: "192.168.0.206",
     });
     expect(connectOracle).not.toHaveBeenCalled();
