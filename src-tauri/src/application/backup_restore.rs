@@ -89,6 +89,24 @@ pub fn classify_backup_restore_process(
         };
     }
 
+    let has_completion_marker = has_known_completion_marker(&normalized_output);
+    let has_warnings = has_known_warning_marker(&normalized_output)
+        || oracle_codes.iter().any(|code| is_known_warning_code(code));
+
+    // Classic exp/imp exits non-zero precisely when it terminates
+    // successfully with warnings (e.g. IMP-00041 objects created with
+    // compilation warnings), so the utility's own successful-termination
+    // marker wins over the exit code — but only with warning evidence; a
+    // clean success marker with a non-zero exit remains a failure below.
+    if has_completion_marker && (exit_code == Some(0) || has_warnings) {
+        let state = if has_warnings {
+            JobState::CompletedWithWarnings
+        } else {
+            JobState::Success
+        };
+        return BackupRestoreClassification { state, diagnostic };
+    }
+
     if exit_code.is_some_and(|code| code != 0) {
         return BackupRestoreClassification {
             state: if cancellation_requested {
@@ -98,18 +116,6 @@ pub fn classify_backup_restore_process(
             },
             diagnostic,
         };
-    }
-
-    let has_completion_marker = has_known_completion_marker(&normalized_output);
-    if exit_code == Some(0) && has_completion_marker {
-        let state = if has_known_warning_marker(&normalized_output)
-            || oracle_codes.iter().any(|code| is_known_warning_code(code))
-        {
-            JobState::CompletedWithWarnings
-        } else {
-            JobState::Success
-        };
-        return BackupRestoreClassification { state, diagnostic };
     }
 
     BackupRestoreClassification {
@@ -1255,6 +1261,43 @@ mod classification_tests {
             Some("ORA-39082")
         );
         assert_eq!(result.diagnostic.unwrap().message, output);
+    }
+
+    #[test]
+    fn successful_termination_with_warnings_overrides_nonzero_exit() {
+        // Real classic `imp` output shape (Issue #17): objects created with
+        // compilation warnings, no ORA- codes, non-zero exit, and the
+        // utility's own "terminated successfully with warnings" verdict.
+        let output = concat!(
+            "IMP-00041: Warning: object created with compilation warnings\n",
+            "\"CREATE VIEW SIAC\".\"VW_EXAMPLE\" (\"ID\") AS \"SELECT 1 FROM DUAL\"\n",
+            "About to enable constraints...\n",
+            "Import terminated successfully with warnings.\n"
+        );
+        let result = classify_backup_restore_process(Some(1), output, false);
+        assert_eq!(result.state, JobState::CompletedWithWarnings);
+        assert!(result.diagnostic.is_none());
+
+        // Warning-coded oracle diagnostics keep their diagnostic.
+        let output = "Job \"SIAC\" successfully completed\nORA-39082: object created with compilation warnings";
+        let result = classify_backup_restore_process(Some(1), output, false);
+        assert_eq!(result.state, JobState::CompletedWithWarnings);
+        assert_eq!(
+            result.diagnostic.as_ref().unwrap().code.as_deref(),
+            Some("ORA-39082")
+        );
+
+        // A clean success marker with a non-zero exit and no warning
+        // evidence is not trusted.
+        assert_eq!(
+            classify_backup_restore_process(
+                Some(1),
+                "Export terminated successfully without warnings.",
+                false
+            )
+            .state,
+            JobState::Failed
+        );
     }
 
     #[test]
