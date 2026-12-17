@@ -6,6 +6,7 @@ import type { BackupRestoreJobSnapshot } from "@/infrastructure/tauri/commands";
 import { JobLogPanel } from "./JobLogWindow";
 import { jobCanBeCancelled, jobStateLabel } from "./job-state";
 import { openJobLogWindow } from "./job-log-window";
+import { LibraryTransferAnimation } from "./LibraryTransferAnimation";
 
 function stateVariant(
   state: BackupRestoreJobSnapshot["state"],
@@ -138,29 +139,34 @@ export function BackupRestoreJobCard({ job, onCancel }: BackupRestoreJobCardProp
             </div>
           ) : null}
         </div>
-        <div className="flex items-center gap-2">
-          {job.safeOutput || job.diagnostic ? (
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => void openLog()}
-              disabled={openingLog}
-            >
-              <FileText className="size-3.5" /> Ver log
-            </Button>
-          ) : null}
-          {jobCanBeCancelled(job.state) ? (
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => onCancel(job.jobId)}
-              disabled={job.state === "cancellation_requested"}
-            >
-              <Square className="size-3.5" />{" "}
-              {job.state === "cancellation_requested"
-                ? "Cancelando..."
-                : "Cancelar"}
-            </Button>
+        <div className="flex flex-col items-end gap-3">
+          <div className="flex items-center gap-2">
+            {job.safeOutput || job.diagnostic ? (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void openLog()}
+                disabled={openingLog}
+              >
+                <FileText className="size-3.5" /> Ver log
+              </Button>
+            ) : null}
+            {jobCanBeCancelled(job.state) ? (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => onCancel(job.jobId)}
+                disabled={job.state === "cancellation_requested"}
+              >
+                <Square className="size-3.5" />{" "}
+                {job.state === "cancellation_requested"
+                  ? "Cancelando..."
+                  : "Cancelar"}
+              </Button>
+            ) : null}
+          </div>
+          {isLive ? (
+            <LibraryTransferAnimation operation={job.operation} />
           ) : null}
         </div>
       </div>

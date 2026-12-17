@@ -566,4 +566,61 @@ describe("BackupRestorePage", () => {
     ).not.toBeInTheDocument();
     expect(document.body.textContent).toContain("Jobs ativos: 1/2");
   });
+
+  it("shows the library animation while an import job is running", async () => {
+    connectOracle();
+    useBackupRestoreStore.setState({
+      jobsById: { "br-10": { ...snapshot, jobId: "br-10" } },
+      jobOrder: ["br-10"],
+      hydrated: true,
+    });
+
+    render(<BackupRestorePage />);
+
+    const animation = await screen.findByTestId("restore-library-animation");
+    expect(animation).toBeInTheDocument();
+    expect(animation).toHaveAttribute("aria-hidden", "true");
+  });
+
+  it("shows the matching animation direction for active imports and exports and hides it for finished jobs", async () => {
+    connectOracle();
+    useBackupRestoreStore.setState({
+      jobsById: {
+        "br-11": {
+          ...snapshot,
+          jobId: "br-11",
+          state: "cancellation_requested",
+        },
+        "br-12": { ...snapshot, jobId: "br-12", operation: "export" },
+        "br-13": { ...snapshot, jobId: "br-13", state: "success" },
+        "br-14": { ...snapshot, jobId: "br-14", state: "failed" },
+        "br-15": { ...snapshot, jobId: "br-15", state: "outcome_unconfirmed" },
+        "br-16": {
+          ...snapshot,
+          jobId: "br-16",
+          operation: "export",
+          state: "success",
+        },
+      },
+      jobOrder: ["br-11", "br-12", "br-13", "br-14", "br-15", "br-16"],
+      hydrated: true,
+    });
+
+    render(<BackupRestorePage />);
+
+    const restoreAnimation = await screen.findByTestId(
+      "restore-library-animation",
+    );
+    const exportAnimation = await screen.findByTestId(
+      "export-library-animation",
+    );
+    expect(screen.getAllByTestId("restore-library-animation")).toHaveLength(1);
+    expect(screen.getAllByTestId("export-library-animation")).toHaveLength(1);
+    expect(restoreAnimation.querySelector("svg")).not.toHaveClass(
+      "library-transfer-animation-export",
+    );
+    expect(exportAnimation.querySelector("svg")).toHaveClass(
+      "library-transfer-animation-export",
+    );
+  });
 });
