@@ -64,6 +64,13 @@ autorização explícita.
    fazer merge, não fechar Issues e não integrar nada à branch principal.
    Autorização para analisar/planejar não implica autorização para
    implementar; implementar não implica autorizar commit/merge/fechamento.
+8. **Comando abreviado “feche issue” (§8).** Quando o usuário escrever
+   **“feche issue”**, executar em sequência, para a Issue correspondente:
+   commit das alterações, push da branch, merge na branch principal, push da
+   branch principal, exclusão da branch local e remota e fechamento da Issue no
+   GitHub. O comando autoriza explicitamente todas essas ações sem nova
+   confirmação. Se houver mais de uma Issue aberta ou dúvida sobre qual Issue
+   encerrar, perguntar qual antes de executar.
 
 ## Labels sugeridas
 

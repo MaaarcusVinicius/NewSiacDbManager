@@ -23,6 +23,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ConfirmDialog } from "@/features/dba/components/ConfirmDialog";
 import { AddProtectedTablesDialog } from "@/features/movement/AddProtectedTablesDialog";
+import { MovementCleanupProgressDialog } from "@/features/movement/MovementCleanupProgressDialog";
 import {
   addMovementProtectedTables,
   analyzeMovementCleanup,
@@ -58,6 +59,10 @@ export function MovementHistoryPage({
   const [selectedTables, setSelectedTables] = useState<string[]>([]);
   const [isConfirming, setIsConfirming] = useState(false);
   const [isCleaning, setIsCleaning] = useState(false);
+  const [cleaningSummary, setCleaningSummary] = useState<{
+    tableNames: string[];
+    rowCount: number;
+  } | null>(null);
   const [isAddProtectedOpen, setIsAddProtectedOpen] = useState(false);
   // Tables moved protected -> deletable this session (legacy TIPO_ITEM
   // "PERSONALIZADA"): rendered yellow and pinned on top of the deletable
@@ -190,17 +195,19 @@ export function MovementHistoryPage({
 
   const handleClean = async () => {
     if (selectedDeletable.length === 0 || isCleaning) return;
+    const tableNames = selectedDeletable.map((table) => table.tableName);
+    setCleaningSummary({ tableNames, rowCount: selectedRowCount });
     setIsCleaning(true);
     try {
-      const result = await cleanMovementTables(
-        selectedDeletable.map((table) => table.tableName),
-      );
+      const result = await cleanMovementTables(tableNames);
+      setIsCleaning(false);
+      setCleaningSummary(null);
+      setSelectedTables([]);
+      setIsConfirming(false);
       showToast({
         title: "Movimentação limpa",
         description: `${result.deletedRows} linha(s) removida(s) de ${result.cleanedTables} tabela(s).`,
       });
-      setSelectedTables([]);
-      setIsConfirming(false);
       await analysisQuery.refetch();
     } catch (error) {
       setIsConfirming(false);
@@ -211,6 +218,7 @@ export function MovementHistoryPage({
       });
     } finally {
       setIsCleaning(false);
+      setCleaningSummary(null);
     }
   };
 
@@ -695,7 +703,12 @@ export function MovementHistoryPage({
         </CardContent>
       </Card>
 
-      {isConfirming ? (
+      {isCleaning && cleaningSummary ? (
+        <MovementCleanupProgressDialog
+          rowCount={cleaningSummary.rowCount}
+          tableNames={cleaningSummary.tableNames}
+        />
+      ) : isConfirming ? (
         <ConfirmDialog
           cancelLabel="Cancelar"
           confirmLabel="Limpar movimentação"

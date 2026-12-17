@@ -88,13 +88,20 @@ React (Presentation)
   personalizadas no boundary da aplicação e no adapter Oracle. A tela
   espelha o layout legado em duas listas lado a lado: protegidas
   (personalizadas primeiro, reservadas depois) e deletáveis ordenadas por
-  contagem decrescente, com duplo clique movendo a linha entre os lados
+  contagem decrescente — a análise lê apenas os nomes em `USER_TABLES` e
+  obtém a contagem real de linhas de cada tabela deletável com
+  `SELECT COUNT(*)`, sem usar a estimativa `NUM_ROWS` —, com duplo clique
+  movendo a linha entre os lados
   (amarelo ao voltar de protegida para deletável, com fixação no topo; azul
   ao virar protegida personalizada). Desproteger vale só na sessão:
   personalizadas saem da lista e reservadas entram no conjunto de
   suspensas do backend (restauradas ao reconectar), e a limpeza rejeita
   apenas as efetivamente protegidas, restrita às deletáveis selecionadas
-  por checkbox.
+  por checkbox. Enquanto aguarda a resposta do Oracle, a limpeza exibe um
+  diálogo de progresso com animação SVG da secretária levando papéis à
+  picotadora, do papel picado caindo na lixeira com X e da linha vermelha
+  sendo removida da tabela visual com a linha inferior subindo (estática em
+  `prefers-reduced-motion`), sem o overlay genérico de backend.
 - O submenu Usuários Oracle mantém a tela atual de usuários e sessões. O submenu
   irmão Informações Oracle organiza instância, parâmetros, tablespaces e arquivos
   de dados em abas. Após conexão direta ou salva, as quatro consultas são
@@ -136,9 +143,10 @@ tabela local `saved_oracle_connections`. A senha salva é protegida por DPAPI
 antes de entrar no BLOB e só é descriptografada no backend ao conectar. Oracle
 usa um pool de uma conexão compartilhado pelos serviços, com espera limitada a
 30 segundos quando a conexão está ocupada. Consultas e DDL são fixos no adapter;
-o `DROP USER ... CASCADE` de `drop_user` é a exceção ao timeout de chamada:
-executa com `set_call_timeout(None)` e aguarda a resposta do Oracle sem limite
-(pode levar horas em bases grandes), restaurando o timeout de 30 s ao finalizar;
+o `DROP USER ... CASCADE` de `drop_user` e o `DELETE` transacional de
+`clean_movement_tables` são as exceções ao timeout de chamada: executam com
+`set_call_timeout(None)` e aguardam a resposta do Oracle sem limite (podem
+levar horas em bases grandes), restaurando o timeout de 30 s ao finalizar;
 `create_oracle_user` carrega `src/Utils/auxUserOracle.txt` com `include_str!`,
 substitui o identificador validado e executa instruções completas em sequência.
 Blocos anônimos `BEGIN`/`DECLARE` permanecem inteiros até o terminador `/` em

@@ -426,9 +426,11 @@ export function analyzeMovementCleanup(): Promise<MovementCleanupAnalysis> {
 export function cleanMovementTables(
   tableNames: string[],
 ): Promise<MovementCleanupResult> {
-  return invokeBackend<MovementCleanupResult>("clean_movement_tables", {
-    tableNames,
-  });
+  return invokeBackend<MovementCleanupResult>(
+    "clean_movement_tables",
+    { tableNames },
+    { hideLoadingOverlay: true },
+  );
 }
 
 export function addMovementProtectedTables(
