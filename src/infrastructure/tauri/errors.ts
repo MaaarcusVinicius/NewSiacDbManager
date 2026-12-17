@@ -81,6 +81,7 @@ const SAFE_MESSAGES: Record<string, string> = {
   DBA_USER_ALREADY_EXISTS: "Este usuário já existe no Oracle.",
   DBA_KILL_SESSION_FAILED:
     "Não foi possível encerrar a sessão Oracle. Verifique as permissões e consulte os logs locais.",
+  LOCAL_LOGS_READ_FAILED: "Não foi possível ler os logs locais.",
   ORACLE_INFO_NOT_CONNECTED:
     "Conecte-se ao Oracle antes de consultar as informações DBA.",
   ORACLE_INSTANCE_QUERY_FAILED:

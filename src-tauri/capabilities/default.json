@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main-capability",
-  "description": "Permite comandos aprovados, eventos, abertura de URLs, fechamento confirmado da janela principal e abertura/foco de janelas destacadas de log de job.",
+  "description": "Permite comandos aprovados, eventos, abertura de URLs, leitura de logs locais permitidos, fechamento confirmado da janela principal e abertura/foco de janelas destacadas de log de job.",
   "windows": ["main"],
   "permissions": [
     "allow-connect-oracle",
@@ -20,6 +20,7 @@
     "allow-connect-saved-oracle-connection",
     "allow-delete-saved-oracle-connection",
     "allow-get-diagnostics",
+    "allow-read-local-logs",
     "allow-get-companies",
     "allow-get-company-financial-movements",
     "allow-delete-company-financial-movements",

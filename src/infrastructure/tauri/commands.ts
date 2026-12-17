@@ -232,6 +232,22 @@ export function getDiagnostics(): Promise<DiagnosticsResponse> {
   return invokeBackend<DiagnosticsResponse>("get_diagnostics");
 }
 
+export interface LocalLogFile {
+  name: string;
+  modifiedAtUnixMs: number | null;
+  sizeBytes: number;
+  truncated: boolean;
+  content: string;
+}
+
+export interface LocalLogsSnapshot {
+  files: LocalLogFile[];
+}
+
+export function getLocalLogs(): Promise<LocalLogsSnapshot> {
+  return invokeBackend<LocalLogsSnapshot>("read_local_logs");
+}
+
 export function connectOracle(
   request: OracleConnectionRequest,
 ): Promise<OracleConnectionResponse> {

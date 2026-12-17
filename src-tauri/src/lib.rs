@@ -43,9 +43,13 @@ use domain::backup_restore::BackupRestoreRequest;
 use domain::diagnostics::{DatabaseHealth, DatabaseStatus, DiagnosticsReport};
 use infrastructure::agenda_email::LettreAgendaMailer;
 use infrastructure::{
-    agenda::AgendaSqliteRepository, backup_restore::BackupRestoreManager,
-    oracle::OracleProductRepository, saved_oracle_connections::SavedOracleConnectionRepository,
-    secret_protection::WindowsDpapiProtector, sqlite::SqliteDiagnosticsRepository,
+    agenda::AgendaSqliteRepository,
+    backup_restore::BackupRestoreManager,
+    local_logs::{self, LocalLogsSnapshot},
+    oracle::OracleProductRepository,
+    saved_oracle_connections::SavedOracleConnectionRepository,
+    secret_protection::WindowsDpapiProtector,
+    sqlite::SqliteDiagnosticsRepository,
     system_info::SysinfoStationCollector,
 };
 use serde::{Deserialize, Serialize};
@@ -270,6 +274,42 @@ impl From<DbaApplicationError> for IpcError {
             }
         }
     }
+}
+
+struct DbaCommandFailureLog<'a> {
+    command: &'static str,
+    username: &'a str,
+    code: &'static str,
+    oracle_code: Option<&'a str>,
+    oracle_message: Option<&'a str>,
+}
+
+impl<'a> DbaCommandFailureLog<'a> {
+    fn from_error(command: &'static str, username: &'a str, error: &'a IpcError) -> Self {
+        let oracle = error.oracle_error.as_deref();
+        Self {
+            command,
+            username,
+            code: error.code,
+            oracle_code: oracle.and_then(|diagnostic| diagnostic.code.as_deref()),
+            oracle_message: oracle.map(|diagnostic| diagnostic.message.as_str()),
+        }
+    }
+
+    fn emit(&self) {
+        tracing::error!(
+            command = self.command,
+            username = self.username,
+            code = self.code,
+            oracle_code = self.oracle_code.unwrap_or(""),
+            oracle_message = self.oracle_message.unwrap_or(""),
+            "DBA Oracle command failed"
+        );
+    }
+}
+
+fn loggable_target_username(username: &str) -> String {
+    application::dba::normalize_username(username).unwrap_or_else(|| "<invalid>".to_owned())
 }
 
 impl From<CompanyOperationsApplicationError> for IpcError {
@@ -657,14 +697,22 @@ async fn drop_oracle_user(
     kill_sessions: bool,
     state: State<'_, AppState>,
 ) -> Result<(), IpcError> {
-    state
+    let log_username = loggable_target_username(&username);
+    match state
         .dba
         .drop_user(application::dba::DropOracleUserRequest {
             username,
             kill_sessions,
         })
         .await
-        .map_err(IpcError::from)
+    {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let ipc_error = IpcError::from(error);
+            DbaCommandFailureLog::from_error("drop_oracle_user", &log_username, &ipc_error).emit();
+            Err(ipc_error)
+        }
+    }
 }
 
 #[tauri::command]
@@ -674,7 +722,8 @@ async fn kill_oracle_session(
     serial: u32,
     state: State<'_, AppState>,
 ) -> Result<(), IpcError> {
-    state
+    let log_username = loggable_target_username(&username);
+    match state
         .dba
         .kill_session(KillOracleSessionRequest {
             username,
@@ -682,7 +731,27 @@ async fn kill_oracle_session(
             serial,
         })
         .await
-        .map_err(IpcError::from)
+    {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let ipc_error = IpcError::from(error);
+            DbaCommandFailureLog::from_error("kill_oracle_session", &log_username, &ipc_error)
+                .emit();
+            Err(ipc_error)
+        }
+    }
+}
+
+#[tauri::command]
+async fn read_local_logs(app: tauri::AppHandle) -> Result<LocalLogsSnapshot, IpcError> {
+    let log_dir = app
+        .path()
+        .app_log_dir()
+        .map_err(|_| IpcError::new("LOCAL_LOGS_READ_FAILED"))?;
+    tokio::task::spawn_blocking(move || local_logs::read_local_logs(&log_dir))
+        .await
+        .map_err(|_| IpcError::new("LOCAL_LOGS_READ_FAILED"))?
+        .map_err(|_| IpcError::new("LOCAL_LOGS_READ_FAILED"))
 }
 
 #[tauri::command]
@@ -1491,6 +1560,7 @@ pub fn run() {
             connect_saved_oracle_connection,
             delete_saved_oracle_connection,
             get_diagnostics,
+            read_local_logs,
             get_companies,
             get_company_financial_movements,
             delete_company_financial_movements,
@@ -1558,7 +1628,10 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{IpcError, backup_restore_cancel_ipc_error, backup_restore_start_ipc_error};
+    use super::{
+        DbaCommandFailureLog, IpcError, backup_restore_cancel_ipc_error,
+        backup_restore_start_ipc_error,
+    };
     use crate::application::{
         dba::{DbaApplicationError, OracleUserCreationProgress},
         oracle::{OracleApplicationError, OracleDiagnostic},
@@ -1599,6 +1672,64 @@ mod tests {
             IpcError::from(DbaApplicationError::KillFailedWithDiagnostic(diagnostic())),
             "DBA_KILL_SESSION_FAILED",
         );
+    }
+
+    #[test]
+    fn dba_command_failure_log_preserves_target_code_and_oracle_diagnostic() {
+        let error = IpcError::from(DbaApplicationError::DropFailedWithDiagnostic(diagnostic()));
+        let log = DbaCommandFailureLog::from_error("drop_oracle_user", "SIAC_DBMANAGER", &error);
+
+        assert_eq!(log.command, "drop_oracle_user");
+        assert_eq!(log.username, "SIAC_DBMANAGER");
+        assert_eq!(log.code, "DBA_DROP_FAILED");
+        assert_eq!(log.oracle_code, Some("ORA-00942"));
+        assert_eq!(
+            log.oracle_message,
+            Some("ORA-00942: table or view does not exist")
+        );
+    }
+
+    #[test]
+    fn dba_command_failure_log_emits_the_oracle_diagnostic_as_json() {
+        #[derive(Clone, Default)]
+        struct CapturingWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+        impl std::io::Write for CapturingWriter {
+            fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buffer);
+                Ok(buffer.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturingWriter {
+            type Writer = CapturingWriter;
+
+            fn make_writer(&'a self) -> Self::Writer {
+                self.clone()
+            }
+        }
+
+        let writer = CapturingWriter::default();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_ansi(false)
+            .with_writer(writer.clone())
+            .finish();
+        let error = IpcError::from(DbaApplicationError::KillFailedWithDiagnostic(diagnostic()));
+        let log = DbaCommandFailureLog::from_error("kill_oracle_session", "EMILIOR", &error);
+
+        tracing::subscriber::with_default(subscriber, || log.emit());
+
+        let output = String::from_utf8(writer.0.lock().unwrap().clone()).unwrap();
+        assert!(output.contains("\"command\":\"kill_oracle_session\""));
+        assert!(output.contains("\"username\":\"EMILIOR\""));
+        assert!(output.contains("\"code\":\"DBA_KILL_SESSION_FAILED\""));
+        assert!(output.contains("\"oracle_code\":\"ORA-00942\""));
+        assert!(output.contains("\"oracle_message\":\"ORA-00942: table or view does not exist\""));
     }
 
     #[test]

@@ -17,6 +17,7 @@ fn main() {
             "connect_saved_oracle_connection",
             "delete_saved_oracle_connection",
             "get_diagnostics",
+            "read_local_logs",
             "get_companies",
             "get_company_financial_movements",
             "delete_company_financial_movements",

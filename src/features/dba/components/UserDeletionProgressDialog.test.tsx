@@ -1,10 +1,16 @@
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { getLocalLogs } from "@/infrastructure/tauri/commands";
 import type {
   UserDeletionProgress,
   UserDeletionProgressStep,
 } from "./UserDeletionProgressDialog";
 import { UserDeletionProgressDialog } from "./UserDeletionProgressDialog";
+
+vi.mock("@/infrastructure/tauri/commands", () => ({
+  getLocalLogs: vi.fn(),
+}));
 
 const originalScrollToDescriptor = Object.getOwnPropertyDescriptor(
   HTMLElement.prototype,
@@ -133,6 +139,61 @@ afterEach(() => {
       Reflect.deleteProperty(HTMLElement.prototype, property);
     }
   }
+});
+
+describe("UserDeletionProgressDialog local logs", () => {
+  const failedProgress: UserDeletionProgress = {
+    username: "SIAC_DBMANAGER",
+    status: "failed",
+    steps: [
+      {
+        id: "sessions",
+        title: "Sessões abertas",
+        description: "Nenhuma sessão ativa precisa ser encerrada.",
+        status: "complete",
+      },
+      {
+        id: "drop-user",
+        title: "Excluir usuário SIAC_DBMANAGER",
+        description: "Remover o usuário Oracle e os objetos associados.",
+        status: "failed",
+        errorMessage:
+          "Não foi possível excluir o usuário Oracle. Consulte os logs locais.",
+      },
+    ],
+  };
+
+  it("does not render the log button when there is no error message", () => {
+    renderProgressDialog(progressBeforeMidpoint);
+
+    expect(
+      screen.queryByRole("button", { name: "Visualizar log" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows the log button below the red error message and opens the log dialog", async () => {
+    const user = userEvent.setup();
+    vi.mocked(getLocalLogs).mockResolvedValueOnce({ files: [] });
+    renderProgressDialog(failedProgress);
+
+    const errorMessage = screen.getByText(
+      "Não foi possível excluir o usuário Oracle. Consulte os logs locais.",
+    );
+    const logButton = screen.getByRole("button", {
+      name: "Visualizar log",
+    });
+    expect(errorMessage.parentElement).toContainElement(logButton);
+    expect(errorMessage.compareDocumentPosition(logButton)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+
+    await user.click(logButton);
+
+    expect(
+      await screen.findByRole("dialog", { name: "Logs locais" }),
+    ).toBeInTheDocument();
+    expect(getLocalLogs).toHaveBeenCalledOnce();
+  });
 });
 
 describe("UserDeletionProgressDialog timeline", () => {
