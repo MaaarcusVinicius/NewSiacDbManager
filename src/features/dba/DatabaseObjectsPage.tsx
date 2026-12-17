@@ -17,9 +17,24 @@ import {
   type DatabaseObjectsSetResult,
 } from "@/infrastructure/tauri/commands";
 import { normalizeIpcError } from "@/infrastructure/tauri/errors";
+import {
+  listenDatabaseObjectsProgress,
+  type DatabaseObjectsProgressEvent,
+} from "@/infrastructure/tauri/events";
 import { useOracleSessionStore } from "@/stores/oracle-session-store";
 import { useToastStore } from "@/stores/toast-store";
 import { ConfirmDialog } from "./components/ConfirmDialog";
+import { DatabaseObjectsProgressDialog } from "./components/DatabaseObjectsProgressDialog";
+
+function initialProgress(enabled: boolean): DatabaseObjectsProgressEvent {
+  return {
+    enabled,
+    total: 0,
+    processed: 0,
+    succeededCount: 0,
+    failedCount: 0,
+  };
+}
 
 interface DatabaseObjectsPageProps {
   onConnectOracle?: (() => void) | undefined;
@@ -46,6 +61,8 @@ export function DatabaseObjectsPage({
     null,
   );
   const [isExecuting, setIsExecuting] = useState(false);
+  const [progress, setProgress] =
+    useState<DatabaseObjectsProgressEvent | null>(null);
   const [result, setResult] = useState<DatabaseObjectsSetResult | null>(null);
 
   const loadPreview = async () => {
@@ -68,8 +85,24 @@ export function DatabaseObjectsPage({
   const handleSetEnabled = async (enabled: boolean) => {
     if (isExecuting) return;
     setIsExecuting(true);
+    setConfirmingEnabled(null);
+    setProgress(initialProgress(enabled));
+    let unlisten: (() => void) | undefined;
     try {
+      try {
+        unlisten = await listenDatabaseObjectsProgress((event) => {
+          if (event.enabled === enabled) {
+            setProgress(event);
+          }
+        });
+      } catch {
+        // Sem listener de progresso a operação continua e o resultado final
+        // continua sendo exibido normalmente.
+      }
       const outcome = await setDatabaseObjectsEnabled(enabled);
+      unlisten?.();
+      unlisten = undefined;
+      setProgress(null);
       setResult(outcome);
       showToast({
         title: enabled
@@ -78,7 +111,6 @@ export function DatabaseObjectsPage({
         description: `${outcome.succeededCount} objeto(s) ${enabled ? "ativado(s)" : "desativado(s)"}${outcome.failedCount > 0 ? `, ${outcome.failedCount} com falha (detalhes abaixo)` : ""}.`,
         variant: outcome.failedCount > 0 ? "destructive" : "default",
       });
-      setConfirmingEnabled(null);
       await loadPreview();
     } catch (error) {
       setConfirmingEnabled(null);
@@ -88,6 +120,8 @@ export function DatabaseObjectsPage({
         variant: "destructive",
       });
     } finally {
+      unlisten?.();
+      setProgress(null);
       setIsExecuting(false);
     }
   };
@@ -396,6 +430,16 @@ export function DatabaseObjectsPage({
           cancelLabel="Cancelar"
           onCancel={() => !isExecuting && setConfirmingEnabled(null)}
           onConfirm={() => void handleSetEnabled(confirmingEnabled)}
+        />
+      ) : null}
+
+      {progress ? (
+        <DatabaseObjectsProgressDialog
+          enabled={progress.enabled}
+          failedCount={progress.failedCount}
+          processed={progress.processed}
+          succeededCount={progress.succeededCount}
+          total={progress.total}
         />
       ) : null}
     </div>

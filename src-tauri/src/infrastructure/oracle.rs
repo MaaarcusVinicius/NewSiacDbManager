@@ -5,7 +5,7 @@ use std::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use oracle::pool::{GetMode, Pool, PoolBuilder};
@@ -18,8 +18,9 @@ use crate::application::company_operations::{
     CompanyDeletionResult, CompanyOperationTarget, CompanyOperationsRepository,
     CompanyOperationsRepositoryError, CompanyTransferPreview, CompanyTransferRequest,
     CompanyTransferResult, DatabaseConstraintInfo, DatabaseObjectOperationOutcome,
-    DatabaseObjectsPreview, DatabaseObjectsSetResult, DatabaseTriggerInfo, cnpj_change_targets,
-    company_deletion_targets, digits_only, transfer_employees_sql, transfer_registrations_sql,
+    DatabaseObjectsPreview, DatabaseObjectsProgress, DatabaseObjectsProgressCallback,
+    DatabaseObjectsSetResult, DatabaseTriggerInfo, cnpj_change_targets, company_deletion_targets,
+    digits_only, transfer_employees_sql, transfer_registrations_sql,
 };
 use crate::application::dba::{
     CreateOracleUserRequest, CreateOracleUserResult, DbaRepository, DbaRepositoryError, DbaSession,
@@ -50,6 +51,7 @@ const ORACLE_PORT: u16 = 1521;
 const ORACLE_SERVICE: &str = "ORCL";
 const ORACLE_POOL_MAX_CONNECTIONS: u32 = 1;
 const ORACLE_OPERATION_TIMEOUT: Duration = Duration::from_secs(30);
+const DATABASE_OBJECTS_PROGRESS_INTERVAL: Duration = Duration::from_millis(50);
 const DBA_SESSION_CLEAR_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const ORACLE_POOL_GET_MODE: GetMode = GetMode::TimedWait(ORACLE_OPERATION_TIMEOUT);
 static ORACLE_SESSION_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -215,6 +217,30 @@ fn ordered_constraints_for_transition(
         other_constraints.into_iter().chain(foreign_keys).collect()
     } else {
         foreign_keys.into_iter().chain(other_constraints).collect()
+    }
+}
+
+fn database_object_operation_outcome(
+    kind: &str,
+    name: &str,
+    table_name: Option<&str>,
+    outcome: Result<(), OracleDiagnostic>,
+) -> DatabaseObjectOperationOutcome {
+    match outcome {
+        Ok(()) => DatabaseObjectOperationOutcome {
+            kind: kind.to_owned(),
+            name: name.to_owned(),
+            table_name: table_name.map(str::to_owned),
+            success: true,
+            oracle_error: None,
+        },
+        Err(oracle_error) => DatabaseObjectOperationOutcome {
+            kind: kind.to_owned(),
+            name: name.to_owned(),
+            table_name: table_name.map(str::to_owned),
+            success: false,
+            oracle_error: Some(oracle_error),
+        },
     }
 }
 
@@ -3544,6 +3570,7 @@ impl CompanyOperationsRepository for OracleProductRepository {
     async fn set_database_objects_enabled(
         &self,
         enabled: bool,
+        on_progress: DatabaseObjectsProgressCallback,
     ) -> Result<DatabaseObjectsSetResult, CompanyOperationsRepositoryError> {
         let pool = self
             .pool
@@ -3565,7 +3592,33 @@ impl CompanyOperationsRepository for OracleProductRepository {
             let objects =
                 load_database_objects(&connection, company_operations_write_failed_owned)?;
             let desired_status = if enabled { "ENABLED" } else { "DISABLED" };
+            let ordered_constraints =
+                ordered_constraints_for_transition(&objects.constraints, enabled);
+            let total = objects
+                .triggers
+                .iter()
+                .filter(|trigger| trigger.status != desired_status)
+                .count()
+                + ordered_constraints
+                    .iter()
+                    .filter(|constraint| constraint.status != desired_status)
+                    .count();
             let mut items: Vec<DatabaseObjectOperationOutcome> = Vec::new();
+            let mut processed = 0usize;
+            let mut succeeded_count = 0usize;
+            let mut failed_count = 0usize;
+            let mut last_progress_emit = Instant::now();
+            let report_progress =
+                |processed: usize, succeeded_count: usize, failed_count: usize| {
+                    on_progress(DatabaseObjectsProgress {
+                        enabled,
+                        total,
+                        processed,
+                        succeeded_count,
+                        failed_count,
+                    });
+                };
+            report_progress(0, 0, 0);
 
             for trigger in &objects.triggers {
                 if trigger.status == desired_status {
@@ -3573,26 +3626,26 @@ impl CompanyOperationsRepository for OracleProductRepository {
                 }
                 let outcome = connection
                     .execute(&trigger_set_sql(&trigger.name, enabled), &[])
+                    .map(|_| ())
                     .map_err(|error| oracle_error_diagnostic(&error));
-                items.push(match outcome {
-                    Ok(_) => DatabaseObjectOperationOutcome {
-                        kind: "trigger".to_owned(),
-                        name: trigger.name.clone(),
-                        table_name: None,
-                        success: true,
-                        oracle_error: None,
-                    },
-                    Err(oracle_error) => DatabaseObjectOperationOutcome {
-                        kind: "trigger".to_owned(),
-                        name: trigger.name.clone(),
-                        table_name: None,
-                        success: false,
-                        oracle_error: Some(oracle_error),
-                    },
-                });
+                let item =
+                    database_object_operation_outcome("trigger", &trigger.name, None, outcome);
+                if item.success {
+                    succeeded_count += 1;
+                } else {
+                    failed_count += 1;
+                }
+                items.push(item);
+                processed += 1;
+                if processed == total
+                    || last_progress_emit.elapsed() >= DATABASE_OBJECTS_PROGRESS_INTERVAL
+                {
+                    report_progress(processed, succeeded_count, failed_count);
+                    last_progress_emit = Instant::now();
+                }
             }
 
-            for constraint in ordered_constraints_for_transition(&objects.constraints, enabled) {
+            for constraint in ordered_constraints {
                 if constraint.status == desired_status {
                     continue;
                 }
@@ -3601,27 +3654,29 @@ impl CompanyOperationsRepository for OracleProductRepository {
                         &constraint_set_sql(&constraint.table_name, &constraint.name, enabled),
                         &[],
                     )
+                    .map(|_| ())
                     .map_err(|error| oracle_error_diagnostic(&error));
-                items.push(match outcome {
-                    Ok(_) => DatabaseObjectOperationOutcome {
-                        kind: "constraint".to_owned(),
-                        name: constraint.name.clone(),
-                        table_name: Some(constraint.table_name.clone()),
-                        success: true,
-                        oracle_error: None,
-                    },
-                    Err(oracle_error) => DatabaseObjectOperationOutcome {
-                        kind: "constraint".to_owned(),
-                        name: constraint.name.clone(),
-                        table_name: Some(constraint.table_name.clone()),
-                        success: false,
-                        oracle_error: Some(oracle_error),
-                    },
-                });
+                let item = database_object_operation_outcome(
+                    "constraint",
+                    &constraint.name,
+                    Some(&constraint.table_name),
+                    outcome,
+                );
+                if item.success {
+                    succeeded_count += 1;
+                } else {
+                    failed_count += 1;
+                }
+                items.push(item);
+                processed += 1;
+                if processed == total
+                    || last_progress_emit.elapsed() >= DATABASE_OBJECTS_PROGRESS_INTERVAL
+                {
+                    report_progress(processed, succeeded_count, failed_count);
+                    last_progress_emit = Instant::now();
+                }
             }
 
-            let succeeded_count = items.iter().filter(|item| item.success).count();
-            let failed_count = items.len() - succeeded_count;
             Ok(DatabaseObjectsSetResult {
                 enabled,
                 items,
@@ -4287,6 +4342,25 @@ mod tests {
             enable_order,
             vec!["PK_A", "CK_A", "U_A2", "FK_B_A", "FK_C_A"]
         );
+    }
+
+    #[test]
+    fn database_objects_progress_serializes_camel_case_counts() {
+        let progress = crate::application::company_operations::DatabaseObjectsProgress {
+            enabled: false,
+            total: 10,
+            processed: 4,
+            succeeded_count: 3,
+            failed_count: 1,
+        };
+
+        let value = serde_json::to_value(&progress).unwrap();
+
+        assert_eq!(value["enabled"], false);
+        assert_eq!(value["total"], 10);
+        assert_eq!(value["processed"], 4);
+        assert_eq!(value["succeededCount"], 3);
+        assert_eq!(value["failedCount"], 1);
     }
 
     #[test]
