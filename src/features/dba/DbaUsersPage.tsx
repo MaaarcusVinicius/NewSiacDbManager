@@ -441,7 +441,7 @@ export function DbaUsersPage() {
       try {
         await dropOracleUser({
           username: userToDelete.username,
-          killSessions: false,
+          killSessions,
         });
       } catch (error) {
         const message = normalizeIpcError(error);

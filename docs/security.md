@@ -85,8 +85,13 @@
   são concedidas automaticamente. A lista de arquivos não tem limite de linhas
   nesta entrega.
 - O pool Oracle mantém uma conexão e limita a espera de aquisição a 30 segundos;
-  cada chamada Oracle também tem timeout finito. Chamadas concorrentes de criação
-  são serializadas no backend.
+  consultas, encerramento de sessões e instruções de criação usam timeout finito
+  de 30 s por chamada. Exceção deliberada: o `DROP USER ... CASCADE` de
+  `drop_oracle_user` executa com `set_call_timeout(None)`, aguardando a resposta
+  do Oracle sem limite de chamada (pode levar horas em schemas grandes) e
+  restaurando o timeout de 30 s antes de devolver a conexão ao pool; a UI
+  permanece no diálogo de progresso com animação enquanto aguarda. Chamadas
+  concorrentes de criação são serializadas no backend.
 - Falhas do driver Oracle podem enviar à interface o código `ORA`/`DPI` e a
   mensagem do driver, normalizados e limitados a 512 caracteres. O adapter não
   envia SQL, binds ou credenciais; erros locais continuam com mensagens próprias.
@@ -107,8 +112,15 @@
   exibe seu valor. A senha permanece no arquivo-fonte e no executável por decisão
   explícita do usuário; não é um segredo protegido.
 - `drop_oracle_user` só executa após confirmação na UI. Com sessões ativas, exige
-  confirmação adicional; `DISCONNECT SESSION IMMEDIATE` usa somente SIDs/seriais
-  lidos do Oracle, e a sessão atual do aplicativo nunca é encerrada.
+  confirmação adicional; o frontend envia `kill_sessions: true` quando o
+  encerramento foi confirmado. O backend revalida as sessões, pula as já
+  marcadas como `KILLED`, ignora `ORA-00030`/`ORA-00031`, executa
+  `DISCONNECT SESSION IMMEDIATE` com SIDs/seriais lidos do Oracle e aguarda a
+  limpeza no `V$SESSION` antes do `DROP USER ... CASCADE`; a sessão atual do
+  aplicativo nunca é encerrada. O DDL aguarda a resposta do Oracle sem timeout
+  de chamada; fechar o app ou perder a conexão interrompe a espera no cliente.
+  Enquanto a etapa `drop-user` está ativa, a animação SVG é `aria-hidden` e
+  respeita `prefers-reduced-motion`.
 - Tentativas de criação/exclusão de usuário e de encerramento de sessão gravam
   `dba-audit.jsonl` no diretório de logs com alvo, etapas/SID(s) e resultado;
   senhas, SQL e dados de negócio não são auditados.

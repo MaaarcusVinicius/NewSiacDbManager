@@ -237,3 +237,51 @@ describe("UserDeletionProgressDialog timeline", () => {
     expect(scrollTo).not.toHaveBeenCalled();
   });
 });
+
+describe("UserDeletionProgressDialog shredder animation", () => {
+  const activeDropProgress: UserDeletionProgress = {
+    username: "SIAC_DBMANAGER",
+    status: "running",
+    steps: [
+      {
+        id: "sessions",
+        title: "Sessões abertas",
+        description: "Nenhuma sessão ativa precisa ser encerrada.",
+        status: "complete",
+      },
+      {
+        id: "drop-user",
+        title: "Excluir usuário SIAC_DBMANAGER",
+        description: "Remover o usuário Oracle e os objetos associados.",
+        status: "active",
+      },
+    ],
+  };
+
+  it("shows the shredder animation while waiting for the drop user response", () => {
+    renderProgressDialog(activeDropProgress);
+
+    const animation = screen.getByTestId(
+      "user-deletion-shredder-animation",
+    );
+    const timeline = screen.getByRole("list", {
+      name: "Etapas da exclusão",
+    });
+    expect(animation).toBeInTheDocument();
+    expect(animation).toHaveAttribute("aria-hidden", "true");
+    expect(timeline.compareDocumentPosition(animation)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(
+      screen.getByText(/Aguardando o Oracle concluir o DROP USER/),
+    ).toBeInTheDocument();
+  });
+
+  it("hides the shredder animation outside the drop user wait", () => {
+    renderProgressDialog(progressBeforeMidpoint);
+
+    expect(
+      screen.queryByTestId("user-deletion-shredder-animation"),
+    ).not.toBeInTheDocument();
+  });
+});

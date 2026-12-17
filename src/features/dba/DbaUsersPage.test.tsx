@@ -787,6 +787,9 @@ describe("DbaUsersPage", () => {
     expect(progressDialog).toHaveTextContent("SID 13 · SERIAL 5039");
     expect(progressDialog).toHaveTextContent("SID 14 · SERIAL 5040");
     expect(progressDialog).toHaveTextContent("Em andamento");
+    expect(
+      screen.queryByTestId("user-deletion-shredder-animation"),
+    ).not.toBeInTheDocument();
     const connectors = () =>
       Array.from(
         progressDialog.querySelectorAll<HTMLElement>("[data-step-connector]"),
@@ -819,7 +822,7 @@ describe("DbaUsersPage", () => {
     await waitFor(() =>
       expect(dropOracleUser).toHaveBeenCalledWith({
         username: "EMILIOR",
-        killSessions: false,
+        killSessions: true,
       }),
     );
     expect(
@@ -827,13 +830,22 @@ describe("DbaUsersPage", () => {
         name: "Interromper processo de exclusão",
       }),
     ).not.toBeInTheDocument();
+    expect(
+      await screen.findByTestId("user-deletion-shredder-animation"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Aguardando o Oracle concluir o DROP USER/),
+    ).toBeInTheDocument();
 
     finishDropUser();
 
     expect(await screen.findByText("Exclusão concluída.")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("user-deletion-shredder-animation"),
+    ).not.toBeInTheDocument();
     expect(dropOracleUser).toHaveBeenCalledWith({
       username: "EMILIOR",
-      killSessions: false,
+      killSessions: true,
     });
     expect(
       within(progressDialog).getByRole("progressbar", {
