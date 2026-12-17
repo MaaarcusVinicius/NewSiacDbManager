@@ -47,6 +47,7 @@
     "allow-get-backup-restore-job",
     "allow-list-backup-restore-jobs",
     "allow-cancel-backup-restore-job",
+    "allow-dismiss-backup-restore-job",
     "allow-cancel-all-backup-restore-jobs",
     "allow-has-active-backup-restore-jobs",
     "allow-list-agenda-clients",

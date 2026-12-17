@@ -863,6 +863,10 @@ export function cancelBackupRestoreJob(jobId: string): Promise<BackupRestoreJobS
   return invokeBackend<BackupRestoreJobSnapshot>("cancel_backup_restore_job", { jobId });
 }
 
+export function dismissBackupRestoreJob(jobId: string): Promise<void> {
+  return invokeBackend<void>("dismiss_backup_restore_job", { jobId });
+}
+
 export function cancelAllBackupRestoreJobs(): Promise<boolean> {
   return invokeBackend<boolean>("cancel_all_backup_restore_jobs");
 }

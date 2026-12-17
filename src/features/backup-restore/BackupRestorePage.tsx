@@ -74,6 +74,9 @@ export function BackupRestorePage() {
   const loadCapabilities = useBackupRestoreStore((s) => s.loadCapabilities);
   const startJob = useBackupRestoreStore((s) => s.startJob);
   const cancelJob = useBackupRestoreStore((s) => s.cancelJob);
+  const dismissJob = useBackupRestoreStore((s) => s.dismissJob);
+
+  const [jobsError, setJobsError] = useState<string | null>(null);
 
   const [tab, setTab] = useState<Tab>("export");
   const [showUtilities, setShowUtilities] = useState(false);
@@ -482,6 +485,15 @@ export function BackupRestorePage() {
       if (!importDirectory || !importDumpName.trim() || !importLogName.trim()) { setImportError("Informe diretório Oracle e nomes de arquivo."); return false; }
     }
     return true;
+  }
+
+  async function handleDismissJob(jobId: string) {
+    setJobsError(null);
+    try {
+      await dismissJob(jobId);
+    } catch (error) {
+      setJobsError(normalizeIpcError(error));
+    }
   }
 
   async function handleImportClick() {
@@ -992,13 +1004,18 @@ export function BackupRestorePage() {
           <CardDescription>Jobs gerenciados pelo app (máx. 2 ativos). Saída sensível é redigida; erros Oracle são preservados.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
+          {jobsError ? (
+            <p className="text-sm text-destructive">{jobsError}</p>
+          ) : null}
           {jobs.length === 0 ? <p className="text-sm text-muted-foreground">Nenhum job nesta sessão.</p> : null}
           {jobs.map((job) => (
             <BackupRestoreJobCard
               key={job.jobId}
               job={job}
               onCancel={(jobId) => void cancelJob(jobId)}
-            />          ))}
+              onDismiss={handleDismissJob}
+            />
+          ))}
         </CardContent>
       </Card>
     </section>

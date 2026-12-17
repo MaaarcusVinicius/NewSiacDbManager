@@ -148,6 +148,15 @@ impl BackupRestoreManager {
             .snapshot(job_id)
     }
 
+    pub fn dismiss_job(&self, job_id: &str) -> Result<(), String> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .store
+            .dismiss_job(job_id)
+            .map_err(|error| error.to_string())
+    }
+
     pub fn has_active_jobs(&self) -> bool {
         self.inner
             .lock()

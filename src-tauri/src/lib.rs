@@ -496,6 +496,16 @@ fn backup_restore_cancel_ipc_error(error: String) -> IpcError {
     IpcError::new("BACKUP_RESTORE_CANCEL_FAILED")
 }
 
+fn backup_restore_dismiss_ipc_error(error: String) -> IpcError {
+    if error.contains("was not found") {
+        return IpcError::new("BACKUP_RESTORE_JOB_NOT_FOUND");
+    }
+    if error.contains("still active") {
+        return IpcError::new("BACKUP_RESTORE_JOB_ACTIVE");
+    }
+    IpcError::new("BACKUP_RESTORE_DISMISS_FAILED")
+}
+
 #[tauri::command]
 async fn get_backup_restore_capabilities(
     state: State<'_, AppState>,
@@ -629,6 +639,17 @@ async fn cancel_backup_restore_job(
         .backup_restore
         .cancel_job(&app, &job_id)
         .map_err(backup_restore_cancel_ipc_error)
+}
+
+#[tauri::command]
+async fn dismiss_backup_restore_job(
+    job_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), IpcError> {
+    state
+        .backup_restore
+        .dismiss_job(&job_id)
+        .map_err(backup_restore_dismiss_ipc_error)
 }
 #[tauri::command]
 async fn cancel_all_backup_restore_jobs(
@@ -1592,6 +1613,7 @@ pub fn run() {
             get_backup_restore_job,
             list_backup_restore_jobs,
             cancel_backup_restore_job,
+            dismiss_backup_restore_job,
             cancel_all_backup_restore_jobs,
             has_active_backup_restore_jobs,
             list_agenda_clients,
@@ -1635,7 +1657,7 @@ pub fn run() {
 mod tests {
     use super::{
         DbaCommandFailureLog, IpcError, backup_restore_cancel_ipc_error,
-        backup_restore_start_ipc_error,
+        backup_restore_dismiss_ipc_error, backup_restore_start_ipc_error,
     };
     use crate::application::{
         dba::{DbaApplicationError, OracleUserCreationProgress},
@@ -1837,6 +1859,25 @@ mod tests {
         assert_eq!(
             backup_restore_cancel_ipc_error("something else".to_owned()).code,
             "BACKUP_RESTORE_CANCEL_FAILED"
+        );
+    }
+
+    #[test]
+    fn backup_restore_dismiss_errors_map_to_specific_safe_codes() {
+        assert_eq!(
+            backup_restore_dismiss_ipc_error("job identifier was not found".to_owned()).code,
+            "BACKUP_RESTORE_JOB_NOT_FOUND"
+        );
+        assert_eq!(
+            backup_restore_dismiss_ipc_error(
+                "job is still active and cannot be dismissed".to_owned()
+            )
+            .code,
+            "BACKUP_RESTORE_JOB_ACTIVE"
+        );
+        assert_eq!(
+            backup_restore_dismiss_ipc_error("something else".to_owned()).code,
+            "BACKUP_RESTORE_DISMISS_FAILED"
         );
     }
 }
