@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   cancelBackupRestoreJob,
+  dismissBackupRestoreJob,
   getBackupRestoreCapabilities,
   listBackupRestoreJobs,
   startBackupRestoreJob,
@@ -13,6 +14,7 @@ import {
 
 vi.mock("@/infrastructure/tauri/commands", () => ({
   cancelBackupRestoreJob: vi.fn(),
+  dismissBackupRestoreJob: vi.fn(),
   getBackupRestoreCapabilities: vi.fn(),
   listBackupRestoreJobs: vi.fn(),
   startBackupRestoreJob: vi.fn(),
@@ -171,6 +173,44 @@ describe("backup-restore store", () => {
       expect(useBackupRestoreStore.getState().jobsById["br-1"]).toBeTruthy();
     });
     expect(listBackupRestoreJobs).toHaveBeenCalled();
+  });
+
+  it("dismisses a job from the local history only after backend confirmation", async () => {
+    const terminal = {
+      ...snapshot,
+      jobId: "br-2",
+      state: "failed" as const,
+      sequence: 3,
+    };
+    useBackupRestoreStore.setState({
+      jobsById: { "br-1": snapshot, "br-2": terminal },
+      jobOrder: ["br-2", "br-1"],
+      hydrated: true,
+    });
+    vi.mocked(dismissBackupRestoreJob).mockResolvedValue(undefined);
+
+    await useBackupRestoreStore.getState().dismissJob("br-2");
+
+    expect(dismissBackupRestoreJob).toHaveBeenCalledWith("br-2");
+    expect(useBackupRestoreStore.getState().jobsById["br-2"]).toBeUndefined();
+    expect(useBackupRestoreStore.getState().jobOrder).toEqual(["br-1"]);
+  });
+
+  it("keeps the job in the store when dismissal is rejected", async () => {
+    useBackupRestoreStore.setState({
+      jobsById: { "br-1": snapshot },
+      jobOrder: ["br-1"],
+      hydrated: true,
+    });
+    vi.mocked(dismissBackupRestoreJob).mockRejectedValue(
+      new Error("job is still active and cannot be dismissed"),
+    );
+
+    await expect(
+      useBackupRestoreStore.getState().dismissJob("br-1"),
+    ).rejects.toThrow("still active");
+    expect(useBackupRestoreStore.getState().jobsById["br-1"]).toEqual(snapshot);
+    expect(useBackupRestoreStore.getState().jobOrder).toEqual(["br-1"]);
   });
 
   it("a failed listen does not stick listening=true and can be retried", async () => {

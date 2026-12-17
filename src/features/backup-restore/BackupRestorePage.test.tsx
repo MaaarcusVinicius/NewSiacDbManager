@@ -7,7 +7,7 @@ import {
   useBackupRestoreStore,
 } from "@/stores/backup-restore-store";
 import { useOracleSessionStore } from "@/stores/oracle-session-store";
-import { jobCanBeCancelled, jobOccupiesSlot } from "./job-state";
+import { jobCanBeCancelled, jobCanBeDismissed, jobOccupiesSlot } from "./job-state";
 import { BackupRestorePage } from "./BackupRestorePage";
 
 const commandsMock = vi.hoisted(() => ({
@@ -25,6 +25,7 @@ const commandsMock = vi.hoisted(() => ({
   listTables: vi.fn(async (): Promise<unknown[]> => []),
   startJob: vi.fn(),
   cancelJob: vi.fn(),
+  dismissJob: vi.fn(async () => undefined),
   preview: vi.fn(async () => String.raw`C:\oracle\bin\exp.exe USERID=SIAC@//192.168.0.10:1521/ORCL`),
 }));
 
@@ -61,6 +62,7 @@ vi.mock("@/infrastructure/tauri/commands", () => ({
   listBackupRestoreTables: commandsMock.listTables,
   startBackupRestoreJob: commandsMock.startJob,
   cancelBackupRestoreJob: commandsMock.cancelJob,
+  dismissBackupRestoreJob: commandsMock.dismissJob,
   previewBackupRestoreCommand: commandsMock.preview,
 }));
 
@@ -129,6 +131,17 @@ describe("job slot semantics", () => {
     expect(jobOccupiesSlot("cancelled_confirmed")).toBe(false);
   });
 
+  it("does not expose close action for jobs that are still active/unconfirmed", () => {
+    expect(jobCanBeDismissed("starting")).toBe(false);
+    expect(jobCanBeDismissed("running")).toBe(false);
+    expect(jobCanBeDismissed("cancellation_requested")).toBe(false);
+    expect(jobCanBeDismissed("outcome_unconfirmed")).toBe(false);
+    expect(jobCanBeDismissed("success")).toBe(true);
+    expect(jobCanBeDismissed("completed_with_warnings")).toBe(true);
+    expect(jobCanBeDismissed("failed")).toBe(true);
+    expect(jobCanBeDismissed("cancelled_confirmed")).toBe(true);
+  });
+
   it("an unconfirmed job whose process already ended cannot be cancelled again", () => {
     expect(jobCanBeCancelled("outcome_unconfirmed")).toBe(false);
     expect(jobCanBeCancelled("running")).toBe(true);
@@ -150,6 +163,7 @@ describe("BackupRestorePage", () => {
     commandsMock.listSchemas.mockResolvedValue(["SIAC"]);
     commandsMock.listDirectories.mockResolvedValue([]);
     commandsMock.listJobs.mockResolvedValue([]);
+    commandsMock.dismissJob.mockResolvedValue(undefined);
     commandsMock.listTables.mockResolvedValue([]);
     commandsMock.preview.mockResolvedValue(
       String.raw`C:\oracle\bin\exp.exe USERID=SIAC@//192.168.0.10:1521/ORCL`,
@@ -622,5 +636,116 @@ describe("BackupRestorePage", () => {
     expect(exportAnimation.querySelector("svg")).toHaveClass(
       "library-transfer-animation-export",
     );
+  });
+
+  it("closes a terminal job from history but not active or unconfirmed jobs", async () => {
+    const user = userEvent.setup();
+    connectOracle();
+    useBackupRestoreStore.setState({
+      jobsById: {
+        "br-20": { ...snapshot, jobId: "br-20" },
+        "br-21": {
+          ...snapshot,
+          jobId: "br-21",
+          state: "outcome_unconfirmed",
+        },
+        "br-22": {
+          ...snapshot,
+          jobId: "br-22",
+          state: "failed",
+          diagnostic: {
+            code: "ORA-04091",
+            message: "ORA-04091: table SIAC.CAIXA_MOVTO is mutating",
+          },
+        },
+      },
+      jobOrder: ["br-20", "br-21", "br-22"],
+      hydrated: true,
+    });
+
+    render(<BackupRestorePage />);
+
+    const closeButton = await screen.findByRole("button", {
+      name: "Fechar job br-22",
+    });
+    expect(
+      screen.queryByRole("button", { name: "Fechar job br-20" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Fechar job br-21" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(closeButton);
+
+    await waitFor(() => {
+      expect(commandsMock.dismissJob).toHaveBeenCalledWith("br-22");
+    });
+    expect(commandsMock.dismissJob).toHaveBeenCalledWith("br-22");
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "Fechar job br-22" }),
+      ).not.toBeInTheDocument();
+    });
+  });
+
+  it("shows the current import table line in real time on an active job card", async () => {
+    connectOracle();
+    useBackupRestoreStore.setState({
+      jobsById: {
+        "br-30": {
+          ...snapshot,
+          jobId: "br-30",
+          stage: "output",
+          safeOutput:
+            '. . importing table                "ANTERIOR"          1 rows imported\n. . importing table               "NFE_HISTORICOXML"',
+        },
+      },
+      jobOrder: ["br-30"],
+      hydrated: true,
+    });
+
+    render(<BackupRestorePage />);
+
+    const line = await screen.findByText(
+      '. importing table "NFE_HISTORICOXML"',
+    );
+    expect(line).toHaveAttribute(
+      "title",
+      '. importing table "NFE_HISTORICOXML"',
+    );
+    expect(
+      screen.queryByText('. importing table "ANTERIOR"'),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows the current export table line in real time on an active job card", async () => {
+    connectOracle();
+    useBackupRestoreStore.setState({
+      jobsById: {
+        "br-31": {
+          ...snapshot,
+          jobId: "br-31",
+          operation: "export",
+          stage: "output",
+          safeOutput:
+            ". . exporting table                  ABREVIARENNER          0 rows exported\n. . exporting table               CTB_MOVIMENTO       1024 rows exported",
+        },
+      },
+      jobOrder: ["br-31"],
+      hydrated: true,
+    });
+
+    render(<BackupRestorePage />);
+
+    const line = await screen.findByText(
+      '. exporting table "CTB_MOVIMENTO"',
+    );
+    expect(line).toHaveAttribute(
+      "title",
+      '. exporting table "CTB_MOVIMENTO"',
+    );
+    expect(
+      screen.queryByText('. exporting table "ABREVIARENNER"'),
+    ).not.toBeInTheDocument();
   });
 });

@@ -301,6 +301,8 @@ pub enum JobRegistryError {
     JobIdExhausted,
     #[error("job identifier was not found")]
     UnknownJob,
+    #[error("job is still active and cannot be dismissed")]
+    JobNotTerminal,
     #[error("job state transition is invalid")]
     InvalidTransition,
 }
@@ -374,6 +376,21 @@ impl JobRegistry {
         self.jobs.get(job_id).copied()
     }
 
+    pub fn dismiss_terminal(&mut self, job_id: &str) -> Result<(), JobRegistryError> {
+        let state = self
+            .jobs
+            .get(job_id)
+            .copied()
+            .ok_or(JobRegistryError::UnknownJob)?;
+        if !state.is_terminal() {
+            return Err(JobRegistryError::JobNotTerminal);
+        }
+        self.jobs.remove(job_id);
+        self.terminal_history
+            .retain(|entry| entry.as_str() != job_id);
+        Ok(())
+    }
+
     pub fn active_count(&self) -> usize {
         self.active_job_count
     }
@@ -440,6 +457,20 @@ impl BackupRestoreJobStore {
         self.records
             .get(job_id)
             .map(|record| record.snapshot.clone())
+    }
+
+    pub fn dismiss_job(&mut self, job_id: &str) -> Result<(), JobRegistryError> {
+        let record = self
+            .records
+            .get(job_id)
+            .ok_or(JobRegistryError::UnknownJob)?;
+        if !record.snapshot.state.is_terminal() {
+            return Err(JobRegistryError::JobNotTerminal);
+        }
+        self.registry.dismiss_terminal(job_id)?;
+        self.records.remove(job_id);
+        self.order.retain(|entry| entry.as_str() != job_id);
+        Ok(())
     }
 
     pub fn snapshots(&self) -> Vec<BackupRestoreJobSnapshot> {
@@ -1220,6 +1251,69 @@ mod tests {
         assert_eq!(snapshot.state, JobState::OutcomeUnconfirmed);
         assert_eq!(store.active_count(), 1);
         assert!(snapshot.finished_at_unix_ms.is_none());
+    }
+
+    #[test]
+    fn job_store_dismisses_only_confirmed_terminal_jobs() {
+        let mut store = BackupRestoreJobStore::new();
+        let conn = ConnectionSnapshot {
+            generation: 1,
+            username: "U".into(),
+            server_ip: "127.0.0.1".into(),
+            service: "ORCL".into(),
+            port: 1521,
+        };
+        let job = store
+            .try_start(
+                BackupRestoreOperationKind::Import,
+                "classic".into(),
+                "SIAC".into(),
+                "*".into(),
+                conn,
+                1,
+            )
+            .unwrap();
+        let job_id = job.job_id;
+
+        assert_eq!(
+            store.dismiss_job(&job_id),
+            Err(JobRegistryError::JobNotTerminal)
+        );
+        store
+            .apply_state(&job_id, JobState::Running, "running", 2, None, None)
+            .unwrap();
+        assert_eq!(
+            store.dismiss_job(&job_id),
+            Err(JobRegistryError::JobNotTerminal)
+        );
+        store
+            .apply_state(
+                &job_id,
+                JobState::OutcomeUnconfirmed,
+                "outcome_unconfirmed",
+                3,
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            store.dismiss_job(&job_id),
+            Err(JobRegistryError::JobNotTerminal)
+        );
+        assert!(store.snapshot(&job_id).is_some());
+        assert_eq!(store.active_count(), 1);
+
+        store
+            .apply_state(&job_id, JobState::Failed, "failed", 4, None, None)
+            .unwrap();
+        store.dismiss_job(&job_id).unwrap();
+        assert!(store.snapshot(&job_id).is_none());
+        assert!(store.snapshots().is_empty());
+        assert_eq!(store.active_count(), 0);
+        assert_eq!(
+            store.dismiss_job(&job_id),
+            Err(JobRegistryError::UnknownJob)
+        );
     }
 }
 

@@ -44,6 +44,7 @@ fn main() {
             "get_backup_restore_job",
             "list_backup_restore_jobs",
             "cancel_backup_restore_job",
+            "dismiss_backup_restore_job",
             "cancel_all_backup_restore_jobs",
             "has_active_backup_restore_jobs",
             "list_agenda_clients",

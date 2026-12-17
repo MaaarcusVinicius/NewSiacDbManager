@@ -1,6 +1,7 @@
 ﻿import { create } from "zustand";
 import {
   cancelBackupRestoreJob,
+  dismissBackupRestoreJob,
   getBackupRestoreCapabilities,
   listBackupRestoreJobs,
   startBackupRestoreJob,
@@ -24,6 +25,7 @@ interface BackupRestoreState {
   loadCapabilities: () => Promise<void>;
   startJob: (request: StartBackupRestoreJobRequest) => Promise<BackupRestoreJobSnapshot>;
   cancelJob: (jobId: string) => Promise<void>;
+  dismissJob: (jobId: string) => Promise<void>;
   applyEvent: (event: BackupRestoreJobEventPayload) => void;
   beginListening: () => Promise<void>;
 }
@@ -136,6 +138,19 @@ export const useBackupRestoreStore = create<BackupRestoreState>((set, get) => ({
     set((state) => {
       const jobsById = { ...state.jobsById, [snapshot.jobId]: mergeSnapshot(state.jobsById[snapshot.jobId], snapshot) };
       return { jobsById, jobOrder: sortJobIds(jobsById) };
+    });
+  },
+
+  dismissJob: async (jobId) => {
+    await dismissBackupRestoreJob(jobId);
+    set((state) => {
+      if (!state.jobsById[jobId]) return state;
+      const jobsById = { ...state.jobsById };
+      delete jobsById[jobId];
+      return {
+        jobsById,
+        jobOrder: state.jobOrder.filter((entry) => entry !== jobId),
+      };
     });
   },
 

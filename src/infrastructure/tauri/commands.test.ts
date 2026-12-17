@@ -4,6 +4,7 @@ import {
   createOracleUser,
   connectSavedOracleConnection,
   deleteSavedOracleConnection,
+  dismissBackupRestoreJob,
   getCompanyFinancialMovements,
   getOracleDatafiles,
   getOracleInstanceInfo,
@@ -168,6 +169,16 @@ describe("backup/restore commands", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     useBackendActivityStore.setState({ pendingCount: 0 });
+  });
+
+  it("dismisses a terminal job by id", async () => {
+    vi.mocked(invoke).mockResolvedValue(undefined);
+
+    await dismissBackupRestoreJob("backup-restore-2");
+
+    expect(invoke).toHaveBeenCalledWith("dismiss_backup_restore_job", {
+      jobId: "backup-restore-2",
+    });
   });
 
   it("wraps the start-job arguments in the single `payload` key the Rust command expects", async () => {

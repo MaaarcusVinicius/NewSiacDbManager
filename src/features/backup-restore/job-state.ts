@@ -21,6 +21,16 @@ export function jobCanBeCancelled(state: BackupRestoreJobStateValue): boolean {
   );
 }
 
+/** Mirrors the backend `JobState::is_terminal`: only confirmed endings can be closed from history. */
+export function jobCanBeDismissed(state: BackupRestoreJobStateValue): boolean {
+  return (
+    state === "success" ||
+    state === "completed_with_warnings" ||
+    state === "failed" ||
+    state === "cancelled_confirmed"
+  );
+}
+
 const STATE_LABELS: Record<BackupRestoreJobStateValue, string> = {
   starting: "Iniciando",
   running: "Em execução",

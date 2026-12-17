@@ -167,7 +167,7 @@
 - Senha Oracle é digitada a cada operação, mantida apenas em memória controlada e nunca registrada em logs, auditoria, eventos, args ou comandos.
 - Execução sem shell: Rust inicia `exp/imp/expdp/impdp` diretamente com argumentos tipados/validados (allowlist de identificadores/nomes de arquivo/caminhos absolutos).
 - Uso pessoal, sem gate de verificação prévia por ferramenta: utilitário encontrado no `PATH` é usado diretamente, mas a senha só é enviada após banner + prompt exatos do utilitário correspondente; prompt ambíguo falha sem enviar segredo.
-- Cancelamento e fechamento: jobs podem ser cancelados por ID; ao fechar, o app solicita cancelamento e avisa. Resultado Data Pump não confirmado não é tratado como sucesso/cancelado.
+- Cancelamento e fechamento: jobs podem ser cancelados por ID; ao fechar, o app solicita cancelamento e avisa. Resultado Data Pump não confirmado não é tratado como sucesso/cancelado. Jobs terminais confirmados também podem ser descartados do histórico em memória pelo usuário (`dismiss_backup_restore_job`), sem apagar transcripts locais nem executar operação no Oracle; jobs ativos/`outcome_unconfirmed` são rejeitados pelo backend.
 - Auditoria local (`backup-restore-audit.jsonl`) contém apenas metadados (jobId, operação, usuário/schema, modo, resultado, timestamp) — sem senha, SQL, valores, args de credencial ou dados do banco.
 - Erros Oracle originais (`ORA-xxxxx` + mensagem) são preservados e exibidos ao usuário para cópia/diagnóstico.
 

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-dismiss-backup-restore-job"
+description = "Enables the dismiss_backup_restore_job command without any pre-configured scope."
+commands.allow = ["dismiss_backup_restore_job"]
+
+[[permission]]
+identifier = "deny-dismiss-backup-restore-job"
+description = "Denies the dismiss_backup_restore_job command without any pre-configured scope."
+commands.deny = ["dismiss_backup_restore_job"]

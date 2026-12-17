@@ -1,10 +1,15 @@
-import { useEffect, useState } from "react";
-import { FileText, Square } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { FileText, Square, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { BackupRestoreJobSnapshot } from "@/infrastructure/tauri/commands";
 import { JobLogPanel } from "./JobLogWindow";
-import { jobCanBeCancelled, jobStateLabel } from "./job-state";
+import { extractJobProgressLine } from "./job-progress-line";
+import {
+  jobCanBeCancelled,
+  jobCanBeDismissed,
+  jobStateLabel,
+} from "./job-state";
 import { openJobLogWindow } from "./job-log-window";
 import { LibraryTransferAnimation } from "./LibraryTransferAnimation";
 
@@ -36,18 +41,28 @@ function formatElapsed(ms: number): string {
 interface BackupRestoreJobCardProps {
   job: BackupRestoreJobSnapshot;
   onCancel: (jobId: string) => void;
+  onDismiss: (jobId: string) => Promise<void> | void;
 }
 
-export function BackupRestoreJobCard({ job, onCancel }: BackupRestoreJobCardProps) {
+export function BackupRestoreJobCard({
+  job,
+  onCancel,
+  onDismiss,
+}: BackupRestoreJobCardProps) {
   // Fallback only: shown when a detached Tauri window cannot be created
   // (plain browser dev). Never modal — the app stays operable behind it.
   const [logPanelOpen, setLogPanelOpen] = useState(false);
   const [openingLog, setOpeningLog] = useState(false);
+  const [dismissing, setDismissing] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const isLive =
     job.state === "starting" ||
     job.state === "running" ||
     job.state === "cancellation_requested";
+  const progressLine = useMemo(
+    () => (isLive ? extractJobProgressLine(job.safeOutput) : null),
+    [isLive, job.safeOutput],
+  );
 
   useEffect(() => {
     if (!isLive) return;
@@ -57,6 +72,15 @@ export function BackupRestoreJobCard({ job, onCancel }: BackupRestoreJobCardProp
 
   const elapsedMs = Math.max(0, nowMs - job.startedAtUnixMs);
   const progressPercent = job.progressPercent ?? null;
+
+  const dismiss = async () => {
+    setDismissing(true);
+    try {
+      await onDismiss(job.jobId);
+    } finally {
+      setDismissing(false);
+    }
+  };
 
   const openLog = async () => {
     setOpeningLog(true);
@@ -73,7 +97,7 @@ export function BackupRestoreJobCard({ job, onCancel }: BackupRestoreJobCardProp
   return (
     <div className="rounded-[var(--radius-surface)] border p-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="space-y-1">
+        <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-medium">
               {job.operation === "export" ? "Exportação" : "Restauração"}
@@ -136,6 +160,14 @@ export function BackupRestoreJobCard({ job, onCancel }: BackupRestoreJobCardProp
                     )}`
                   : ""}
               </p>
+              {progressLine ? (
+                <p
+                  className="max-w-full truncate font-mono text-xs text-muted-foreground"
+                  title={progressLine}
+                >
+                  {progressLine}
+                </p>
+              ) : null}
             </div>
           ) : null}
         </div>
@@ -149,6 +181,18 @@ export function BackupRestoreJobCard({ job, onCancel }: BackupRestoreJobCardProp
                 disabled={openingLog}
               >
                 <FileText className="size-3.5" /> Ver log
+              </Button>
+            ) : null}
+            {jobCanBeDismissed(job.state) ? (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void dismiss()}
+                disabled={dismissing}
+                aria-label={`Fechar job ${job.jobId}`}
+                title="Fechar e remover do histórico"
+              >
+                <X className="size-3.5" /> Fechar
               </Button>
             ) : null}
             {jobCanBeCancelled(job.state) ? (
