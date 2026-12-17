@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-preview-company-transfer"
+description = "Enables the preview_company_transfer command without any pre-configured scope."
+commands.allow = ["preview_company_transfer"]
+
+[[permission]]
+identifier = "deny-preview-company-transfer"
+description = "Denies the preview_company_transfer command without any pre-configured scope."
+commands.deny = ["preview_company_transfer"]
