@@ -200,6 +200,24 @@ fn constraint_set_sql(table_name: &str, constraint_name: &str, enabled: bool) ->
     )
 }
 
+/// Orders constraints so dependency-sensitive DDL succeeds: when disabling,
+/// foreign keys (`R`) must be disabled before the parent keys (`P`/`U`) they
+/// reference; when enabling, parent keys must be enabled first. The original
+/// relative order is preserved within each group.
+fn ordered_constraints_for_transition(
+    constraints: &[DatabaseConstraintInfo],
+    enabled: bool,
+) -> Vec<&DatabaseConstraintInfo> {
+    let (foreign_keys, other_constraints): (Vec<_>, Vec<_>) = constraints
+        .iter()
+        .partition(|constraint| constraint.constraint_type == "R");
+    if enabled {
+        other_constraints.into_iter().chain(foreign_keys).collect()
+    } else {
+        foreign_keys.into_iter().chain(other_constraints).collect()
+    }
+}
+
 fn load_database_objects(
     connection: &oracle::Connection,
     map_error: fn(oracle::Error) -> CompanyOperationsRepositoryError,
@@ -3574,7 +3592,7 @@ impl CompanyOperationsRepository for OracleProductRepository {
                 });
             }
 
-            for constraint in &objects.constraints {
+            for constraint in ordered_constraints_for_transition(&objects.constraints, enabled) {
                 if constraint.status == desired_status {
                     continue;
                 }
@@ -4212,6 +4230,62 @@ mod tests {
         assert_eq!(
             super::constraint_set_sql("TAB_A", "FK_X", true),
             "ALTER TABLE \"TAB_A\" ENABLE CONSTRAINT \"FK_X\""
+        );
+    }
+
+    #[test]
+    fn constraint_transition_orders_foreign_keys_around_parent_keys() {
+        use crate::application::company_operations::DatabaseConstraintInfo;
+
+        let constraints = vec![
+            DatabaseConstraintInfo {
+                name: "PK_A".to_owned(),
+                table_name: "A".to_owned(),
+                constraint_type: "P".to_owned(),
+                status: "ENABLED".to_owned(),
+            },
+            DatabaseConstraintInfo {
+                name: "FK_B_A".to_owned(),
+                table_name: "B".to_owned(),
+                constraint_type: "R".to_owned(),
+                status: "ENABLED".to_owned(),
+            },
+            DatabaseConstraintInfo {
+                name: "CK_A".to_owned(),
+                table_name: "A".to_owned(),
+                constraint_type: "C".to_owned(),
+                status: "ENABLED".to_owned(),
+            },
+            DatabaseConstraintInfo {
+                name: "U_A2".to_owned(),
+                table_name: "A".to_owned(),
+                constraint_type: "U".to_owned(),
+                status: "ENABLED".to_owned(),
+            },
+            DatabaseConstraintInfo {
+                name: "FK_C_A".to_owned(),
+                table_name: "C".to_owned(),
+                constraint_type: "R".to_owned(),
+                status: "ENABLED".to_owned(),
+            },
+        ];
+
+        let disable_order = super::ordered_constraints_for_transition(&constraints, false)
+            .into_iter()
+            .map(|constraint| constraint.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            disable_order,
+            vec!["FK_B_A", "FK_C_A", "PK_A", "CK_A", "U_A2"]
+        );
+
+        let enable_order = super::ordered_constraints_for_transition(&constraints, true)
+            .into_iter()
+            .map(|constraint| constraint.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            enable_order,
+            vec!["PK_A", "CK_A", "U_A2", "FK_B_A", "FK_C_A"]
         );
     }
 
