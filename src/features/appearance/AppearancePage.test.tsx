@@ -104,6 +104,15 @@ describe("AppearancePage", () => {
     expect(window.localStorage.getItem(FONT_STORAGE_KEY)).toBe(DEFAULT_FONT_ID);
   });
 
+  it("shows Inter as the SIAC theme font", async () => {
+    const user = userEvent.setup();
+    render(<AppearancePage />);
+
+    await user.click(screen.getByRole("button", { name: /Fonte do tema/i }));
+
+    expect(screen.getByText("Tema · Inter")).toBeInTheDocument();
+  });
+
   it("selects and persists the dark mode", async () => {
     const user = userEvent.setup();
     render(<AppearancePage />);

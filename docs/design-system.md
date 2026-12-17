@@ -2,11 +2,17 @@
 
 ## Origem
 
-- A paleta e a tipografia do tema **SIAC** vieram do projeto de referência
-  `faturamento-mensal` (`siac.css` e `fluxo.css`).
+- A paleta e a tipografia do tema **SIAC** foram reestilizadas a partir da
+  identidade visual da marca **SIAC Sistemas** (logomarca): azul-marinho como
+  base institucional, ciano e turquesa como cores de identidade e destaque,
+  gradientes moderados e tipografia sem serifa **Inter** como fonte do tema.
+- O tema SIAC tem duas variantes: **Escuro** fiel à especificação da marca e
+  **Claro** como derivação clara coerente, mantendo o alternador claro/escuro
+  funcional.
 - Os demais estilos são os presets embutidos do editor
   [tweakcn](https://tweakcn.com/editor/theme): 42 temas + o tema **Shadcn
-  Default**, incluindo **Supabase**.
+  Default**, incluindo **Supabase**. Eles não são afetados pelas regras
+  exclusivas do tema SIAC.
 
 ## Temas disponíveis
 
@@ -26,25 +32,26 @@ SIAC continua sendo o padrão do produto.
 ## Raios e formas
 
 Os raios dos controles são centralizados em `src/styles/index.css` e derivados
-do token `--radius` do tema. Assim, campos e botões ficam mais arredondados sem
-deixar de acompanhar o estilo selecionado.
+do token `--radius` do tema. Nos demais temas eles acompanham o `--radius` do
+preset (com pisos de arredondamento); no tema SIAC valem os raios da marca:
+`8 px` em botões/campos, `12 px` em cartões e `16 px` em painéis/toasts.
 
-| Token | Uso | Mínimo |
-|---|---|---:|
-| `--radius-control` | Botões, campos, alternadores e controles compactos | 12 px |
-| `--radius-surface` | Cartões, painéis, diálogos e estados vazios | 14 px |
-| `--radius-toast` | Notificações toast | 20 px |
+| Token | Uso | SIAC | Demais temas (mínimo) |
+|---|---|---:|---:|
+| `--radius-control` | Botões, campos, alternadores e controles compactos | 8 px | 12 px |
+| `--radius-surface` | Cartões, painéis, diálogos e estados vazios | 12 px | 14 px |
+| `--radius-toast` | Notificações toast | 16 px | 20 px |
 
 ## Arquivos
 
 | Arquivo | Papel |
 |---|---|
-| `src/styles/index.css` | Tokens base do SIAC, fontes, mapeamentos do Tailwind e estilos gerais |
+| `src/styles/index.css` | Tokens base do SIAC, fontes, mapeamentos do Tailwind, estilos gerais e efeitos escopados `html[data-theme="siac"]` |
 | `src/styles/themes.css` | Blocos `html[data-theme="..."]` e `.dark` de todos os temas, além das variáveis de prévia |
 | `src/features/appearance/themes.ts` | Metadados dos temas: id, nome, fonte e cor de fundo |
 | `src/features/appearance/theme-preferences.ts` | Leitura, aplicação e persistência do tema |
 | `scripts/generate-tweakcn-themes.mjs` | Gerador dos dois arquivos acima a partir do tweakcn |
-| `docs/email-design-system.md` | Padrão visual dos e-mails transacionais (tokens derivados desta paleta, componentes e regras de compatibilidade) |
+| `docs/email-design-system.md` | Padrão visual dos e-mails transacionais (tokens próprios fixos, independentes do tema, componentes e regras de compatibilidade) |
 
 ## Como o tema é aplicado
 
@@ -68,23 +75,76 @@ Preferências persistidas em `localStorage`:
 
 ## Paleta padrão SIAC
 
+### Cores da marca
+
+| Token | Hex | Aplicação |
+|---|---|---|
+| Brand Navy | `#082144` | Fundo institucional e sidebar |
+| Brand Blue | `#092d4f` | Superfícies e cartões |
+| Brand Petroleum | `#093a59` | Superfícies secundárias e elevadas |
+| Brand Ocean | `#06779b` | Identidade e ações no modo claro |
+| Brand Cyan | `#069ab1` | Destaques principais, foco e ações no escuro |
+| Brand Turquoise | `#26b3c9` | Interações, hover e realces |
+| Brand Intermediate | `#0b5170` | Bordas, contornos e estados intermediários |
+| Brand Light | `#88c5db` | Texto secundário e elementos sutis |
+| Brand White | `#f0fafd` | Texto sobre fundos escuros |
+| Brand Muted | `#657c91` | Tom auxiliar de menor ênfase |
+
+Os tokens da marca também ficam disponíveis em `html[data-theme="siac"]` como
+`--siac-navy`, `--siac-blue`, `--siac-petroleum`, `--siac-ocean`,
+`--siac-cyan`, `--siac-turquoise`, `--siac-intermediate`, `--siac-light`,
+`--siac-white` e `--siac-muted`, além dos gradientes `--siac-bg-gradient`,
+`--siac-brand-gradient` e `--siac-accent-gradient`. O texto secundário usa
+`--muted-foreground: #88c5db` no escuro e `#526b80` no claro para manter
+contraste suficiente de leitura; `#657c91` permanece como tom auxiliar.
+
+### Tema SIAC — modo Escuro (fiel à marca)
+
 | Token | Hex | Uso |
 |---|---|---|
-| `--background` | `#f3f6f8` | Fundo geral |
-| `--foreground` | `#24303d` | Texto principal |
+| `--background` | `#082144` | Fundo geral (com gradiente institucional) |
+| `--foreground` | `#f0fafd` | Texto principal |
+| `--card` | `#092d4f` | Superfícies e cartões |
+| `--popover` | `#093a59` | Superfícies elevadas e menus |
+| `--primary` | `#069ab1` | Ações principais e links |
+| `--primary-foreground` | `#f0fafd` | Texto sobre ação principal |
+| `--secondary` | `#093a59` | Seleção e superfícies secundárias |
+| `--muted` | `#0b3554` | Faixas alternadas e hover |
+| `--muted-foreground` | `#88c5db` | Texto secundário |
+| `--accent` | `#26b3c9` | Destaques e indicadores |
+| `--accent-foreground` | `#082144` | Texto sobre destaque |
+| `--destructive` | `#f87171` | Erros |
+| `--border` / `--input` | `#0b5170` | Bordas, divisores e contornos |
+| `--ring` | `#069ab1` | Foco |
+| `--sidebar` | `#082144` | Sidebar |
+| `--sidebar-foreground` | `#88c5db` | Texto padrão da navegação |
+| `--sidebar-primary` | `#26b3c9` | Destaque e indicador ativo |
+| `--sidebar-accent` | `#093a59` | Fundo do item ativo/hover |
+| `--sidebar-accent-foreground` | `#26b3c9` | Texto do item ativo |
+
+### Tema SIAC — modo Claro (derivado da marca)
+
+| Token | Hex | Uso |
+|---|---|---|
+| `--background` | `#f0fafd` | Fundo geral (gradiente claro azulado) |
+| `--foreground` | `#082144` | Texto principal |
 | `--card` | `#ffffff` | Superfícies e cartões |
-| `--primary` | `#006779` | Ações principais e links |
-| `--secondary` | `#dee9f3` | Seleção e ícones de apoio |
-| `--muted` | `#f7f9fa` | Faixas alternadas e hover |
-| `--muted-foreground` | `#5f6a76` | Texto secundário |
-| `--accent` | `#8be8cf` | Destaques e indicadores |
-| `--accent-foreground` | `#14383d` | Texto sobre destaque |
-| `--destructive` | `#ad3333` | Erros |
-| `--border` | `#cad2d9` | Bordas e divisores |
-| `--input` | `#79828a` | Contorno de campos |
-| `--sidebar` | `#24303d` | Sidebar |
-| `--sidebar-primary` | `#8be8cf` | Destaque na sidebar |
-| `--sidebar-accent` | `#334553` | Hover e item ativo |
+| `--primary` | `#06779b` | Ações principais e links |
+| `--primary-foreground` | `#f0fafd` | Texto sobre ação principal |
+| `--secondary` | `#dceef6` | Seleção e superfícies secundárias |
+| `--muted` | `#e6f4f9` | Faixas alternadas e hover |
+| `--muted-foreground` | `#526b80` | Texto secundário |
+| `--accent` | `#26b3c9` | Destaques e indicadores |
+| `--accent-foreground` | `#082144` | Texto sobre destaque |
+| `--destructive` | `#b42318` | Erros |
+| `--border` | `#c0dce8` | Bordas e divisores |
+| `--input` | `#5e8fa8` | Contorno de campos |
+| `--ring` | `#069ab1` | Foco |
+| `--sidebar` | `#082144` | Sidebar (sempre navy) |
+| `--sidebar-foreground` | `#88c5db` | Texto padrão da navegação |
+| `--sidebar-primary` | `#26b3c9` | Destaque e indicador ativo |
+| `--sidebar-accent` | `#093a59` | Fundo do item ativo/hover |
+| `--sidebar-accent-foreground` | `#26b3c9` | Texto do item ativo |
 
 Tokens semânticos globais (definidos em `src/styles/index.css`, independentes
 do tema): `--warning` (`#b45309` claro / `#fbbf24` escuro) e `--success`
@@ -93,7 +153,7 @@ do tema): `--warning` (`#b45309` claro / `#fbbf24` escuro) e `--success`
 vez de paletas fixas do Tailwind. Utilitários `font-mono` usam
 `--theme-font-mono` do tema ativo.
 
-Os demais temas estão em `src/styles/themes.css`.
+Os demais temas estão em `src/styles/themes.css` e permanecem inalterados.
 
 A sidebar usa fundo translúcido derivado de `--sidebar` (`.app-sidebar` em
 `src/styles/index.css`, com `backdrop-filter: blur`) e leve brilho superior em
@@ -102,17 +162,28 @@ de navegação (`.sidebar-nav-item`) têm uma faixa de luz que varre o item no
 hover/foco, glow suave com `--sidebar-primary`/`--sidebar-ring` e leve
 deslocamento do ícone; com `prefers-reduced-motion`, a animação é desligada.
 
+No tema SIAC, regras escopadas a `html[data-theme="siac"]` aplicam a assinatura
+da marca sem afetar outros temas: gradiente de fundo e linha em gradiente no
+cabeçalho, sidebar navy com grade/glow em ciano e indicador ativo em gradiente,
+cartões com borda/`shadow` da marca, campos com fundo `--card` e foco em ciano,
+botões primários com hover turquesa, botões secundários (outline) com borda
+oceano, seleção de texto em turquesa e backdrop de diálogo em azul-marinho.
+
 ## Tipografia
 
-A fonte padrão é `Segoe UI`, definida por `--font-app: var(--font-segoe-ui)`.
-As opções são:
+A fonte padrão do aplicativo (preferência global) é `Segoe UI`, definida por
+`--font-app: var(--font-segoe-ui)`. No tema **SIAC**, a fonte do tema
+(`--theme-font-sans`) é **Inter**, recomendada pela identidade da marca. Para
+usá-la, selecione a opção **Fonte do tema** em Aparência; os demais temas
+mantêm suas próprias fontes de tema e a preferência global não muda. As opções
+são:
 
 - Segoe UI (padrão)
 - DM Sans
 - DM Mono
 - Georgia
 - Verdana
-- **Fonte do tema**: usa `--theme-font-sans` do tema selecionado
+- **Fonte do tema**: usa `--theme-font-sans` do tema selecionado (no SIAC, Inter)
 
 Fontes empacotadas no aplicativo: **DM Sans**, **Inter**, **Outfit** e
 **DM Mono**. Segoe UI, Georgia e Verdana são fontes do sistema. Temas que usam

@@ -13,10 +13,10 @@ export const appThemes = [
   {
     id: "siac",
     label: "SIAC",
-    fontSans: "\"Segoe UI\", \"Segoe UI Variable Text\", Arial, sans-serif",
-    fontLabel: "Segoe UI",
-    lightBackground: "#f3f6f8",
-    darkBackground: "#172b37",
+    fontSans: "\"Inter Variable\", Inter, sans-serif",
+    fontLabel: "Inter",
+    lightBackground: "#f0fafd",
+    darkBackground: "#082144",
   },
   {
     id: "shadcn-default",

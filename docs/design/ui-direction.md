@@ -18,10 +18,10 @@
 
 ## Sistema visual
 
-- **Tipografia:** Segoe UI (padrão do tema SIAC, via `--font-app`) para a interface; utilitários `font-mono` usam a fonte mono do tema (`--theme-font-mono`). Rótulos técnicos (`.technical-label`) seguem a fonte da interface com numerais tabulares. Em caso de conflito, prevalece `docs/design-system.md`.
-- **Paleta:** tokens do tema ativo (padrão SIAC: teal `#006779`, destaque `#8be8cf`, sidebar `#24303d` e superfícies claras) e tokens semânticos globais `--success`, `--warning` e `--destructive`.
-- **Composição:** trilho lateral escuro, área de trabalho espaçosa e painéis com contornos finos.
-- **Movimento:** restrito a estados de interação e ao indicador de atualização; sem animação decorativa.
+- **Tipografia:** Segoe UI é a preferência global padrão (`--font-app`); no tema SIAC, a fonte do tema (`--theme-font-sans`) é Inter, acessível pela opção "Fonte do tema". Utilitários `font-mono` usam a fonte mono do tema (`--theme-font-mono`). Rótulos técnicos (`.technical-label`) seguem a fonte da interface com numerais tabulares. Em caso de conflito, prevalece `docs/design-system.md`.
+- **Paleta:** tokens do tema ativo; o padrão SIAC usa a identidade da marca — azul-marinho `#082144`, ciano `#069ab1`, turquesa `#26b3c9` e superfícies `#092d4f`/`#093a59` no escuro, com derivação clara azulada no modo claro — além dos tokens semânticos globais `--success`, `--warning` e `--destructive`.
+- **Composição:** trilho lateral sempre navy (`#082144`) com grade de calibração e indicador ativo em gradiente ciano/turquesa, área de trabalho espaçosa (gradiente institucional no escuro) e painéis com contornos finos e raios de 8/12/16 px no SIAC.
+- **Movimento:** restrito a estados de interação (150–200 ms) e ao indicador de atualização; sem animação decorativa.
 - **Acessibilidade:** navegação por botões semânticos, foco visível, mensagens com `role` apropriado e respeito ao fluxo de leitura.
 
 ## Âncora de diferenciação

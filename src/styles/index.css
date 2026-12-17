@@ -31,60 +31,60 @@
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 
-  --radius: 0.75rem;
+  --radius: 0.5rem;
   --spacing: 0.25rem;
-  --background: #f3f6f8;
-  --foreground: #24303d;
+  --background: #f0fafd;
+  --foreground: #082144;
   --card: #ffffff;
-  --card-foreground: #24303d;
+  --card-foreground: #082144;
   --popover: #ffffff;
-  --popover-foreground: #24303d;
-  --primary: #006779;
-  --primary-foreground: #ffffff;
-  --secondary: #dee9f3;
-  --secondary-foreground: #24303d;
-  --muted: #f7f9fa;
-  --muted-foreground: #5f6a76;
-  --accent: #8be8cf;
-  --accent-foreground: #14383d;
-  --destructive: #ad3333;
-  --destructive-foreground: #ffffff;
+  --popover-foreground: #082144;
+  --primary: #06779b;
+  --primary-foreground: #f0fafd;
+  --secondary: #dceef6;
+  --secondary-foreground: #082144;
+  --muted: #e6f4f9;
+  --muted-foreground: #526b80;
+  --accent: #26b3c9;
+  --accent-foreground: #082144;
+  --destructive: #b42318;
+  --destructive-foreground: #f0fafd;
   --warning: #b45309;
   --success: #047857;
-  --border: #cad2d9;
-  --input: #79828a;
-  --ring: #006779;
-  --chart-1: #006779;
-  --chart-2: #8be8cf;
-  --chart-3: #d7f3e2;
-  --chart-4: #dee9f3;
-  --chart-5: #ad3333;
-  --sidebar: #24303d;
-  --sidebar-foreground: #f3f6f8;
-  --sidebar-primary: #8be8cf;
-  --sidebar-primary-foreground: #14383d;
-  --sidebar-accent: #334553;
-  --sidebar-accent-foreground: #ffffff;
-  --sidebar-border: #3f505d;
-  --sidebar-ring: #8be8cf;
-  --shadow-2xs: 0px 1px 3px 0px color-mix(in srgb, #000000 5%, transparent);
-  --shadow-xs: 0px 1px 3px 0px color-mix(in srgb, #000000 5%, transparent);
+  --border: #c0dce8;
+  --input: #5e8fa8;
+  --ring: #069ab1;
+  --chart-1: #06779b;
+  --chart-2: #069ab1;
+  --chart-3: #26b3c9;
+  --chart-4: #88c5db;
+  --chart-5: #b42318;
+  --sidebar: #082144;
+  --sidebar-foreground: #88c5db;
+  --sidebar-primary: #26b3c9;
+  --sidebar-primary-foreground: #082144;
+  --sidebar-accent: #093a59;
+  --sidebar-accent-foreground: #26b3c9;
+  --sidebar-border: #0b5170;
+  --sidebar-ring: #26b3c9;
+  --shadow-2xs: 0px 4px 12px -4px color-mix(in srgb, #082144 8%, transparent);
+  --shadow-xs: 0px 4px 12px -4px color-mix(in srgb, #082144 8%, transparent);
   --shadow-sm:
-    0px 1px 3px 0px color-mix(in srgb, #000000 10%, transparent),
-    0px 1px 4px 0px color-mix(in srgb, #000000 10%, transparent);
+    0px 4px 12px -4px color-mix(in srgb, #082144 16%, transparent),
+    0px 3px 13px -4px color-mix(in srgb, #082144 16%, transparent);
   --shadow:
-    0px 1px 3px 0px color-mix(in srgb, #000000 10%, transparent),
-    0px 1px 4px 0px color-mix(in srgb, #000000 10%, transparent);
+    0px 4px 12px -4px color-mix(in srgb, #082144 16%, transparent),
+    0px 3px 13px -4px color-mix(in srgb, #082144 16%, transparent);
   --shadow-md:
-    0px 1px 3px 0px color-mix(in srgb, #000000 10%, transparent),
-    0px 2px 4px 0px color-mix(in srgb, #000000 10%, transparent);
+    0px 4px 12px -4px color-mix(in srgb, #082144 16%, transparent),
+    0px 5px 13px -4px color-mix(in srgb, #082144 16%, transparent);
   --shadow-lg:
-    0px 1px 3px 0px color-mix(in srgb, #000000 10%, transparent),
-    0px 4px 6px 0px color-mix(in srgb, #000000 10%, transparent);
+    0px 4px 12px -4px color-mix(in srgb, #082144 16%, transparent),
+    0px 7px 15px -4px color-mix(in srgb, #082144 16%, transparent);
   --shadow-xl:
-    0px 1px 3px 0px color-mix(in srgb, #000000 10%, transparent),
-    0px 8px 10px 0px color-mix(in srgb, #000000 10%, transparent);
-  --shadow-2xl: 0px 9px 11px 0px color-mix(in srgb, #000000 15%, transparent);
+    0px 4px 12px -4px color-mix(in srgb, #082144 16%, transparent),
+    0px 11px 19px -4px color-mix(in srgb, #082144 16%, transparent);
+  --shadow-2xl: 0px 12px 20px -4px color-mix(in srgb, #082144 24%, transparent);
 }
 
 html[data-app-font="segoe-ui"] {
@@ -136,40 +136,117 @@ html[data-app-font="theme"] {
 }
 
 .dark {
-  --background: #172b37;
-  --foreground: #edf6f7;
-  --card: #1f3441;
-  --card-foreground: #edf6f7;
-  --popover: #1f3441;
-  --popover-foreground: #edf6f7;
-  --primary: #8be8cf;
-  --primary-foreground: #14383d;
-  --secondary: #243b48;
-  --secondary-foreground: #edf6f7;
-  --muted: #20323c;
-  --muted-foreground: #b8c7d0;
-  --accent: #2f4a57;
-  --accent-foreground: #edf6f7;
-  --destructive: #e07a7a;
-  --destructive-foreground: #14383d;
+  --background: #082144;
+  --foreground: #f0fafd;
+  --card: #092d4f;
+  --card-foreground: #f0fafd;
+  --popover: #093a59;
+  --popover-foreground: #f0fafd;
+  --primary: #069ab1;
+  --primary-foreground: #f0fafd;
+  --secondary: #093a59;
+  --secondary-foreground: #f0fafd;
+  --muted: #0b3554;
+  --muted-foreground: #88c5db;
+  --accent: #26b3c9;
+  --accent-foreground: #082144;
+  --destructive: #f87171;
+  --destructive-foreground: #082144;
   --warning: #fbbf24;
   --success: #34d399;
-  --border: #30414e;
-  --input: #3a4b58;
-  --ring: #8be8cf;
-  --chart-1: #8be8cf;
-  --chart-2: #006779;
-  --chart-3: #d7f3e2;
-  --chart-4: #dee9f3;
-  --chart-5: #e07a7a;
-  --sidebar: #111f28;
-  --sidebar-foreground: #edf6f7;
-  --sidebar-primary: #8be8cf;
-  --sidebar-primary-foreground: #14383d;
-  --sidebar-accent: #1f3441;
-  --sidebar-accent-foreground: #edf6f7;
-  --sidebar-border: #30414e;
-  --sidebar-ring: #8be8cf;
+  --border: #0b5170;
+  --input: #0b5170;
+  --ring: #069ab1;
+  --chart-1: #26b3c9;
+  --chart-2: #069ab1;
+  --chart-3: #06779b;
+  --chart-4: #88c5db;
+  --chart-5: #f87171;
+  --sidebar: #082144;
+  --sidebar-foreground: #88c5db;
+  --sidebar-primary: #26b3c9;
+  --sidebar-primary-foreground: #082144;
+  --sidebar-accent: #093a59;
+  --sidebar-accent-foreground: #26b3c9;
+  --sidebar-border: #0b5170;
+  --sidebar-ring: #26b3c9;
+}
+
+/* Identidade visual SIAC — tokens e regras aplicados somente ao tema SIAC. */
+html[data-theme="siac"] {
+  --radius-control: 0.5rem;
+  --radius-surface: 0.75rem;
+  --radius-toast: 1rem;
+  --siac-navy: #082144;
+  --siac-blue: #092d4f;
+  --siac-petroleum: #093a59;
+  --siac-ocean: #06779b;
+  --siac-cyan: #069ab1;
+  --siac-turquoise: #26b3c9;
+  --siac-intermediate: #0b5170;
+  --siac-light: #88c5db;
+  --siac-white: #f0fafd;
+  --siac-muted: #657c91;
+  --siac-bg-gradient: linear-gradient(
+    115deg,
+    #f0fafd 0%,
+    #e6f4f9 48%,
+    #d7edf5 100%
+  );
+  --siac-brand-gradient: linear-gradient(
+    135deg,
+    #06779b 0%,
+    #069ab1 52%,
+    #26b3c9 100%
+  );
+  --siac-accent-gradient: linear-gradient(135deg, #069ab1 0%, #26b3c9 100%);
+  --siac-card-shadow: 0 10px 28px -24px
+    color-mix(in srgb, #082144 32%, transparent);
+  --siac-placeholder: #526b80;
+  --siac-outline-border: #06779b;
+  --siac-outline-text: #0b5170;
+  --siac-outline-hover-bg: color-mix(in oklab, #26b3c9 10%, transparent);
+  --siac-outline-hover-text: #06779b;
+  --siac-ghost-text: #06779b;
+  --siac-ghost-hover-text: #0b5170;
+  --siac-header-bg: color-mix(in oklab, #f0fafd 82%, transparent);
+  --siac-header-border: color-mix(in oklab, #26b3c9 22%, #c0dce8);
+  --siac-sidebar-start: #082144;
+  --siac-sidebar-end: #061a38;
+  --siac-sidebar-glow: color-mix(in oklab, #069ab1 18%, transparent);
+  --siac-grid-line: color-mix(in oklab, #26b3c9 9%, transparent);
+  --siac-selection-bg: #26b3c9;
+  --siac-selection-fg: #082144;
+  --siac-dialog-backdrop: color-mix(in oklab, #082144 60%, transparent);
+  color-scheme: light;
+}
+
+html[data-theme="siac"].dark {
+  --siac-bg-gradient: linear-gradient(
+    115deg,
+    #082144 0%,
+    #092d4f 48%,
+    #093a59 100%
+  );
+  --siac-card-shadow: 0 18px 42px -32px
+    color-mix(in srgb, #010b18 85%, transparent);
+  --siac-placeholder: #88c5db;
+  --siac-outline-border: #06779b;
+  --siac-outline-text: #88c5db;
+  --siac-outline-hover-bg: color-mix(in oklab, #069ab1 22%, transparent);
+  --siac-outline-hover-text: #26b3c9;
+  --siac-ghost-text: #069ab1;
+  --siac-ghost-hover-text: #26b3c9;
+  --siac-header-bg: color-mix(in oklab, #082144 76%, transparent);
+  --siac-header-border: color-mix(in oklab, #26b3c9 24%, #0b5170);
+  --siac-sidebar-start: #082144;
+  --siac-sidebar-end: #061a38;
+  --siac-sidebar-glow: color-mix(in oklab, #069ab1 28%, transparent);
+  --siac-grid-line: color-mix(in oklab, #26b3c9 10%, transparent);
+  --siac-selection-bg: #26b3c9;
+  --siac-selection-fg: #082144;
+  --siac-dialog-backdrop: color-mix(in oklab, #020b18 72%, transparent);
+  color-scheme: dark;
 }
 
 @theme inline {
@@ -680,4 +757,200 @@ html[data-app-font="theme"] {
     box-shadow: 0 0 0 2px
       color-mix(in oklab, var(--accent) 22%, transparent);
   }
+}
+
+/* Identidade visual SIAC — aplicada exclusivamente ao tema SIAC. */
+html[data-theme="siac"] body {
+  background-color: var(--background);
+}
+
+html[data-theme="siac"] ::selection {
+  background-color: var(--siac-selection-bg);
+  color: var(--siac-selection-fg);
+}
+
+html[data-theme="siac"] input {
+  accent-color: var(--primary);
+}
+
+html[data-theme="siac"] .app-backdrop {
+  background-color: var(--background);
+  background-image:
+    radial-gradient(
+      circle at 90% 4%,
+      color-mix(in oklab, var(--primary) 12%, transparent),
+      transparent 26rem
+    ),
+    var(--siac-bg-gradient);
+}
+
+html[data-theme="siac"] .app-backdrop > header {
+  position: relative;
+  background-color: var(--siac-header-bg);
+  border-bottom-color: var(--siac-header-border);
+}
+
+html[data-theme="siac"] .app-backdrop > header::after {
+  position: absolute;
+  right: 0;
+  bottom: -1px;
+  left: 0;
+  height: 1px;
+  background: var(--siac-brand-gradient);
+  content: "";
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+html[data-theme="siac"] .app-sidebar {
+  border-right-color: color-mix(
+    in oklab,
+    var(--sidebar-border) 80%,
+    transparent
+  );
+  background:
+    radial-gradient(
+      120% 45% at 0% 0%,
+      var(--siac-sidebar-glow),
+      transparent 56%
+    ),
+    linear-gradient(
+      180deg,
+      var(--siac-sidebar-start),
+      var(--siac-sidebar-end)
+    );
+}
+
+html[data-theme="siac"] .app-sidebar img {
+  box-shadow:
+    0 0 0 1px color-mix(in oklab, var(--siac-turquoise) 38%, transparent),
+    0 10px 24px -14px color-mix(in oklab, var(--siac-cyan) 85%, transparent);
+}
+
+html[data-theme="siac"] .sidebar-grid {
+  background-image:
+    linear-gradient(var(--siac-grid-line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--siac-grid-line) 1px, transparent 1px);
+}
+
+html[data-theme="siac"] .sidebar-nav-item[aria-current="page"] {
+  color: var(--siac-turquoise);
+  background:
+    linear-gradient(
+      90deg,
+      color-mix(in oklab, var(--siac-cyan) 30%, transparent),
+      color-mix(in oklab, var(--siac-cyan) 8%, transparent)
+    );
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklab, var(--siac-turquoise) 26%, transparent),
+    0 0 18px -8px color-mix(in oklab, var(--siac-turquoise) 65%, transparent);
+}
+
+html[data-theme="siac"] .sidebar-nav-item[aria-current="page"]::after {
+  position: absolute;
+  top: 22%;
+  bottom: 22%;
+  left: 0;
+  width: 3px;
+  border-radius: 999px;
+  background: var(--siac-accent-gradient);
+  box-shadow: 0 0 10px
+    color-mix(in oklab, var(--siac-turquoise) 70%, transparent);
+  content: "";
+  pointer-events: none;
+}
+
+html[data-theme="siac"] .surface-grid {
+  background-image:
+    linear-gradient(
+      color-mix(in oklab, var(--siac-turquoise) 8%, transparent) 1px,
+      transparent 1px
+    ),
+    linear-gradient(
+      90deg,
+      color-mix(in oklab, var(--siac-turquoise) 8%, transparent) 1px,
+      transparent 1px
+    );
+}
+
+html[data-theme="siac"] [data-slot="card"] {
+  --tw-ring-color: var(--border);
+  box-shadow: var(--siac-card-shadow);
+}
+
+html[data-theme="siac"]
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+html[data-theme="siac"] select,
+html[data-theme="siac"] textarea {
+  border-color: var(--input);
+  background-color: var(--card);
+  color: var(--foreground);
+}
+
+html[data-theme="siac"] select option {
+  background-color: var(--popover);
+  color: var(--popover-foreground);
+}
+
+html[data-theme="siac"] input::placeholder,
+html[data-theme="siac"] textarea::placeholder {
+  color: var(--siac-placeholder);
+  opacity: 1;
+}
+
+html[data-theme="siac"]
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not(
+    [aria-invalid="true"]
+  ):focus-visible,
+html[data-theme="siac"] select:not([aria-invalid="true"]):focus-visible,
+html[data-theme="siac"] textarea:not([aria-invalid="true"]):focus-visible {
+  border-color: var(--ring);
+  box-shadow:
+    0 0 0 1px var(--ring),
+    0 0 0 4px color-mix(in oklab, var(--ring) 24%, transparent);
+}
+
+html[data-theme="siac"]
+  [data-slot="button"][class~="bg-primary"]:not(:disabled):hover {
+  background-color: var(--siac-turquoise);
+  color: var(--siac-navy);
+  box-shadow: 0 0 18px -4px
+    color-mix(in oklab, var(--siac-turquoise) 70%, transparent);
+}
+
+html[data-theme="siac"] [data-slot="button"][class~="border-border"] {
+  border-color: var(--siac-outline-border);
+  background-color: transparent;
+  color: var(--siac-outline-text);
+}
+
+html[data-theme="siac"]
+  [data-slot="button"][class~="border-border"]:not(:disabled):hover {
+  border-color: var(--siac-turquoise);
+  background-color: var(--siac-outline-hover-bg);
+  color: var(--siac-outline-hover-text);
+}
+
+html[data-theme="siac"]
+  [data-slot="button"][class~="hover:bg-muted"]:not(.sidebar-nav-item):not(
+    [class~="border-border"]
+  ) {
+  color: var(--siac-ghost-text);
+}
+
+html[data-theme="siac"]
+  [data-slot="button"][class~="hover:bg-muted"]:not(.sidebar-nav-item):not(
+    [class~="border-border"]
+  ):hover {
+  color: var(--siac-ghost-hover-text);
+}
+
+html[data-theme="siac"] .footer-social-link:hover {
+  background-color: color-mix(in oklab, var(--siac-cyan) 22%, transparent);
+  box-shadow: 0 0 16px -6px
+    color-mix(in oklab, var(--siac-turquoise) 65%, transparent);
+}
+
+html[data-theme="siac"] .exit-confirmation-dialog::backdrop {
+  background-color: var(--siac-dialog-backdrop);
 }

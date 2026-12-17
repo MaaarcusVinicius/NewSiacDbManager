@@ -33,7 +33,7 @@
         "resizable": true,
         "center": true,
         "theme": "Light",
-        "backgroundColor": "#f3f6f8"
+        "backgroundColor": "#f0fafd"
       }
     ]
   },
