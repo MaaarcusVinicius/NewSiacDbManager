@@ -136,6 +136,9 @@ tabela local `saved_oracle_connections`. A senha salva é protegida por DPAPI
 antes de entrar no BLOB e só é descriptografada no backend ao conectar. Oracle
 usa um pool de uma conexão compartilhado pelos serviços, com espera limitada a
 30 segundos quando a conexão está ocupada. Consultas e DDL são fixos no adapter;
+o `DROP USER ... CASCADE` de `drop_user` é a exceção ao timeout de chamada:
+executa com `set_call_timeout(None)` e aguarda a resposta do Oracle sem limite
+(pode levar horas em bases grandes), restaurando o timeout de 30 s ao finalizar;
 `create_oracle_user` carrega `src/Utils/auxUserOracle.txt` com `include_str!`,
 substitui o identificador validado e executa instruções completas em sequência.
 Blocos anônimos `BEGIN`/`DECLARE` permanecem inteiros até o terminador `/` em
@@ -189,8 +192,15 @@ além de exclusões de usuários e encerramentos de sessões, no diretório de l
 7. A lixeira abre um modal de confirmação. Se houver sessões ativas, um segundo
    modal pergunta se deseja encerrá-las. Após a confirmação, a tela apresenta a
    fila e chama `kill_oracle_session` em sequência para cada SID/serial. Se todas
-   terminarem, `drop_oracle_user` revalida o alvo e executa
-   `DROP USER ... CASCADE`; falhas interrompem a fila e preservam a auditoria.
+   terminarem, `drop_oracle_user` é chamado com `kill_sessions: true` (sem
+   sessões na entrada, permanece `false`); o backend revalida o alvo, ignora
+   sessões já `KILLED` e erros `ORA-00030`/`ORA-00031`, desconecta as restantes
+   e aguarda até não restar sessão do usuário antes de executar
+   `DROP USER ... CASCADE` sem timeout de chamada, aguardando a resposta do
+   Oracle pelo tempo necessário (pode levar horas em bases grandes). Enquanto a
+   etapa `drop-user` está ativa, o diálogo exibe a animação SVG da secretária
+   alimentando a picotadora com papel picado caindo na lixeira (estática com
+   `prefers-reduced-motion`). Falhas interrompem a fila e preservam a auditoria.
    O botão de interrupção termina a chamada em andamento, cancela as etapas
    enfileiradas e impede que o `DROP USER` seja iniciado.
 8. A tabela inline de sessões oferece “Remover” por linha. Após confirmação,

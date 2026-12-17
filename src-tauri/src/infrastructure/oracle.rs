@@ -50,6 +50,7 @@ const ORACLE_PORT: u16 = 1521;
 const ORACLE_SERVICE: &str = "ORCL";
 const ORACLE_POOL_MAX_CONNECTIONS: u32 = 1;
 const ORACLE_OPERATION_TIMEOUT: Duration = Duration::from_secs(30);
+const DBA_SESSION_CLEAR_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const ORACLE_POOL_GET_MODE: GetMode = GetMode::TimedWait(ORACLE_OPERATION_TIMEOUT);
 static ORACLE_SESSION_GENERATION: AtomicU64 = AtomicU64::new(0);
 const CREATE_USER_TEMPLATE: &str = include_str!("../../../src/Utils/auxUserOracle.txt");
@@ -356,8 +357,45 @@ fn disconnect_session_sql(sid: u32, serial: u32) -> String {
     format!("ALTER SYSTEM DISCONNECT SESSION '{sid},{serial}' IMMEDIATE")
 }
 
+/// `DROP USER ... CASCADE` pode remover milhares de objetos e levar horas em
+/// bases grandes; o DDL aguarda a resposta do Oracle sem timeout de chamada,
+/// enquanto as consultas e o encerramento de sessões mantêm o timeout finito.
+fn drop_user_ddl_call_timeout() -> Option<Duration> {
+    None
+}
+
 fn kill_session_sql(sid: u32, serial: u32) -> String {
     format!("ALTER SYSTEM KILL SESSION '{sid},{serial}' IMMEDIATE")
+}
+
+fn session_is_marked_for_kill(session: &DbaSession) -> bool {
+    session
+        .status
+        .as_deref()
+        .is_some_and(|status| status.eq_ignore_ascii_case("KILLED"))
+}
+
+fn session_disconnect_is_already_handled(diagnostic: &OracleDiagnostic) -> bool {
+    matches!(diagnostic.code.as_deref(), Some("ORA-00030" | "ORA-00031"))
+}
+
+fn query_target_sessions(
+    connection: &oracle::Connection,
+    username: &str,
+) -> Result<Vec<DbaSession>, DbaRepositoryError> {
+    let session_rows = connection
+        .query_as::<DbaSessionRow>(DBA_TARGET_SESSIONS_SQL, &[&username, &DBA_SESSIONS_LIMIT])
+        .map_err(|error| {
+            DbaRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(&error))
+        })?;
+
+    let mut sessions = Vec::new();
+    for row in session_rows {
+        sessions.push(row.map(map_session).map_err(|error| {
+            DbaRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(&error))
+        })?);
+    }
+    Ok(sessions)
 }
 
 fn validate_live_session(
@@ -2441,21 +2479,7 @@ impl DbaRepository for OracleProductRepository {
                 .map_err(|error| {
                     DbaRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(&error))
                 })?;
-            let session_rows = connection
-                .query_as::<DbaSessionRow>(
-                    DBA_TARGET_SESSIONS_SQL,
-                    &[&username, &DBA_SESSIONS_LIMIT],
-                )
-                .map_err(|error| {
-                    DbaRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(&error))
-                })?;
-
-            let mut sessions = Vec::new();
-            for row in session_rows {
-                sessions.push(row.map(map_session).map_err(|error| {
-                    DbaRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(&error))
-                })?);
-            }
+            let mut sessions = query_target_sessions(&connection, &username)?;
 
             if sessions.iter().any(|session| session.sid == current_sid) {
                 return Err(DbaRepositoryError::CannotKillCurrentSession);
@@ -2463,29 +2487,47 @@ impl DbaRepository for OracleProductRepository {
             if !sessions.is_empty() && !kill_sessions {
                 return Err(DbaRepositoryError::ActiveSessions);
             }
+
+            let mut handled_sids = Vec::new();
             if kill_sessions {
-                for session in &sessions {
-                    connection
-                        .execute(&disconnect_session_sql(session.sid, session.serial), &[])
-                        .map_err(|error| {
-                            DbaRepositoryError::DropFailedWithDiagnostic(oracle_error_diagnostic(
-                                &error,
-                            ))
-                        })?;
+                while !sessions.is_empty() {
+                    for session in &sessions {
+                        if session.sid == current_sid {
+                            return Err(DbaRepositoryError::CannotKillCurrentSession);
+                        }
+                        if !handled_sids.contains(&session.sid) {
+                            handled_sids.push(session.sid);
+                        }
+                        if session_is_marked_for_kill(session) {
+                            continue;
+                        }
+                        if let Err(error) = connection
+                            .execute(&disconnect_session_sql(session.sid, session.serial), &[])
+                        {
+                            let diagnostic = oracle_error_diagnostic(&error);
+                            if !session_disconnect_is_already_handled(&diagnostic) {
+                                return Err(DbaRepositoryError::DropFailedWithDiagnostic(
+                                    diagnostic,
+                                ));
+                            }
+                        }
+                    }
+                    std::thread::sleep(DBA_SESSION_CLEAR_POLL_INTERVAL);
+                    sessions = query_target_sessions(&connection, &username)?;
                 }
             }
             connection
-                .execute(&drop_user_sql(&username), &[])
+                .set_call_timeout(drop_user_ddl_call_timeout())
                 .map_err(|error| {
                     DbaRepositoryError::DropFailedWithDiagnostic(oracle_error_diagnostic(&error))
                 })?;
+            let drop_result = connection.execute(&drop_user_sql(&username), &[]);
+            let _ = connection.set_call_timeout(Some(ORACLE_OPERATION_TIMEOUT));
+            drop_result.map_err(|error| {
+                DbaRepositoryError::DropFailedWithDiagnostic(oracle_error_diagnostic(&error))
+            })?;
 
-            Ok::<_, DbaRepositoryError>(
-                sessions
-                    .iter()
-                    .map(|session| session.sid)
-                    .collect::<Vec<u32>>(),
-            )
+            Ok::<_, DbaRepositoryError>(handled_sids)
         })
         .await
         .map_err(|_| DbaRepositoryError::DropFailed)?;
@@ -3605,14 +3647,15 @@ mod tests {
         ORACLE_POOL_MAX_CONNECTIONS, ORACLE_TABLESPACE_SUMMARY_SQL, OracleProductRepository,
         clear_active_session, company_financial_movements_count_query,
         company_financial_movements_query, create_user_statements, disconnect_session_sql,
-        drop_user_sql, ensure_not_current_session, kill_session_sql, make_connection_snapshot,
-        next_oracle_generation, oracle_connect_string, oracle_error_diagnostic,
-        replace_active_session, split_sql_statements, validate_live_session,
+        drop_user_ddl_call_timeout, drop_user_sql, ensure_not_current_session, kill_session_sql,
+        make_connection_snapshot, next_oracle_generation, oracle_connect_string,
+        oracle_error_diagnostic, replace_active_session, session_disconnect_is_already_handled,
+        session_is_marked_for_kill, split_sql_statements, validate_live_session,
     };
-    use crate::application::dba::DbaRepositoryError;
+    use crate::application::dba::{DbaRepositoryError, DbaSession};
     use crate::application::oracle::{
         CompanyFinancialMovementsFilter, FinancialAccountTypeFilter, FinancialPeriodDateType,
-        FinancialPeriodFilter, FinancialStatusFilter,
+        FinancialPeriodFilter, FinancialStatusFilter, OracleDiagnostic,
     };
     use crate::application::oracle::{
         OracleRepositoryError, OracleSessionSnapshot, OracleSessionSnapshotError,
@@ -4004,6 +4047,53 @@ mod tests {
     #[test]
     fn builds_drop_statement_from_a_validated_username() {
         assert_eq!(drop_user_sql("admin"), "DROP USER ADMIN CASCADE");
+    }
+
+    #[test]
+    fn drop_user_ddl_waits_for_oracle_without_a_call_timeout() {
+        assert_eq!(drop_user_ddl_call_timeout(), None);
+    }
+
+    fn dba_session(status: Option<&str>) -> DbaSession {
+        DbaSession {
+            sid: 13,
+            serial: 5039,
+            username: Some("ADMIN".to_owned()),
+            status: status.map(str::to_owned),
+            os_user: None,
+            machine: None,
+            terminal: None,
+            program: None,
+            module: None,
+            logon_time: None,
+        }
+    }
+
+    #[test]
+    fn skips_disconnect_for_sessions_already_marked_for_kill() {
+        assert!(session_is_marked_for_kill(&dba_session(Some("KILLED"))));
+        assert!(session_is_marked_for_kill(&dba_session(Some("killed"))));
+        assert!(!session_is_marked_for_kill(&dba_session(Some("INACTIVE"))));
+        assert!(!session_is_marked_for_kill(&dba_session(None)));
+    }
+
+    #[test]
+    fn ignores_only_missing_or_already_marked_session_errors_when_disconnecting() {
+        for code in ["ORA-00030", "ORA-00031"] {
+            assert!(session_disconnect_is_already_handled(
+                &OracleDiagnostic::new(Some(code.to_owned()), "session already gone")
+            ));
+        }
+
+        assert!(!session_disconnect_is_already_handled(
+            &OracleDiagnostic::new(
+                Some("ORA-01031".to_owned()),
+                "ORA-01031: insufficient privileges"
+            )
+        ));
+        assert!(!session_disconnect_is_already_handled(
+            &OracleDiagnostic::new(None, "driver error")
+        ));
     }
 
     #[test]

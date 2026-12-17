@@ -10,6 +10,7 @@ import { createPortal } from "react-dom";
 import { Check, Circle, FileText, Hand, RefreshCw, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { LocalLogsDialog } from "./LocalLogsDialog";
+import { UserDeletionShredderAnimation } from "./UserDeletionShredderAnimation";
 
 export type UserDeletionStepStatus =
   | "pending"
@@ -124,6 +125,11 @@ export function UserDeletionProgressDialog({
   })();
   const isRunning =
     progress.status === "running" || progress.status === "cancelling";
+  const isWaitingForDropUser =
+    progress.status === "running" &&
+    progress.steps.some(
+      (step) => step.id === "drop-user" && step.status === "active",
+    );
 
   useLayoutEffect(() => {
     const timeline = timelineRef.current;
@@ -421,6 +427,12 @@ export function UserDeletionProgressDialog({
             );
           })}
         </ol>
+
+        {isWaitingForDropUser ? (
+          <div className="border-t px-5 py-4 sm:px-6">
+            <UserDeletionShredderAnimation />
+          </div>
+        ) : null}
 
         <footer className="space-y-3 border-t p-5 sm:p-6">
           <div className="flex items-center justify-between gap-4 text-xs text-muted-foreground">
