@@ -421,13 +421,16 @@ fn validate_process_request(
         return Err(BackupRestoreProcessError::UtilityPathNotAbsolute);
     }
 
-    let password_os = OsStr::new(password);
-    if contains_os_string(request.command.executable.as_os_str(), password_os)
-        || request
-            .command
-            .arguments
-            .iter()
-            .any(|argument| contains_os_string(argument, password_os))
+    // Defense in depth: the typed builder never receives the password, but a
+    // hand-built command must not leak it through the process command line
+    // (visible to other local processes). Only credential-shaped embeddings
+    // count — a password that merely coincides with a substring of a legit
+    // argument (username, schema, path, YES/NO flag) is not a leak.
+    if request
+        .command
+        .arguments
+        .iter()
+        .any(|argument| argument_contains_password_credential(argument, password.as_bytes()))
     {
         return Err(BackupRestoreProcessError::PasswordIncludedInArguments);
     }
@@ -445,11 +448,53 @@ fn validate_process_request(
     Ok(())
 }
 
-fn contains_os_string(haystack: &OsStr, needle: &OsStr) -> bool {
-    let needle = needle.as_encoded_bytes();
+/// True when `argument` embeds the password as a credential (whole argument,
+/// `user/password@host` connect-string segment, or `PASSWORD=`/`PWD=` value),
+/// as opposed to a coincidental substring of a legitimate typed argument.
+fn argument_contains_password_credential(argument: &OsStr, password: &[u8]) -> bool {
+    let argument = argument.as_encoded_bytes();
+    if argument == password {
+        return true;
+    }
+
+    let mut slash_password = Vec::with_capacity(password.len() + 1);
+    slash_password.push(b'/');
+    slash_password.extend_from_slice(password);
+    let mut slash_password_at = slash_password.clone();
+    slash_password_at.push(b'@');
+    if bytes_contain(argument, &slash_password_at) {
+        return true;
+    }
+
+    let Some(equal_index) = argument.iter().position(|byte| *byte == b'=') else {
+        return false;
+    };
+    let (key, value) = (&argument[..equal_index], &argument[equal_index + 1..]);
+    if (key.eq_ignore_ascii_case(b"PASSWORD") || key.eq_ignore_ascii_case(b"PWD"))
+        && value == password
+    {
+        return true;
+    }
+
+    // `USERID=user/password` without `@host`: the credential segment is what
+    // follows the last `/` before the first `@` (if any).
+    if key.eq_ignore_ascii_case(b"USERID") {
+        let head = match value.iter().position(|byte| *byte == b'@') {
+            Some(at_index) => &value[..at_index],
+            None => value,
+        };
+        if let Some(slash_index) = head.iter().rposition(|byte| *byte == b'/') {
+            return &head[slash_index + 1..] == password;
+        }
+    }
+
+    false
+}
+
+fn bytes_contain(haystack: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty()
+        && haystack.len() >= needle.len()
         && haystack
-            .as_encoded_bytes()
             .windows(needle.len())
             .any(|window| window == needle)
 }
@@ -2281,10 +2326,17 @@ mod windows_runner {
 
 #[cfg(test)]
 mod tests {
-    use super::{OracleToolAvailability, discover_oracle_tools_from_paths};
+    use super::{
+        BackupRestoreProcessConfig, BackupRestoreProcessError, BackupRestoreProcessPassword,
+        BackupRestoreProcessRequest, OracleToolAvailability, OracleUtilityKind,
+        discover_oracle_tools_from_paths, validate_process_request,
+    };
+    use crate::infrastructure::backup_restore_command::BackupRestoreCommand;
+    use std::ffi::OsString;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
     const EXECUTABLES: [&str; 4] = ["exp.exe", "imp.exe", "expdp.exe", "impdp.exe"];
 
@@ -2523,6 +2575,115 @@ mod tests {
 
         assert!(!result.available);
         assert!(result.path.is_none());
+    }
+
+    fn validation_request(
+        arguments: Vec<OsString>,
+        password: &str,
+        transcript_directory: &Path,
+    ) -> BackupRestoreProcessRequest {
+        let executable = transcript_directory.join("imp.exe");
+        let command = BackupRestoreCommand {
+            executable: executable.clone(),
+            arguments,
+        };
+        let tool_availability = OracleToolAvailability {
+            kind: OracleUtilityKind::Imp,
+            name: "imp.exe",
+            available: true,
+            path: Some(executable),
+        };
+        BackupRestoreProcessRequest::new(
+            command,
+            BackupRestoreProcessPassword::new(password.to_owned()),
+            "ADMIN".to_owned(),
+            BackupRestoreProcessConfig {
+                execution_timeout: Duration::from_secs(60),
+                password_prompt_timeout: Duration::from_secs(60),
+            },
+            &tool_availability,
+            transcript_directory,
+        )
+    }
+
+    /// Arguments the typed builder produces for a classic `imp` restore of
+    /// `D:\Backup\backup.dmp` into `TESTE_DBMANAGER` via `ADMIN@192.168.0.206/ORCL`.
+    fn classic_imp_arguments() -> Vec<OsString> {
+        [
+            "USERID=ADMIN@//192.168.0.206:1521/ORCL",
+            r"LOG=D:\Backup\backup.log",
+            r"FILE=D:\Backup\backup.dmp",
+            "FROMUSER=TESTE_DBMANAGER",
+            "TOUSER=TESTE_DBMANAGER",
+            "BUFFER=30720",
+            "COMMIT=NO",
+            "GRANTS=YES",
+            "IGNORE=YES",
+            "INDEXES=NO",
+            "ROWS=YES",
+            "SHOW=NO",
+            "CONSTRAINTS=NO",
+        ]
+        .into_iter()
+        .map(OsString::from)
+        .collect()
+    }
+
+    #[test]
+    fn password_coinciding_with_legitimate_arguments_does_not_block_validation() {
+        // Regression (Issue #16): the guard used to reject any password that
+        // appeared as a substring of an argument, so a password equal to the
+        // username, service, schema, a path fragment, or a YES/NO flag made
+        // every classic imp/exp run fail before the utility even started.
+        let transcript_directory = TempDir::new();
+        for password in [
+            "ADMIN",
+            "ORCL",
+            "TESTE_DBMANAGER",
+            "TESTE",
+            "DBMANAGER",
+            "YES",
+            "NO",
+            "1521",
+            "192",
+        ] {
+            let request = validation_request(
+                classic_imp_arguments(),
+                password,
+                transcript_directory.path(),
+            );
+
+            assert!(
+                validate_process_request(&request).is_ok(),
+                "password coinciding with a legitimate argument must not block: {password:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn password_embedded_as_credential_blocks_validation() {
+        let transcript_directory = TempDir::new();
+        for argument in [
+            "S3CR3T",
+            "USERID=ADMIN/S3CR3T@//192.168.0.206:1521/ORCL",
+            "USERID=ADMIN/S3CR3T",
+            "ADMIN/S3CR3T@//192.168.0.206:1521/ORCL",
+            "PASSWORD=S3CR3T",
+            "password=S3CR3T",
+            "PWD=S3CR3T",
+        ] {
+            let mut arguments = classic_imp_arguments();
+            arguments.push(OsString::from(argument));
+            let request = validation_request(arguments, "S3CR3T", transcript_directory.path());
+
+            assert!(
+                matches!(
+                    validate_process_request(&request),
+                    Err(BackupRestoreProcessError::PasswordIncludedInArguments)
+                ),
+                "credential-shaped password must block validation: {argument:?}"
+            );
+        }
     }
 
     #[cfg(windows)]
