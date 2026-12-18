@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -8,8 +8,13 @@ import {
   previewCompanyDeletion,
   previewCompanyTransfer,
   transferCompanyRegistrations,
+  type CompanyDeletionResult,
   type CompanySummary,
 } from "@/infrastructure/tauri/commands";
+import {
+  listenCompanyOperationProgress,
+  type CompanyOperationProgressEvent,
+} from "@/infrastructure/tauri/events";
 import { useCompanySelectionStore } from "@/stores/company-selection-store";
 import { useOracleSessionStore } from "@/stores/oracle-session-store";
 import { CompanyDeletePage } from "./CompanyDeletePage";
@@ -20,6 +25,10 @@ vi.mock("@/infrastructure/tauri/commands", () => ({
   transferCompanyRegistrations: vi.fn(),
   previewCompanyDeletion: vi.fn(),
   deleteCompany: vi.fn(),
+}));
+
+vi.mock("@/infrastructure/tauri/events", () => ({
+  listenCompanyOperationProgress: vi.fn(),
 }));
 
 const connectedOracleResponse = {
@@ -93,6 +102,7 @@ describe("CompanyDeletePage (Empresas / Deleta Empresa)", () => {
       originCompany,
       destinationCompany,
     ]);
+    vi.mocked(listenCompanyOperationProgress).mockResolvedValue(() => {});
   });
 
   it("transfers employees after preview and confirmation", async () => {
@@ -186,11 +196,21 @@ describe("CompanyDeletePage (Empresas / Deleta Empresa)", () => {
       defaultReplacementCompanyId: null,
       canDelete: true,
     });
-    vi.mocked(deleteCompany).mockResolvedValue({
-      deletedTables: 2,
-      deletedRows: 11,
-      defaultReassignedTo: null,
-    });
+    let resolveDelete!: (value: CompanyDeletionResult) => void;
+    vi.mocked(deleteCompany).mockReturnValue(
+      new Promise((resolve) => {
+        resolveDelete = resolve;
+      }),
+    );
+    let progressHandler:
+      | ((event: CompanyOperationProgressEvent) => void)
+      | undefined;
+    vi.mocked(listenCompanyOperationProgress).mockImplementation(
+      async (handler) => {
+        progressHandler = handler;
+        return () => {};
+      },
+    );
     await renderConnectedWithSelection();
 
     await user.click(
@@ -209,7 +229,42 @@ describe("CompanyDeletePage (Empresas / Deleta Empresa)", () => {
       within(dialog).getByRole("button", { name: "Excluir empresa" }),
     );
 
+    await waitFor(() => expect(progressHandler).toBeDefined());
+    act(() => {
+      progressHandler?.({
+        operation: "delete_company",
+        stage: "updating",
+        total: 2,
+        processed: 1,
+        tablesTotal: 2,
+        tablesCompleted: 1,
+        currentTable: "EMPRESAS",
+        currentColumn: "EMPRESA_ID",
+        affectedRows: 3,
+      });
+    });
+    const progressDialog = await screen.findByTestId(
+      "company-operation-progress-dialog",
+    );
+    expect(
+      within(progressDialog).getByText("Excluindo empresa"),
+    ).toBeInTheDocument();
+    expect(
+      within(progressDialog).getByRole("progressbar"),
+    ).toHaveAttribute("aria-valuenow", "50");
+    expect(within(progressDialog).getByText("EMPRESAS")).toBeInTheDocument();
+
+    await act(async () => {
+      resolveDelete({
+        deletedTables: 2,
+        deletedRows: 11,
+        defaultReassignedTo: null,
+      });
+    });
+
     expect(deleteCompany).toHaveBeenCalledWith("10.654.550/0001-88");
-    expect(useCompanySelectionStore.getState().selectedCompany).toBeNull();
+    await waitFor(() =>
+      expect(useCompanySelectionStore.getState().selectedCompany).toBeNull(),
+    );
   });
 });

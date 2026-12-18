@@ -13,16 +13,23 @@ import {
 import { DataGrid } from "@/components/ui/data-grid";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { ConfirmDialog } from "@/features/dba/components/ConfirmDialog";
+import { CompanyCnpjChangeConfirmDialog } from "./CompanyCnpjChangeConfirmDialog";
+import { CompanyOperationProgressDialog } from "./CompanyOperationProgressDialog";
 import { CompanyOperationsShell } from "./CompanyOperationsShell";
+import { createInitialCompanyOperationProgress } from "./company-operation-progress";
 import { digitsOnly, formatCnpjInput } from "./cnpj-format";
 import {
   changeCompanyCnpj,
   previewCompanyCnpjChange,
   type CompanyCnpjChangePreview,
+  type CompanyCnpjChangeResult,
   type CompanySummary,
 } from "@/infrastructure/tauri/commands";
 import { normalizeIpcError } from "@/infrastructure/tauri/errors";
+import {
+  listenCompanyOperationProgress,
+  type CompanyOperationProgressEvent,
+} from "@/infrastructure/tauri/events";
 import { useCompanySelectionStore } from "@/stores/company-selection-store";
 import { useNavigationStore } from "@/stores/navigation-store";
 import { useToastStore } from "@/stores/toast-store";
@@ -57,6 +64,10 @@ export function CompanyChangePage({ onConnectOracle }: CompanyChangePageProps) {
   const [isPreviewing, setIsPreviewing] = useState(false);
   const [isConfirming, setIsConfirming] = useState(false);
   const [isExecuting, setIsExecuting] = useState(false);
+  const [progress, setProgress] =
+    useState<CompanyOperationProgressEvent | null>(null);
+  const [completion, setCompletion] =
+    useState<CompanyCnpjChangeResult | null>(null);
 
   const newCnpjDigits = digitsOnly(newCnpjInput);
   const isNewCnpjValid = newCnpjDigits.length === 14;
@@ -83,35 +94,69 @@ export function CompanyChangePage({ onConnectOracle }: CompanyChangePageProps) {
 
   const handleExecute = async (company: CompanySummary) => {
     if (!preview || isExecuting) return;
+    const tableCount = new Set(
+      preview.targets.map((target) => target.tableName),
+    ).size;
     setIsExecuting(true);
+    setCompletion(null);
+    setProgress(
+      createInitialCompanyOperationProgress(
+        "change_company_cnpj",
+        preview.targetCount,
+        tableCount,
+      ),
+    );
+    let unlisten: (() => void) | undefined;
+    let finishedSuccessfully = false;
     try {
+      try {
+        unlisten = await listenCompanyOperationProgress((event) => {
+          if (event.operation === "change_company_cnpj") {
+            setProgress(event);
+          }
+        });
+      } catch {
+        // Sem listener de progresso a operação continua e o resultado final
+        // continua sendo exibido normalmente.
+      }
       const result = await changeCompanyCnpj(
         company.companyId ?? "",
         preview.newCompanyId,
       );
-      showToast({
-        title: "CNPJ da empresa alterado",
-        description: `${preview.companyId} → ${preview.newCompanyId}: ${result.affectedRows} registro(s) em ${result.updatedTables} tabela(s).`,
-      });
+      finishedSuccessfully = true;
+      setCompletion(result);
       selectCompany({
         ...company,
         companyId: preview.newCompanyId,
       });
-      setIsConfirming(false);
-      setNewCnpjInput("");
-      setPreview(null);
-      setPreviewCompanyId(null);
       void queryClient.invalidateQueries({ queryKey: ["companies"] });
     } catch (error) {
       setIsConfirming(false);
+      setProgress(null);
+      setCompletion(null);
       showToast({
         title: "Falha na troca de empresa",
         description: normalizeIpcError(error),
         variant: "destructive",
       });
     } finally {
+      unlisten?.();
       setIsExecuting(false);
+      if (!finishedSuccessfully) {
+        setProgress(null);
+        setCompletion(null);
+      }
     }
+  };
+
+  const handleCloseCompleted = () => {
+    setIsConfirming(false);
+    setProgress(null);
+    setCompletion(null);
+    setPreview(null);
+    setPreviewCompanyId(null);
+    setNewCnpjInput("");
+    setIsExecuting(false);
   };
 
   const previewMatchesInput =
@@ -212,7 +257,7 @@ export function CompanyChangePage({ onConnectOracle }: CompanyChangePageProps) {
                 </WarningLine>
                 <WarningLine>
                   Serão alterados os campos: EMPRESA_ID, SIAC_EMPRESA_ID,
-                  EMPRESA_ALTERACAO.
+                  EMPRESA_ALTERACAO, EMPRESA_USO.
                 </WarningLine>
               </ul>
 
@@ -286,14 +331,41 @@ export function CompanyChangePage({ onConnectOracle }: CompanyChangePageProps) {
             </CardContent>
           </Card>
 
-          {isConfirming && preview ? (
-            <ConfirmDialog
-              title="Trocar CNPJ da empresa"
-              description={`${preview.companyId} — ${company.legalName ?? company.tradeName ?? ""} passará para ${preview.newCompanyId} em ${preview.targetCount} coluna(s). DESEJA REALMENTE ALTERAR O CNPJ DESTA EMPRESA? ESTA AÇÃO NÃO PODERÁ SER REVERTIDA.`}
-              confirmLabel={isExecuting ? "Trocando…" : "Trocar CNPJ"}
-              cancelLabel="Cancelar"
+          {isConfirming && preview && progress ? (
+            <CompanyOperationProgressDialog
+              companyLabel={
+                company.legalName ?? company.tradeName ?? "Empresa selecionada"
+              }
+              completed={completion !== null}
+              completionSummary={
+                completion
+                  ? `${completion.affectedRows} registro(s) afetados em ${completion.updatedTables} tabela(s).`
+                  : null
+              }
+              fallbackTables={
+                new Set(preview.targets.map((target) => target.tableName)).size
+              }
+              fallbackTotal={preview.targetCount}
+              fromCnpj={preview.companyId}
+              onClose={completion ? handleCloseCompleted : undefined}
+              operation="change_company_cnpj"
+              progress={progress}
+              toCnpj={preview.newCompanyId}
+            />
+          ) : isConfirming && preview ? (
+            <CompanyCnpjChangeConfirmDialog
+              companyName={
+                company.legalName ?? company.tradeName ?? "Empresa selecionada"
+              }
+              fromCnpj={preview.companyId}
+              isExecuting={isExecuting}
               onCancel={() => !isExecuting && setIsConfirming(false)}
               onConfirm={() => void handleExecute(company)}
+              tableCount={
+                new Set(preview.targets.map((target) => target.tableName)).size
+              }
+              targetCount={preview.targetCount}
+              toCnpj={preview.newCompanyId}
             />
           ) : null}
         </div>

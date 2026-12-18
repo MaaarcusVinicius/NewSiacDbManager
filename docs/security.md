@@ -87,13 +87,15 @@
 - O pool Oracle mantém uma conexão e limita a espera de aquisição a 30 segundos;
   consultas, encerramento de sessões e instruções de criação usam timeout finito
   de 30 s por chamada. Exceções deliberadas: o `DROP USER ... CASCADE` de
-  `drop_oracle_user` e o `DELETE` transacional de `clean_movement_tables`
+  `drop_oracle_user`, o `DELETE` transacional de `clean_movement_tables`, a troca
+  de CNPJ (`change_company_cnpj`) e a exclusão de empresa (`delete_company`)
   executam com `set_call_timeout(None)`, aguardando a resposta do Oracle sem
   limite de chamada (podem levar horas em schemas grandes) e restaurando o
   timeout de 30 s antes de devolver a conexão ao pool; a UI permanece em um
-  diálogo de progresso com animação enquanto aguarda (no caso da limpeza, sem
-  o overlay genérico de backend). Chamadas concorrentes de criação são
-  serializadas no backend.
+  diálogo de progresso (com animação na exclusão de usuário e barra real por
+  tabela/etapa na troca de CNPJ e na exclusão de empresa, ambos sem o overlay
+  genérico de backend). Chamadas concorrentes de criação são serializadas no
+  backend.
 - Falhas do driver Oracle podem enviar à interface o código `ORA`/`DPI` e a
   mensagem do driver, normalizados e limitados a 512 caracteres. O adapter não
   envia SQL, binds ou credenciais; erros locais continuam com mensagens próprias.

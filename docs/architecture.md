@@ -32,7 +32,17 @@ dados. Implementa `CREATE USER` com o template fixo embutido no executável e
 Home consulta e exibe um resumo somente leitura das empresas Oracle. Os
 títulos financeiros ficam em **Movimento / Financeiro** e as operações de
 manutenção da empresa selecionada em **Empresas** (Troca Empresa / Deleta
-Empresa, com transferência de cadastros/funcionários). Não implementa
+Empresa, com transferência de cadastros/funcionários). A confirmação da **Troca
+Empresa** usa diálogo dedicado com os CNPJs de origem e destino em cartões
+contrastantes (origem neutra/"sai", destino em `success`/"entra", aviso de
+irreversibilidade em `warning`) e ilustração SVG minimalista (novo CNPJ
+entrando nos livros, antigo indo para a lixeira), com movimento desativado em
+`prefers-reduced-motion`. Durante a execução da troca de CNPJ e da exclusão de
+empresa, um diálogo de progresso substitui a confirmação e acompanha as etapas,
+a tabela/coluna atual e a contagem real de colunas e tabelas processadas. Na
+troca de CNPJ, ao concluir, o diálogo permanece aberto com progresso 100%,
+resumo dos registros/tabelas afetados e selo de confirmação animado no SVG, até
+o usuário clicar em **Fechar**. Não implementa
 autenticação SOAP, relatório de cadastros, e-mail de log pós-operação nem
 permissões por ação do legado (backup/restauração Oracle está descrito na
 seção própria abaixo).
@@ -121,7 +131,10 @@ React (Presentation)
 - TanStack Query trata a consulta assíncrona de diagnóstico; não acessa SQL.
 - `commands.ts` contabiliza chamadas Tauri simultâneas. Enquanto houver comandos
   pendentes, a tela de aguarde bloqueia a interação; ela libera o shell somente
-  após a conclusão ou falha da última chamada.
+  após a conclusão ou falha da última chamada. Comandos que exibem progresso
+  próprio (lotes de objetos do banco, limpeza de movimento, troca de CNPJ e
+  exclusão de empresa) suprimem apenas o overlay genérico e mantêm o shell
+  ocupado até a resposta do backend.
 
 ### Application — Rust
 
@@ -143,10 +156,16 @@ tabela local `saved_oracle_connections`. A senha salva é protegida por DPAPI
 antes de entrar no BLOB e só é descriptografada no backend ao conectar. Oracle
 usa um pool de uma conexão compartilhado pelos serviços, com espera limitada a
 30 segundos quando a conexão está ocupada. Consultas e DDL são fixos no adapter;
-o `DROP USER ... CASCADE` de `drop_user` e o `DELETE` transacional de
-`clean_movement_tables` são as exceções ao timeout de chamada: executam com
-`set_call_timeout(None)` e aguardam a resposta do Oracle sem limite (podem
-levar horas em bases grandes), restaurando o timeout de 30 s ao finalizar;
+o `DROP USER ... CASCADE` de `drop_user`, o `DELETE` transacional de
+`clean_movement_tables`, a troca de CNPJ (`change_company_cnpj`) e a exclusão
+de empresa (`delete_company`) são as exceções ao timeout de chamada: executam
+com `set_call_timeout(None)` e aguardam a resposta do Oracle sem limite (podem
+levar horas em bases grandes), restaurando o timeout de 30 s ao finalizar.
+`change_company_cnpj` e `delete_company` emitem `company-operations://progress`
+com a etapa atual (`validating`, `discovering`, `updating`, `committing`,
+`rolling_back`), a tabela/coluna em processamento, o total e o processado de
+colunas e de tabelas e os registros afetados; o frontend usa esses eventos para
+a barra de progresso real exibida no lugar do overlay genérico;
 `create_oracle_user` carrega `src/Utils/auxUserOracle.txt` com `include_str!`,
 substitui o identificador validado e executa instruções completas em sequência.
 Blocos anônimos `BEGIN`/`DECLARE` permanecem inteiros até o terminador `/` em

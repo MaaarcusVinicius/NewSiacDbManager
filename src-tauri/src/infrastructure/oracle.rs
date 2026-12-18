@@ -14,13 +14,15 @@ use zeroize::Zeroizing;
 
 use super::oracle_script::split_sql_statements;
 use crate::application::company_operations::{
-    CompanyCnpjChangePreview, CompanyCnpjChangeResult, CompanyDeletionPreview,
-    CompanyDeletionResult, CompanyOperationTarget, CompanyOperationsRepository,
-    CompanyOperationsRepositoryError, CompanyTransferPreview, CompanyTransferRequest,
-    CompanyTransferResult, DatabaseConstraintInfo, DatabaseObjectOperationOutcome,
-    DatabaseObjectsPreview, DatabaseObjectsProgress, DatabaseObjectsProgressCallback,
-    DatabaseObjectsSetResult, DatabaseTriggerInfo, cnpj_change_targets, company_deletion_targets,
-    digits_only, transfer_employees_sql, transfer_registrations_sql,
+    COMPANY_OPERATION_CHANGE_CNPJ, COMPANY_OPERATION_DELETE_COMPANY, CompanyCnpjChangePreview,
+    CompanyCnpjChangeResult, CompanyDeletionPreview, CompanyDeletionResult,
+    CompanyOperationProgress, CompanyOperationProgressCallback, CompanyOperationTarget,
+    CompanyOperationsRepository, CompanyOperationsRepositoryError, CompanyTransferPreview,
+    CompanyTransferRequest, CompanyTransferResult, DatabaseConstraintInfo,
+    DatabaseObjectOperationOutcome, DatabaseObjectsPreview, DatabaseObjectsProgress,
+    DatabaseObjectsProgressCallback, DatabaseObjectsSetResult, DatabaseTriggerInfo,
+    cnpj_change_targets, company_deletion_targets, digits_only, transfer_employees_sql,
+    transfer_registrations_sql,
 };
 use crate::application::dba::{
     CreateOracleUserRequest, CreateOracleUserResult, DbaRepository, DbaRepositoryError, DbaSession,
@@ -91,7 +93,7 @@ const MOVEMENT_TABLE_OWNERSHIP_SQL: &str = "SELECT COUNT(*) FROM USER_TABLES WHE
 /// the connected schema carrying a company reference. The application
 /// module applies the legacy segment/exclusion rules to these rows; the
 /// frontend never supplies identifiers.
-const COMPANY_OPERATION_DISCOVERY_SQL: &str = "SELECT C.TABLE_NAME, C.COLUMN_NAME FROM USER_COLS C WHERE C.COLUMN_NAME IN ('EMPRESA_ID', 'SIAC_EMPRESA_ID', 'EMPRESA_ALTERACAO') AND EXISTS (SELECT 1 FROM USER_TABLES T WHERE T.TABLE_NAME = C.TABLE_NAME) ORDER BY C.TABLE_NAME, C.COLUMN_NAME";
+const COMPANY_OPERATION_DISCOVERY_SQL: &str = "SELECT C.TABLE_NAME, C.COLUMN_NAME FROM USER_TAB_COLUMNS C WHERE C.COLUMN_NAME IN ('EMPRESA_ID', 'SIAC_EMPRESA_ID', 'EMPRESA_ALTERACAO', 'EMPRESA_USO') AND EXISTS (SELECT 1 FROM USER_TABLES T WHERE T.TABLE_NAME = C.TABLE_NAME) ORDER BY C.TABLE_NAME, C.COLUMN_NAME";
 const COMPANY_EXISTS_SQL: &str = "SELECT COUNT(*) FROM EMPRESAS WHERE EMPRESA_ID = :1";
 /// Destination-CNPJ existence compares digits only on both sides, so it
 /// works whether `EMPRESAS.EMPRESA_ID` is stored numeric or masked.
@@ -183,7 +185,18 @@ fn company_operation_identifier(value: &str) -> Option<String> {
     normalize_movement_table_name(value).filter(|normalized| normalized == value)
 }
 
+/// UPDATE for one discovered target of the CNPJ change. `EMPRESA_USO`
+/// columns can still hold an orphan value from a previous execution that ran
+/// before this column was included in the operation; besides matching the
+/// origin value, the statement repoints orphan `EMPRESA_USO` references (not
+/// present in `EMPRESAS.EMPRESA_ID`) to the new CNPJ.
 fn cnpj_change_update_sql(target: &CompanyOperationTarget) -> String {
+    if target.column_name == "EMPRESA_USO" {
+        return format!(
+            "UPDATE \"{}\" E SET \"EMPRESA_USO\" = :1 WHERE E.\"EMPRESA_USO\" = :2 OR (E.\"EMPRESA_USO\" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM \"EMPRESAS\" P WHERE P.\"EMPRESA_ID\" = E.\"EMPRESA_USO\"))",
+            target.table_name
+        );
+    }
     format!(
         "UPDATE \"{}\" SET \"{}\" = :1 WHERE \"{}\" = :2",
         target.table_name, target.column_name, target.column_name
@@ -427,6 +440,24 @@ fn drop_user_ddl_call_timeout() -> Option<Duration> {
 /// restaura o timeout padrão antes de devolver a conexão ao pool.
 fn movement_cleanup_call_timeout() -> Option<Duration> {
     None
+}
+
+/// A troca de CNPJ e a exclusão de empresa atualizam/excluem referências em
+/// centenas de tabelas na mesma transação e podem levar horas em bases
+/// grandes; depois de enviar o comando, aguardam a resposta do Oracle sem
+/// timeout de chamada e restauram o timeout padrão ao devolver a conexão.
+fn company_operation_write_call_timeout() -> Option<Duration> {
+    None
+}
+
+fn count_distinct_company_tables(targets: &[CompanyOperationTarget]) -> usize {
+    let mut names: Vec<&str> = targets
+        .iter()
+        .map(|target| target.table_name.as_str())
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names.len()
 }
 
 fn kill_session_sql(sid: u32, serial: u32) -> String {
@@ -3157,6 +3188,7 @@ impl CompanyOperationsRepository for OracleProductRepository {
         &self,
         company_id: String,
         new_company_id: String,
+        on_progress: CompanyOperationProgressCallback,
     ) -> Result<CompanyCnpjChangeResult, CompanyOperationsRepositoryError> {
         let pool = self
             .pool
@@ -3174,66 +3206,118 @@ impl CompanyOperationsRepository for OracleProductRepository {
                 .get()
                 .map_err(|error| company_operations_write_failed(&error))?;
             connection
-                .set_call_timeout(Some(Duration::from_secs(30)))
+                .set_call_timeout(company_operation_write_call_timeout())
                 .map_err(|error| company_operations_write_failed(&error))?;
 
-            if company_operation_count(
-                &connection,
-                COMPANY_EXISTS_SQL,
-                &company_id,
-                company_operations_write_failed_owned,
-            )? == 0
-            {
-                return Err(CompanyOperationsRepositoryError::OriginNotFound);
-            }
-            if company_operation_count(
-                &connection,
-                COMPANY_CNPJ_EXISTS_SQL,
-                &digits_only(&new_company_id),
-                company_operations_write_failed_owned,
-            )? > 0
-            {
-                return Err(CompanyOperationsRepositoryError::DestinationAlreadyExists);
-            }
-            let rows = discover_company_operation_rows(
-                &connection,
-                company_operations_write_failed_owned,
-            )?;
-            let targets = cnpj_change_targets(rows);
-            if targets.is_empty() {
-                return Err(CompanyOperationsRepositoryError::NoTargets);
-            }
+            let result = (|| -> Result<(usize, i64), CompanyOperationsRepositoryError> {
+                let mut progress =
+                    CompanyOperationProgress::new(COMPANY_OPERATION_CHANGE_CNPJ, "validating", 0);
+                on_progress(progress.clone());
 
-            let write_result: Result<(usize, i64), CompanyOperationsRepositoryError> = (|| {
+                if company_operation_count(
+                    &connection,
+                    COMPANY_EXISTS_SQL,
+                    &company_id,
+                    company_operations_write_failed_owned,
+                )? == 0
+                {
+                    return Err(CompanyOperationsRepositoryError::OriginNotFound);
+                }
+                if company_operation_count(
+                    &connection,
+                    COMPANY_CNPJ_EXISTS_SQL,
+                    &digits_only(&new_company_id),
+                    company_operations_write_failed_owned,
+                )? > 0
+                {
+                    return Err(CompanyOperationsRepositoryError::DestinationAlreadyExists);
+                }
+
+                progress.stage = "discovering".to_owned();
+                on_progress(progress.clone());
+
+                let rows = discover_company_operation_rows(
+                    &connection,
+                    company_operations_write_failed_owned,
+                )?;
+                let targets = cnpj_change_targets(rows);
+                if targets.is_empty() {
+                    return Err(CompanyOperationsRepositoryError::NoTargets);
+                }
+
+                let total = targets.len();
+                let tables_total = count_distinct_company_tables(&targets);
+                progress.stage = "updating".to_owned();
+                progress.total = total;
+                progress.tables_total = tables_total;
+                on_progress(progress.clone());
+
                 let mut affected_rows: i64 = 0;
-                for target in &targets {
-                    if company_operation_identifier(&target.table_name).is_none() {
-                        return Err(CompanyOperationsRepositoryError::WriteFailed);
-                    }
-                    let statement = connection
-                        .execute(
-                            &cnpj_change_update_sql(target),
-                            &[&new_company_id, &company_id],
-                        )
-                        .map_err(|error| company_operations_write_failed(&error))?;
-                    affected_rows += statement.row_count().unwrap_or(0) as i64;
-                }
-                Ok((targets.len(), affected_rows))
-            })(
-            );
+                let mut tables_completed = 0usize;
+                let mut previous_table: Option<&str> = None;
+                let mut write_error: Option<CompanyOperationsRepositoryError> = None;
 
-            match write_result {
-                Ok(value) => {
-                    connection
-                        .commit()
-                        .map_err(|error| company_operations_write_failed(&error))?;
-                    Ok(value)
+                for (index, target) in targets.iter().enumerate() {
+                    if let Some(previous) = previous_table
+                        && previous != target.table_name.as_str()
+                    {
+                        tables_completed += 1;
+                    }
+                    previous_table = Some(target.table_name.as_str());
+
+                    progress.processed = index;
+                    progress.tables_completed = tables_completed;
+                    progress.current_table = Some(target.table_name.clone());
+                    progress.current_column = Some(target.column_name.clone());
+                    progress.affected_rows = affected_rows;
+                    on_progress(progress.clone());
+
+                    if company_operation_identifier(&target.table_name).is_none() {
+                        write_error = Some(CompanyOperationsRepositoryError::WriteFailed);
+                        break;
+                    }
+                    match connection.execute(
+                        &cnpj_change_update_sql(target),
+                        &[&new_company_id, &company_id],
+                    ) {
+                        Ok(statement) => {
+                            affected_rows += statement.row_count().unwrap_or(0) as i64;
+                        }
+                        Err(error) => {
+                            write_error = Some(company_operations_write_failed(&error));
+                            break;
+                        }
+                    }
                 }
-                Err(error) => {
+
+                if let Some(error) = write_error {
+                    progress.stage = "rolling_back".to_owned();
+                    progress.current_table = None;
+                    progress.current_column = None;
+                    on_progress(progress.clone());
                     let _ = connection.rollback();
-                    Err(error)
+                    return Err(error);
                 }
-            }
+
+                progress.stage = "committing".to_owned();
+                progress.processed = total;
+                progress.tables_completed = tables_total;
+                progress.current_table = None;
+                progress.current_column = None;
+                progress.affected_rows = affected_rows;
+                on_progress(progress.clone());
+
+                if let Err(error) = connection.commit() {
+                    progress.stage = "rolling_back".to_owned();
+                    on_progress(progress.clone());
+                    let _ = connection.rollback();
+                    return Err(company_operations_write_failed(&error));
+                }
+
+                Ok((targets.len(), affected_rows))
+            })();
+            let _ = connection.set_call_timeout(Some(ORACLE_OPERATION_TIMEOUT));
+            result
         })
         .await
         .map_err(|_| CompanyOperationsRepositoryError::WriteFailed)?;
@@ -3342,6 +3426,7 @@ impl CompanyOperationsRepository for OracleProductRepository {
     async fn delete_company(
         &self,
         company_id: String,
+        on_progress: CompanyOperationProgressCallback,
     ) -> Result<CompanyDeletionResult, CompanyOperationsRepositoryError> {
         let pool = self
             .pool
@@ -3358,84 +3443,150 @@ impl CompanyOperationsRepository for OracleProductRepository {
                 .get()
                 .map_err(|error| company_operations_write_failed(&error))?;
             connection
-                .set_call_timeout(Some(Duration::from_secs(30)))
+                .set_call_timeout(company_operation_write_call_timeout())
                 .map_err(|error| company_operations_write_failed(&error))?;
 
-            if company_operation_count(
-                &connection,
-                COMPANY_EXISTS_SQL,
-                &company_id,
-                company_operations_write_failed_owned,
-            )? == 0
-            {
-                return Err(CompanyOperationsRepositoryError::OriginNotFound);
-            }
-            let rows = discover_company_operation_rows(
-                &connection,
-                company_operations_write_failed_owned,
-            )?;
-            let targets = company_deletion_targets(rows);
-            if targets.is_empty() {
-                return Err(CompanyOperationsRepositoryError::NoTargets);
-            }
+            let result =
+                (|| -> Result<(usize, i64, Option<String>), CompanyOperationsRepositoryError> {
+                    let mut progress = CompanyOperationProgress::new(
+                        COMPANY_OPERATION_DELETE_COMPANY,
+                        "validating",
+                        0,
+                    );
+                    on_progress(progress.clone());
 
-            let write_result: Result<
-                (usize, i64, Option<String>),
-                CompanyOperationsRepositoryError,
-            > = (|| {
-                let mut default_reassigned_to: Option<String> = None;
-                let is_default_company = company_operation_count(
-                    &connection,
-                    COMPANY_DEFAULT_SQL,
-                    &company_id,
-                    company_operations_write_failed_owned,
-                )? > 0;
-                if is_default_company {
-                    let replacement_rows = connection
-                        .query_as::<(String,)>(COMPANY_DEFAULT_REPLACEMENT_SQL, &[&company_id])
-                        .map_err(|error| company_operations_write_failed(&error))?;
-                    let mut replacement_rows = replacement_rows;
-                    let replacement = match replacement_rows.next() {
-                        Some(row) => Some(
-                            row.map_err(|error| company_operations_write_failed(&error))?
-                                .0,
-                        ),
-                        None => None,
-                    };
-                    let replacement = replacement.ok_or(
-                        CompanyOperationsRepositoryError::DefaultCompanyWithoutReplacement,
-                    )?;
-                    connection
-                        .execute(COMPANY_DEFAULT_REASSIGN_SQL, &[&replacement, &company_id])
-                        .map_err(|error| company_operations_write_failed(&error))?;
-                    default_reassigned_to = Some(replacement);
-                }
-
-                let mut deleted_rows: i64 = 0;
-                for target in &targets {
-                    if company_operation_identifier(&target.table_name).is_none() {
-                        return Err(CompanyOperationsRepositoryError::WriteFailed);
+                    if company_operation_count(
+                        &connection,
+                        COMPANY_EXISTS_SQL,
+                        &company_id,
+                        company_operations_write_failed_owned,
+                    )? == 0
+                    {
+                        return Err(CompanyOperationsRepositoryError::OriginNotFound);
                     }
-                    let statement = connection
-                        .execute(&company_delete_sql(target), &[&company_id])
-                        .map_err(|error| company_operations_write_failed(&error))?;
-                    deleted_rows += statement.row_count().unwrap_or(0) as i64;
-                }
-                Ok((targets.len(), deleted_rows, default_reassigned_to))
-            })();
 
-            match write_result {
-                Ok(value) => {
-                    connection
-                        .commit()
-                        .map_err(|error| company_operations_write_failed(&error))?;
-                    Ok(value)
-                }
-                Err(error) => {
-                    let _ = connection.rollback();
-                    Err(error)
-                }
-            }
+                    progress.stage = "discovering".to_owned();
+                    on_progress(progress.clone());
+
+                    let rows = discover_company_operation_rows(
+                        &connection,
+                        company_operations_write_failed_owned,
+                    )?;
+                    let targets = company_deletion_targets(rows);
+                    if targets.is_empty() {
+                        return Err(CompanyOperationsRepositoryError::NoTargets);
+                    }
+
+                    let total = targets.len();
+                    let tables_total = count_distinct_company_tables(&targets);
+                    progress.stage = "updating".to_owned();
+                    progress.total = total;
+                    progress.tables_total = tables_total;
+                    on_progress(progress.clone());
+
+                    let mut default_reassigned_to: Option<String> = None;
+                    let is_default_company = company_operation_count(
+                        &connection,
+                        COMPANY_DEFAULT_SQL,
+                        &company_id,
+                        company_operations_write_failed_owned,
+                    )? > 0;
+                    if is_default_company {
+                        let replacement_rows = connection
+                            .query_as::<(String,)>(COMPANY_DEFAULT_REPLACEMENT_SQL, &[&company_id])
+                            .map_err(|error| company_operations_write_failed(&error))?;
+                        let mut replacement_rows = replacement_rows;
+                        let replacement = match replacement_rows.next() {
+                            Some(row) => Some(
+                                row.map_err(|error| company_operations_write_failed(&error))?
+                                    .0,
+                            ),
+                            None => None,
+                        };
+                        let replacement = replacement.ok_or(
+                            CompanyOperationsRepositoryError::DefaultCompanyWithoutReplacement,
+                        )?;
+                        progress.current_table = Some("EMPRESA_PADRAO".to_owned());
+                        progress.current_column = Some("EMPRESA_ID".to_owned());
+                        on_progress(progress.clone());
+                        if let Err(error) = connection
+                            .execute(COMPANY_DEFAULT_REASSIGN_SQL, &[&replacement, &company_id])
+                        {
+                            progress.stage = "rolling_back".to_owned();
+                            progress.current_table = None;
+                            progress.current_column = None;
+                            on_progress(progress.clone());
+                            let _ = connection.rollback();
+                            return Err(company_operations_write_failed(&error));
+                        }
+                        default_reassigned_to = Some(replacement);
+                        progress.current_table = None;
+                        progress.current_column = None;
+                    }
+
+                    let mut deleted_rows: i64 = 0;
+                    let mut tables_completed = 0usize;
+                    let mut previous_table: Option<&str> = None;
+                    let mut write_error: Option<CompanyOperationsRepositoryError> = None;
+
+                    for (index, target) in targets.iter().enumerate() {
+                        if let Some(previous) = previous_table
+                            && previous != target.table_name.as_str()
+                        {
+                            tables_completed += 1;
+                        }
+                        previous_table = Some(target.table_name.as_str());
+
+                        progress.processed = index;
+                        progress.tables_completed = tables_completed;
+                        progress.current_table = Some(target.table_name.clone());
+                        progress.current_column = Some(target.column_name.clone());
+                        progress.affected_rows = deleted_rows;
+                        on_progress(progress.clone());
+
+                        if company_operation_identifier(&target.table_name).is_none() {
+                            write_error = Some(CompanyOperationsRepositoryError::WriteFailed);
+                            break;
+                        }
+                        match connection.execute(&company_delete_sql(target), &[&company_id]) {
+                            Ok(statement) => {
+                                deleted_rows += statement.row_count().unwrap_or(0) as i64;
+                            }
+                            Err(error) => {
+                                write_error = Some(company_operations_write_failed(&error));
+                                break;
+                            }
+                        }
+                    }
+
+                    if let Some(error) = write_error {
+                        progress.stage = "rolling_back".to_owned();
+                        progress.current_table = None;
+                        progress.current_column = None;
+                        on_progress(progress.clone());
+                        let _ = connection.rollback();
+                        return Err(error);
+                    }
+
+                    progress.stage = "committing".to_owned();
+                    progress.processed = total;
+                    progress.tables_completed = tables_total;
+                    progress.current_table = None;
+                    progress.current_column = None;
+                    progress.affected_rows = deleted_rows;
+                    on_progress(progress.clone());
+
+                    if let Err(error) = connection.commit() {
+                        progress.stage = "rolling_back".to_owned();
+                        on_progress(progress.clone());
+                        let _ = connection.rollback();
+                        return Err(company_operations_write_failed(&error));
+                    }
+
+                    Ok((targets.len(), deleted_rows, default_reassigned_to))
+                })();
+            let _ = connection.set_call_timeout(Some(ORACLE_OPERATION_TIMEOUT));
+            result
         })
         .await
         .map_err(|_| CompanyOperationsRepositoryError::WriteFailed)?;
@@ -4438,6 +4589,14 @@ mod tests {
             super::cnpj_change_update_sql(&target),
             "UPDATE \"FINANCEIRO\" SET \"EMPRESA_ID\" = :1 WHERE \"EMPRESA_ID\" = :2"
         );
+        let empresa_uso = crate::application::company_operations::CompanyOperationTarget {
+            table_name: "EMPRESAS".to_owned(),
+            column_name: "EMPRESA_USO".to_owned(),
+        };
+        assert_eq!(
+            super::cnpj_change_update_sql(&empresa_uso),
+            "UPDATE \"EMPRESAS\" E SET \"EMPRESA_USO\" = :1 WHERE E.\"EMPRESA_USO\" = :2 OR (E.\"EMPRESA_USO\" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM \"EMPRESAS\" P WHERE P.\"EMPRESA_ID\" = E.\"EMPRESA_USO\"))"
+        );
         assert_eq!(
             super::company_delete_sql(&target),
             "DELETE FROM \"FINANCEIRO\" WHERE \"EMPRESA_ID\" = :1"
@@ -4531,12 +4690,39 @@ mod tests {
     fn company_operation_discovery_is_scoped_to_the_connected_schema() {
         let normalized = super::COMPANY_OPERATION_DISCOVERY_SQL.to_ascii_uppercase();
 
-        assert!(normalized.contains("USER_COLS"));
+        assert!(normalized.contains("USER_TAB_COLUMNS"));
+        assert!(!normalized.contains("USER_COLS"));
         assert!(normalized.contains("USER_TABLES"));
         assert!(normalized.contains("'EMPRESA_ID'"));
         assert!(normalized.contains("'SIAC_EMPRESA_ID'"));
         assert!(normalized.contains("'EMPRESA_ALTERACAO'"));
+        assert!(normalized.contains("'EMPRESA_USO'"));
         assert!(super::DATABASE_TRIGGERS_SQL.contains("USER_TRIGGERS"));
         assert!(super::DATABASE_CONSTRAINTS_SQL.contains("USER_CONSTRAINTS"));
+    }
+
+    #[test]
+    fn company_operation_writes_wait_for_oracle_without_a_call_timeout() {
+        assert_eq!(super::company_operation_write_call_timeout(), None);
+    }
+
+    #[test]
+    fn company_operation_table_count_is_distinct() {
+        let targets = vec![
+            super::CompanyOperationTarget {
+                table_name: "FINANCEIRO".to_owned(),
+                column_name: "EMPRESA_ID".to_owned(),
+            },
+            super::CompanyOperationTarget {
+                table_name: "FINANCEIRO".to_owned(),
+                column_name: "EMPRESA_ALTERACAO".to_owned(),
+            },
+            super::CompanyOperationTarget {
+                table_name: "EMPRESAS".to_owned(),
+                column_name: "EMPRESA_ID".to_owned(),
+            },
+        ];
+
+        assert_eq!(super::count_distinct_company_tables(&targets), 2);
     }
 }

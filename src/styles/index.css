@@ -1320,6 +1320,136 @@ html[data-theme="siac"].dark {
   }
 }
 
+.company-cnpj-animation-new,
+.company-cnpj-animation-old {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.company-cnpj-animation-new {
+  animation: company-cnpj-enter 4.2s ease-in-out infinite;
+}
+
+.company-cnpj-animation-old {
+  animation: company-cnpj-leave 4.2s ease-in-out infinite;
+}
+
+.company-cnpj-animation-highlight {
+  animation: company-cnpj-write 4.2s ease-in-out infinite;
+}
+
+.company-cnpj-change-animation-completed .company-cnpj-animation-new {
+  opacity: 1;
+  transform: none;
+  animation: none;
+}
+
+.company-cnpj-change-animation-completed .company-cnpj-animation-old {
+  opacity: 0;
+  transform: none;
+  animation: none;
+}
+
+.company-cnpj-change-animation-completed .company-cnpj-animation-highlight {
+  opacity: 0.75;
+  animation: none;
+}
+
+.company-cnpj-confirmation-check {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: company-cnpj-confirmation-pop 520ms cubic-bezier(0.2, 0.9, 0.3, 1.2)
+    both;
+}
+
+.company-cnpj-confirmation-check-line {
+  stroke-dasharray: 36;
+  stroke-dashoffset: 36;
+  animation: company-cnpj-confirmation-draw 360ms ease-out 160ms forwards;
+}
+
+@keyframes company-cnpj-confirmation-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.5);
+  }
+
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes company-cnpj-confirmation-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes company-cnpj-enter {
+  0% {
+    opacity: 0;
+    transform: translate(-12px, 0) scale(0.94);
+  }
+
+  12%,
+  55% {
+    opacity: 1;
+    transform: translate(0, 0) scale(1);
+  }
+
+  70% {
+    opacity: 1;
+    transform: translate(160px, 0) scale(0.86);
+  }
+
+  78%,
+  100% {
+    opacity: 0;
+    transform: translate(176px, 0) scale(0.78);
+  }
+}
+
+@keyframes company-cnpj-leave {
+  0%,
+  18% {
+    opacity: 0;
+    transform: translate(-150px, 0) scale(0.92);
+  }
+
+  32%,
+  58% {
+    opacity: 1;
+    transform: translate(0, 0) scale(1);
+  }
+
+  82% {
+    opacity: 1;
+    transform: translate(20px, 12px) rotate(5deg) scale(0.98);
+  }
+
+  100% {
+    opacity: 0;
+    transform: translate(32px, 34px) rotate(12deg) scale(0.9);
+  }
+}
+
+@keyframes company-cnpj-write {
+  0%,
+  50% {
+    opacity: 0.25;
+  }
+
+  65%,
+  85% {
+    opacity: 0.9;
+  }
+
+  100% {
+    opacity: 0.25;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .toast-enter,
   .oracle-connection-pulse-glow,
@@ -1351,9 +1481,18 @@ html[data-theme="siac"].dark {
   .movement-cleanup-db-row-top,
   .movement-cleanup-row-danger,
   .movement-cleanup-row-danger-outline,
-  .movement-cleanup-db-row-shift {
+  .movement-cleanup-db-row-shift,
+  .company-cnpj-animation-new,
+  .company-cnpj-animation-old,
+  .company-cnpj-animation-highlight,
+  .company-cnpj-confirmation-check,
+  .company-cnpj-confirmation-check-line {
     animation: none;
     transition: none;
+  }
+
+  .company-cnpj-confirmation-check-line {
+    stroke-dashoffset: 0;
   }
 
   .sidebar-nav-item::before {

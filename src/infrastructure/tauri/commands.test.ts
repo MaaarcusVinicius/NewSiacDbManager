@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import {
+  changeCompanyCnpj,
   cleanMovementTables,
   createOracleUser,
   connectSavedOracleConnection,
+  deleteCompany,
   deleteSavedOracleConnection,
   dismissBackupRestoreJob,
   getCompanyFinancialMovements,
@@ -282,6 +284,56 @@ describe("backend command error notifications", () => {
     });
     expect(invoke).toHaveBeenCalledWith("clean_movement_tables", {
       tableNames: ["MOVIMENTO_A"],
+    });
+    expect(useBackendActivityStore.getState().pendingCount).toBe(0);
+    expect(useBackendActivityStore.getState().overlaySuppressedCount).toBe(0);
+  });
+
+  it("suppresses the generic overlay while the company CNPJ change waits for Oracle", async () => {
+    vi.mocked(invoke).mockResolvedValue({
+      updatedTables: 2,
+      affectedRows: 7,
+    });
+
+    const request = changeCompanyCnpj(
+      "10.654.550/0001-88",
+      "01.368.970/0001-07",
+    );
+
+    expect(useBackendActivityStore.getState().pendingCount).toBe(1);
+    expect(useBackendActivityStore.getState().overlaySuppressedCount).toBe(1);
+
+    await expect(request).resolves.toEqual({
+      updatedTables: 2,
+      affectedRows: 7,
+    });
+    expect(invoke).toHaveBeenCalledWith("change_company_cnpj", {
+      companyId: "10.654.550/0001-88",
+      newCompanyId: "01.368.970/0001-07",
+    });
+    expect(useBackendActivityStore.getState().pendingCount).toBe(0);
+    expect(useBackendActivityStore.getState().overlaySuppressedCount).toBe(0);
+  });
+
+  it("suppresses the generic overlay while company deletion waits for Oracle", async () => {
+    vi.mocked(invoke).mockResolvedValue({
+      deletedTables: 2,
+      deletedRows: 11,
+      defaultReassignedTo: null,
+    });
+
+    const request = deleteCompany("10.654.550/0001-88");
+
+    expect(useBackendActivityStore.getState().pendingCount).toBe(1);
+    expect(useBackendActivityStore.getState().overlaySuppressedCount).toBe(1);
+
+    await expect(request).resolves.toEqual({
+      deletedTables: 2,
+      deletedRows: 11,
+      defaultReassignedTo: null,
+    });
+    expect(invoke).toHaveBeenCalledWith("delete_company", {
+      companyId: "10.654.550/0001-88",
     });
     expect(useBackendActivityStore.getState().pendingCount).toBe(0);
     expect(useBackendActivityStore.getState().overlaySuppressedCount).toBe(0);
