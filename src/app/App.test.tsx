@@ -50,6 +50,15 @@ vi.mock("@/infrastructure/tauri/commands", () => ({
     deletableCount: 0,
     deletableRowCount: "0",
   }),
+  analyzeMovementSelection: vi.fn().mockResolvedValue({
+    entities: [],
+    defaultPreservedTables: [],
+    tables: [],
+  }),
+  cleanMovementSelection: vi.fn().mockResolvedValue({
+    deletedRows: 0,
+    cleanedTables: 0,
+  }),
   addMovementProtectedTables: vi.fn(),
   removeMovementProtectedTables: vi.fn(),
   getDbaUsers: vi.fn().mockResolvedValue([]),
@@ -339,7 +348,16 @@ describe("App navigation", () => {
     ).toBeInTheDocument();
     expect(screen.queryByText("Planejamento")).not.toBeInTheDocument();
     expect(screen.getByText("Schema conectado")).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Seleção" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(screen.getByRole("tab", { name: "Personalizada" })).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Abrir Financeiro" }),
+    ).not.toBeInTheDocument();
 
+    await user.click(screen.getByRole("tab", { name: "Personalizada" }));
     await user.click(screen.getByRole("button", { name: "Abrir Financeiro" }));
 
     expect(

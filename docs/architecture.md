@@ -32,17 +32,29 @@ dados. Implementa `CREATE USER` com o template fixo embutido no executável e
 Home consulta e exibe um resumo somente leitura das empresas Oracle. Os
 títulos financeiros ficam em **Movimento / Financeiro** e as operações de
 manutenção da empresa selecionada em **Empresas** (Troca Empresa / Deleta
-Empresa, com transferência de cadastros/funcionários). A confirmação da **Troca
+Empresa, com transferência de cadastros/funcionários). A **Deleta Empresa** não
+exibe mais a prévia de impacto: a tela consulta automaticamente
+`validate_company_deletion`, que executa as contagens fixas e bindadas de
+`FUNCIONARIOS` e `CADASTROS` por `EMPRESA_ID` e verifica a empresa padrão. Se
+houver funcionários ou cadastros vinculados, o botão **Deletar empresa**
+permanece desabilitado com o aviso para transferi-los antes; o backend revalida
+essas contagens em `delete_company` e recusa a exclusão com
+`COMPANY_OPS_COMPANY_HAS_DEPENDENTS`. A confirmação da **Troca
 Empresa** usa diálogo dedicado com os CNPJs de origem e destino em cartões
 contrastantes (origem neutra/"sai", destino em `success`/"entra", aviso de
 irreversibilidade em `warning`) e ilustração SVG minimalista (novo CNPJ
 entrando nos livros, antigo indo para a lixeira), com movimento desativado em
 `prefers-reduced-motion`. Durante a execução da troca de CNPJ e da exclusão de
 empresa, um diálogo de progresso substitui a confirmação e acompanha as etapas,
-a tabela/coluna atual e a contagem real de colunas e tabelas processadas. Na
-troca de CNPJ, ao concluir, o diálogo permanece aberto com progresso 100%,
+a tabela/coluna atual e a contagem real de colunas e tabelas processadas. A
+exclusão de empresa exibe uma ilustração SVG base no diálogo de progresso (cartão
+da empresa saindo do banco para a lixeira, estática em `prefers-reduced-motion`).
+Na troca de CNPJ, ao concluir, o diálogo permanece aberto com progresso 100%,
 resumo dos registros/tabelas afetados e selo de confirmação animado no SVG, até
-o usuário clicar em **Fechar**. Não implementa
+o usuário clicar em **Fechar**. Na exclusão de empresa, ao concluir, o diálogo
+também permanece aberto com progresso 100% e o resumo da exclusão (sem toast de
+sucesso); a seleção só é limpa e a tela só sai do processamento quando o usuário
+clicar em **Fechar**. Não implementa
 autenticação SOAP, relatório de cadastros, e-mail de log pós-operação nem
 permissões por ação do legado (backup/restauração Oracle está descrito na
 seção própria abaixo).
@@ -89,7 +101,29 @@ React (Presentation)
   (tipo/status/período), modo Deletar/Alterar, exclusão/alteração em lote,
   créditos e a grade legada com `COMPL`/`ROWID`; Movimentação concentra a
   análise de tabelas do schema conectado, a lista de protegidas/deletáveis e
-  a limpeza das tabelas selecionadas. As protegidas efetivas são as 122
+  a limpeza das tabelas selecionadas. A tela organiza esse fluxo em duas abas
+  acessíveis por teclado: **Seleção** (primeira, ativa inicialmente) e
+  **Personalizada** (segunda, com a análise, as listas e a limpeza atuais).
+  Na **Seleção**, o backend fornece um catálogo pré-definido de entidades
+  (`Entidade Cadastros` e `Entidade Produtos/Serviços`), com suas tabelas
+  relacionadas ordenadas por chave primária/estrangeira (matrizes primeiro,
+  depois extensões/histórico/auditoria, satélites diretos, extensões SIAI,
+  preço/comercial e estoque/lote/série; dependentes após suas tabelas-pai); as
+  tabelas marcadas permanecem intactas no Oracle e as desmarcadas entram na
+  prévia de exclusão junto com as demais tabelas do schema não preservadas.
+  A Seleção tem regras próprias (não usa as 122 reservadas nem as
+  personalizadas da Personalizada) e regra de ouro: ao desmarcar uma tabela
+  primária da entidade (`CADASTROS`/`CADASTROS1` ou
+  `PRODUTOS`/`PRODUTOS_EMPRESAS`), todas as tabelas da entidade voltam à
+  desmarcação padrão (entram na rotina de delete). Ela mede
+  linhas reais com
+  `SELECT COUNT(*)`,
+  exibe prévia com contagem e confirmação antes do `DELETE` transacional e
+  reutiliza o diálogo com animação SVG de espera. As abas são mutuamente
+  exclusivas na execução da limpeza (gate no backend com erro
+  `ORACLE_MOVEMENT_CLEANUP_BUSY`) e alternar entre elas ou concluir ações
+  invalida/recalcula a consulta da aba acessada.
+  As protegidas efetivas da Personalizada são as 122
   reservadas fixas do legado (`PROTECTED_MOVEMENT_TABLES`, deduplicadas)
   menos as suspensas na sessão, acrescidas das personalizadas da sessão
   (“Add Lista Protegida”, Issue #9),
@@ -157,8 +191,10 @@ antes de entrar no BLOB e só é descriptografada no backend ao conectar. Oracle
 usa um pool de uma conexão compartilhado pelos serviços, com espera limitada a
 30 segundos quando a conexão está ocupada. Consultas e DDL são fixos no adapter;
 o `DROP USER ... CASCADE` de `drop_user`, o `DELETE` transacional de
-`clean_movement_tables`, a troca de CNPJ (`change_company_cnpj`) e a exclusão
-de empresa (`delete_company`) são as exceções ao timeout de chamada: executam
+`clean_movement_tables`, o `DELETE` transacional de
+`clean_movement_selection`, a troca de CNPJ (`change_company_cnpj`), a exclusão
+de empresa (`delete_company`) e a ativação/desativação de objetos do banco
+(`set_database_objects_enabled`) são as exceções ao timeout de chamada: executam
 com `set_call_timeout(None)` e aguardam a resposta do Oracle sem limite (podem
 levar horas em bases grandes), restaurando o timeout de 30 s ao finalizar.
 `change_company_cnpj` e `delete_company` emitem `company-operations://progress`
@@ -166,6 +202,14 @@ com a etapa atual (`validating`, `discovering`, `updating`, `committing`,
 `rolling_back`), a tabela/coluna em processamento, o total e o processado de
 colunas e de tabelas e os registros afetados; o frontend usa esses eventos para
 a barra de progresso real exibida no lugar do overlay genérico;
+`validate_company_deletion` usa somente consultas fixas de contagem por
+`EMPRESA_ID` (sem descoberta de tabelas) e verifica também as referências em
+`TRANSFERENCIA_ESTOQUE.EMPRESA_ORIGEM`/`EMPRESA_DESTINO` (inclusive registros
+já órfãos por troca de CNPJ anterior): essas linhas não são excluídas pelo
+`delete_company`, e a UI alerta que elas e as constraints de transferência de
+estoque ficarão órfãs/inválidas. O `delete_company` repete a
+verificação de `FUNCIONARIOS`/`CADASTROS` antes de gerar os alvos, devolvendo o
+código tipado quando há vínculos pendentes.
 `create_oracle_user` carrega `src/Utils/auxUserOracle.txt` com `include_str!`,
 substitui o identificador validado e executa instruções completas em sequência.
 Blocos anônimos `BEGIN`/`DECLARE` permanecem inteiros até o terminador `/` em

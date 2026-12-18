@@ -38,6 +38,14 @@ describe("normalizeIpcError", () => {
     expect(message).not.toContain("verify_agenda_password");
   });
 
+  it("maps linked company records to a safe deletion message", () => {
+    expect(
+      normalizeIpcError({ code: "COMPANY_OPS_COMPANY_HAS_DEPENDENTS" }),
+    ).toBe(
+      "A empresa ainda possui funcionários ou cadastros vinculados. Transfira esses registros para outra empresa antes de excluí-la.",
+    );
+  });
+
   it("maps DBA errors to safe messages", () => {
     expect(normalizeIpcError({ code: "DBA_ACTIVE_SESSIONS" })).toBe(
       "O usuário possui sessões ativas. Encerre-as antes de excluir.",

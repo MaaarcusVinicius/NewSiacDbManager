@@ -87,15 +87,23 @@
 - O pool Oracle mantém uma conexão e limita a espera de aquisição a 30 segundos;
   consultas, encerramento de sessões e instruções de criação usam timeout finito
   de 30 s por chamada. Exceções deliberadas: o `DROP USER ... CASCADE` de
-  `drop_oracle_user`, o `DELETE` transacional de `clean_movement_tables`, a troca
-  de CNPJ (`change_company_cnpj`) e a exclusão de empresa (`delete_company`)
+  `drop_oracle_user`, o `DELETE` transacional de `clean_movement_tables`, o
+  `DELETE` transacional de `clean_movement_selection`, a troca de CNPJ
+  (`change_company_cnpj`), a exclusão de empresa (`delete_company`) e a
+  ativação/desativação de objetos do banco (`set_database_objects_enabled`)
   executam com `set_call_timeout(None)`, aguardando a resposta do Oracle sem
   limite de chamada (podem levar horas em schemas grandes) e restaurando o
   timeout de 30 s antes de devolver a conexão ao pool; a UI permanece em um
-  diálogo de progresso (com animação na exclusão de usuário e barra real por
-  tabela/etapa na troca de CNPJ e na exclusão de empresa, ambos sem o overlay
-  genérico de backend). Chamadas concorrentes de criação são serializadas no
-  backend.
+  diálogo de progresso (com
+  animação na exclusão de usuário e barra real por tabela/etapa na troca de CNPJ
+  e na exclusão de empresa, ambos sem o overlay genérico de backend). A
+  exclusão de empresa é bloqueada no frontend e revalidada no backend enquanto
+  houver `FUNCIONARIOS` ou `CADASTROS` vinculados à empresa (`EMPRESA_ID`);
+  referências em `TRANSFERENCIA_ESTOQUE` (`EMPRESA_ORIGEM`/`EMPRESA_DESTINO`),
+  inclusive órfãs de troca de CNPJ anterior, não são excluídas nem alteradas pelo
+  delete: o frontend apenas alerta que elas e as constraints de transferência de
+  estoque ficarão inválidas. Chamadas
+  concorrentes de criação são serializadas no backend.
 - Falhas do driver Oracle podem enviar à interface o código `ORA`/`DPI` e a
   mensagem do driver, normalizados e limitados a 512 caracteres. O adapter não
   envia SQL, binds ou credenciais; erros locais continuam com mensagens próprias.
@@ -161,7 +169,19 @@
   Adicionar restaura uma reservada suspensa ou cria a personalizada;
   remover apaga a personalizada ou suspende a reservada — sempre só
   nesta sessão.
-- Adicionar/remover proteção grava auditoria em
+- A aba **Seleção** tem regras próprias: `analyze_movement_selection`
+  retorna o catálogo pré-definido (`MOVEMENT_SELECTION_ENTITIES`) e todas as
+  tabelas de `USER_TABLES` com contagem real; `clean_movement_selection`
+  recebe apenas os nomes preservados validados pela allowlist Oracle e o
+  adapter recalcula em `USER_TABLES` todas as tabelas não preservadas para
+  executar `DELETE` transacional (sem aplicar a lista reservada da
+  Personalizada). A seleção é estado de tela/sessão, não persistido.
+- `clean_movement_tables` (Personalizada) e `clean_movement_selection`
+  (Seleção) compartilham um gate de exclusão mútua no repositório Oracle:
+  tentativa concorrente é rejeitada com `ORACLE_MOVEMENT_CLEANUP_BUSY` e a
+  interface exibe o bloqueio ao usuário. Alternar abas ou alterar uma delas
+  invalida as consultas para recalcular as listas no Oracle.
+- Adicionar/remover proteção e a limpeza da Seleção gravam auditoria em
   `financial-audit.jsonl` apenas com ação, contagem e resultado, sem nomes
   de tabelas, SQL ou credenciais. Erros Oracle da análise/limpeza preservam
   código e mensagem originais (§6 do `AGENTS.md`).

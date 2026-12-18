@@ -79,25 +79,46 @@ pub struct CompanyCnpjChangeResult {
     pub affected_rows: i64,
 }
 
-/// Read-only preview of the company deletion (legacy
-/// `TManagerDeleteEmpresa.Gerar` + `ValidarEmpresaPadrao`): the delete
-/// targets in legacy order, how many `CADASTROS`/`FUNCIONARIOS` rows of the
-/// company stay behind (the legacy never deletes those two tables here),
-/// and the default-company replacement computed when the company is the
-/// one registered in `EMPRESA_PADRAO`.
+/// Read-only validation of the company deletion: the delete never removes
+/// `CADASTROS`/`FUNCIONARIOS` rows of the company, so the company can only be
+/// deleted after those rows are transferred to another company; the default
+/// company also needs a replacement in `EMPRESA_PADRAO`. The frontend uses
+/// these counts to block the delete button with an explicit warning, and the
+/// delete execution re-checks them before touching the database.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CompanyDeletionPreview {
+pub struct CompanyDeletionValidation {
     pub company_id: String,
-    pub targets: Vec<CompanyOperationTarget>,
-    pub target_count: usize,
-    pub preserved_registrations: i64,
-    pub preserved_employees: i64,
+    pub registrations_count: i64,
+    pub employees_count: i64,
+    /// Rows in `TRANSFERENCIA_ESTOQUE` referencing the company as origin or
+    /// destination. They are not deleted by the company deletion (the table
+    /// uses `EMPRESA_ORIGEM`/`EMPRESA_DESTINO`), so the UI warns that the
+    /// stock-transfer records and their constraints will be left orphaned.
+    pub stock_transfer_references_count: i64,
     pub is_default_company: bool,
     pub default_replacement_company_id: Option<String>,
-    /// False only when the company is the default one and no other company
-    /// exists to replace it; the execution refuses in that case.
     pub can_delete: bool,
+}
+
+/// True when the company still has employees or registrations linked; the
+/// legacy delete never deletes those two tables, so they must be transferred
+/// (or otherwise resolved) before the company can be removed.
+pub fn company_has_linked_records(registrations_count: i64, employees_count: i64) -> bool {
+    registrations_count > 0 || employees_count > 0
+}
+
+/// Full deletion gate: no linked employees/registrations and, when the
+/// company is the one in `EMPRESA_PADRAO`, another company must exist to
+/// replace it in the same transaction.
+pub fn can_delete_company(
+    registrations_count: i64,
+    employees_count: i64,
+    is_default_company: bool,
+    default_replacement_company_id: Option<&str>,
+) -> bool {
+    !company_has_linked_records(registrations_count, employees_count)
+        && !(is_default_company && default_replacement_company_id.is_none())
 }
 
 /// Outcome of the transactional company deletion.
@@ -358,6 +379,8 @@ pub enum CompanyOperationsRepositoryError {
     DestinationAlreadyExists,
     #[error("default company has no replacement company")]
     DefaultCompanyWithoutReplacement,
+    #[error("company still has linked employees or registrations")]
+    CompanyHasDependents,
     #[error("no targets were generated for the operation")]
     NoTargets,
     #[error("company operations query failed")]
@@ -390,6 +413,8 @@ pub enum CompanyOperationsApplicationError {
     DestinationAlreadyExists,
     #[error("default company has no replacement company")]
     DefaultCompanyWithoutReplacement,
+    #[error("company still has linked employees or registrations")]
+    CompanyHasDependents,
     #[error("no targets were generated for the operation")]
     NoTargets,
     #[error("company operations query failed")]
@@ -420,10 +445,12 @@ pub trait CompanyOperationsRepository: Send + Sync {
     + Send
     + '_;
 
-    fn preview_company_deletion(
+    fn validate_company_deletion(
         &self,
         company_id: String,
-    ) -> impl Future<Output = Result<CompanyDeletionPreview, CompanyOperationsRepositoryError>> + Send + '_;
+    ) -> impl Future<Output = Result<CompanyDeletionValidation, CompanyOperationsRepositoryError>>
+    + Send
+    + '_;
 
     fn delete_company(
         &self,
@@ -554,13 +581,13 @@ where
             .map_err(map_repository_error)
     }
 
-    pub async fn preview_company_deletion(
+    pub async fn validate_company_deletion(
         &self,
         company_id: String,
-    ) -> Result<CompanyDeletionPreview, CompanyOperationsApplicationError> {
+    ) -> Result<CompanyDeletionValidation, CompanyOperationsApplicationError> {
         let company_id = normalize_company_id_or_err(&company_id)?;
         self.repository
-            .preview_company_deletion(company_id)
+            .validate_company_deletion(company_id)
             .await
             .map_err(map_repository_error)
     }
@@ -649,6 +676,9 @@ fn map_repository_error(
         CompanyOperationsRepositoryError::DefaultCompanyWithoutReplacement => {
             CompanyOperationsApplicationError::DefaultCompanyWithoutReplacement
         }
+        CompanyOperationsRepositoryError::CompanyHasDependents => {
+            CompanyOperationsApplicationError::CompanyHasDependents
+        }
         CompanyOperationsRepositoryError::NoTargets => CompanyOperationsApplicationError::NoTargets,
         CompanyOperationsRepositoryError::QueryFailed => {
             CompanyOperationsApplicationError::QueryFailed
@@ -668,7 +698,8 @@ fn map_repository_error(
 #[cfg(test)]
 mod tests {
     use super::{
-        cnpj_change_targets, company_deletion_targets, digits_only, format_company_cnpj_mask,
+        can_delete_company, cnpj_change_targets, company_deletion_targets,
+        company_has_linked_records, digits_only, format_company_cnpj_mask,
         normalize_new_company_cnpj, transfer_employees_sql, transfer_registrations_sql,
     };
 
@@ -777,6 +808,42 @@ mod tests {
         assert!(value["currentTable"].is_null());
         assert!(value["currentColumn"].is_null());
         assert_eq!(value["affectedRows"], 0);
+    }
+
+    #[test]
+    fn deletion_gate_requires_no_linked_rows_and_a_default_replacement() {
+        assert!(can_delete_company(0, 0, false, None));
+        assert!(can_delete_company(0, 0, true, Some("01.368.970/0001-07")));
+        assert!(!can_delete_company(1, 0, false, None));
+        assert!(!can_delete_company(0, 1, false, None));
+        assert!(!can_delete_company(3, 4, true, Some("01.368.970/0001-07")));
+        assert!(!can_delete_company(0, 0, true, None));
+        assert!(company_has_linked_records(1, 0));
+        assert!(company_has_linked_records(0, 1));
+        assert!(!company_has_linked_records(0, 0));
+    }
+
+    #[test]
+    fn company_deletion_validation_serializes_camel_case_fields() {
+        let validation = super::CompanyDeletionValidation {
+            company_id: "10.654.550/0001-88".to_owned(),
+            registrations_count: 9,
+            employees_count: 4,
+            stock_transfer_references_count: 2,
+            is_default_company: false,
+            default_replacement_company_id: None,
+            can_delete: false,
+        };
+
+        let value = serde_json::to_value(&validation).unwrap();
+
+        assert_eq!(value["companyId"], "10.654.550/0001-88");
+        assert_eq!(value["registrationsCount"], 9);
+        assert_eq!(value["employeesCount"], 4);
+        assert_eq!(value["stockTransferReferencesCount"], 2);
+        assert_eq!(value["isDefaultCompany"], false);
+        assert!(value["defaultReplacementCompanyId"].is_null());
+        assert_eq!(value["canDelete"], false);
     }
 
     #[test]

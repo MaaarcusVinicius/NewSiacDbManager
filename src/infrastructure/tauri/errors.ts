@@ -39,6 +39,8 @@ const SAFE_MESSAGES: Record<string, string> = {
     "A exclusão de créditos financeiros falhou no Oracle. Consulte os detalhes da falha e tente novamente.",
   ORACLE_MOVEMENT_CLEANUP_FAILED:
     "A análise/limpeza da movimentação falhou no Oracle. Consulte os detalhes da falha e tente novamente.",
+  ORACLE_MOVEMENT_CLEANUP_BUSY:
+    "Já existe uma limpeza de tabelas em andamento. Aguarde a conclusão antes de iniciar outra.",
   COMPANY_OPS_NOT_CONNECTED:
     "Conecte-se ao Oracle antes de executar operações de empresa.",
   COMPANY_OPS_INVALID_COMPANY:
@@ -57,6 +59,8 @@ const SAFE_MESSAGES: Record<string, string> = {
     "Já existe uma empresa cadastrada com este CNPJ. A troca foi cancelada para não misturar os dados das duas empresas.",
   COMPANY_OPS_DEFAULT_REPLACEMENT_UNAVAILABLE:
     "Esta é a empresa padrão e não existe outra empresa para substituí-la. Cadastre outra empresa antes de excluí-la.",
+  COMPANY_OPS_COMPANY_HAS_DEPENDENTS:
+    "A empresa ainda possui funcionários ou cadastros vinculados. Transfira esses registros para outra empresa antes de excluí-la.",
   COMPANY_OPS_NO_TARGETS:
     "Nenhuma tabela foi localizada para esta operação no schema conectado. Nada foi alterado.",
   COMPANY_OPS_QUERY_FAILED:

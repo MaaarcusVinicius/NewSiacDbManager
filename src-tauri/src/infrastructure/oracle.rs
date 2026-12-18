@@ -15,14 +15,14 @@ use zeroize::Zeroizing;
 use super::oracle_script::split_sql_statements;
 use crate::application::company_operations::{
     COMPANY_OPERATION_CHANGE_CNPJ, COMPANY_OPERATION_DELETE_COMPANY, CompanyCnpjChangePreview,
-    CompanyCnpjChangeResult, CompanyDeletionPreview, CompanyDeletionResult,
+    CompanyCnpjChangeResult, CompanyDeletionResult, CompanyDeletionValidation,
     CompanyOperationProgress, CompanyOperationProgressCallback, CompanyOperationTarget,
     CompanyOperationsRepository, CompanyOperationsRepositoryError, CompanyTransferPreview,
     CompanyTransferRequest, CompanyTransferResult, DatabaseConstraintInfo,
     DatabaseObjectOperationOutcome, DatabaseObjectsPreview, DatabaseObjectsProgress,
     DatabaseObjectsProgressCallback, DatabaseObjectsSetResult, DatabaseTriggerInfo,
-    cnpj_change_targets, company_deletion_targets, digits_only, transfer_employees_sql,
-    transfer_registrations_sql,
+    can_delete_company, cnpj_change_targets, company_deletion_targets, company_has_linked_records,
+    digits_only, transfer_employees_sql, transfer_registrations_sql,
 };
 use crate::application::dba::{
     CreateOracleUserRequest, CreateOracleUserResult, DbaRepository, DbaRepositoryError, DbaSession,
@@ -35,11 +35,13 @@ use crate::application::oracle::{
     DEFAULT_COMPANY_FINANCIAL_PAGE_SIZE, FinancialAccountTypeFilter, FinancialCreditDeletionResult,
     FinancialDocumentIdMode, FinancialMovementAlteration, FinancialMovementWriteResult,
     FinancialPeriodDateType, FinancialStatusFilter, MAX_COMPANY_FINANCIAL_PAGE,
-    MovementCleanupAnalysis, MovementCleanupResult, MovementCleanupTable,
-    MovementProtectedTablesResult, OracleConnectionInfo, OracleCredentials, OracleDiagnostic,
-    OracleRepository, OracleRepositoryError, OracleSessionSnapshot, OracleSessionSnapshotError,
-    is_effectively_protected_movement_table, is_protected_movement_table,
-    merged_movement_protected_tables, normalize_movement_table_name, validate_session_snapshot,
+    MOVEMENT_SELECTION_ENTITIES, MovementCleanupAnalysis, MovementCleanupResult,
+    MovementCleanupTable, MovementProtectedTablesResult, MovementSelectionAnalysis,
+    MovementSelectionEntity, MovementSelectionTable, OracleConnectionInfo, OracleCredentials,
+    OracleDiagnostic, OracleRepository, OracleRepositoryError, OracleSessionSnapshot,
+    OracleSessionSnapshotError, is_effectively_protected_movement_table,
+    is_protected_movement_table, merged_movement_protected_tables, normalize_movement_table_name,
+    validate_session_snapshot,
 };
 use crate::application::oracle_info::{
     OracleDatafile, OracleInfoRepository, OracleInfoRepositoryError, OracleInstanceInfo,
@@ -109,6 +111,15 @@ const COMPANY_DEFAULT_REASSIGN_SQL: &str =
 const COMPANY_REGISTRATIONS_COUNT_SQL: &str =
     "SELECT COUNT(*) FROM CADASTROS WHERE EMPRESA_ID = :1";
 const COMPANY_EMPLOYEES_COUNT_SQL: &str = "SELECT COUNT(*) FROM FUNCIONARIOS WHERE EMPRESA_ID = :1";
+/// Stock-transfer records reference the company through
+/// `EMPRESA_ORIGEM`/`EMPRESA_DESTINO` (not `EMPRESA_ID`), so the company
+/// deletion/CNPJ change never removes or rewrites them. The validation counts
+/// records referencing the selected company and records already orphaned
+/// (e.g. by a previous CNPJ change) to warn the user before deleting.
+const COMPANY_STOCK_TRANSFER_REFERENCES_COUNT_SQL: &str = "SELECT COUNT(*) FROM TRANSFERENCIA_ESTOQUE T \
+     WHERE :1 IN (T.EMPRESA_ORIGEM, T.EMPRESA_DESTINO) \
+        OR (T.EMPRESA_ORIGEM IS NOT NULL AND NOT EXISTS (SELECT 1 FROM EMPRESAS E WHERE E.EMPRESA_ID = T.EMPRESA_ORIGEM)) \
+        OR (T.EMPRESA_DESTINO IS NOT NULL AND NOT EXISTS (SELECT 1 FROM EMPRESAS E WHERE E.EMPRESA_ID = T.EMPRESA_DESTINO))";
 /// Database-objects preview (FUNC 000007): objects of the connected schema
 /// only (`USER_*` views), with current status, instead of the legacy
 /// typed-username `DBA_CONSTRAINTS` lookup.
@@ -447,6 +458,13 @@ fn movement_cleanup_call_timeout() -> Option<Duration> {
 /// grandes; depois de enviar o comando, aguardam a resposta do Oracle sem
 /// timeout de chamada e restauram o timeout padrão ao devolver a conexão.
 fn company_operation_write_call_timeout() -> Option<Duration> {
+    None
+}
+
+/// Ativar/desativar triggers e constraints executa DDL que pode aguardar
+/// locks ou validações longas em bases grandes; aguarda a resposta do Oracle
+/// sem timeout de chamada e restaura o timeout padrão ao devolver a conexão.
+fn database_objects_call_timeout() -> Option<Duration> {
     None
 }
 
@@ -1179,6 +1197,7 @@ pub struct OracleProductRepository {
     active_session: Arc<RwLock<Option<OracleSessionSnapshot>>>,
     connection_gate: Arc<Mutex<()>>,
     user_creation_gate: Arc<Mutex<()>>,
+    movement_cleanup_gate: Arc<Mutex<()>>,
     audit_dir: Option<PathBuf>,
     /// Session-custom protected tables (legacy “Add Lista Protegida”):
     /// in memory only, cleared on every successful connect/disconnect.
@@ -1200,6 +1219,7 @@ impl OracleProductRepository {
             active_session: Arc::new(RwLock::new(None)),
             connection_gate: Arc::new(Mutex::new(())),
             user_creation_gate: Arc::new(Mutex::new(())),
+            movement_cleanup_gate: Arc::new(Mutex::new(())),
             audit_dir: None,
             custom_protected_tables: Arc::new(RwLock::new(Vec::new())),
             suspended_reserved_tables: Arc::new(RwLock::new(Vec::new())),
@@ -2331,6 +2351,10 @@ impl OracleRepository for OracleProductRepository {
         &self,
         table_names: Vec<String>,
     ) -> Result<MovementCleanupResult, OracleRepositoryError> {
+        let _cleanup_guard = self
+            .movement_cleanup_gate
+            .try_lock()
+            .map_err(|_| OracleRepositoryError::MovementCleanupBusy)?;
         let pool = self
             .pool
             .read()
@@ -2410,6 +2434,207 @@ impl OracleRepository for OracleProductRepository {
             result.as_ref().map_or("failed", |_| "success"),
         );
         result.map(|(deleted_rows, cleaned_tables)| MovementCleanupResult {
+            deleted_rows,
+            cleaned_tables,
+        })
+    }
+
+    async fn analyze_movement_selection(
+        &self,
+    ) -> Result<MovementSelectionAnalysis, OracleRepositoryError> {
+        let pool = self
+            .pool
+            .read()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or(OracleRepositoryError::NotConnected)?;
+
+        tokio::task::spawn_blocking(move || {
+            let connection = pool.get().map_err(|error| {
+                OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(&error))
+            })?;
+            connection
+                .set_call_timeout(Some(Duration::from_secs(30)))
+                .map_err(|error| {
+                    OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                        &error,
+                    ))
+                })?;
+
+            let rows = connection
+                .query_as::<(String,)>(MOVEMENT_CLEANUP_ANALYSIS_SQL, &[])
+                .map_err(|error| {
+                    OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                        &error,
+                    ))
+                })?;
+            let mut tables = Vec::new();
+            for row in rows {
+                let (table_name,) = row.map_err(|error| {
+                    OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                        &error,
+                    ))
+                })?;
+                let Some(table_name) = normalize_movement_table_name(&table_name) else {
+                    continue;
+                };
+                let count_sql = movement_cleanup_count_sql(&table_name)
+                    .ok_or(OracleRepositoryError::QueryFailed)?;
+                let row_count = connection
+                    .query_row_as::<i64>(&count_sql, &[])
+                    .map_err(|error| {
+                        OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                            &error,
+                        ))
+                    })?
+                    .to_string();
+                tables.push(MovementSelectionTable {
+                    table_name,
+                    row_count,
+                });
+            }
+
+            let mut default_preserved_tables = Vec::new();
+            let entities = MOVEMENT_SELECTION_ENTITIES
+                .iter()
+                .map(|definition| {
+                    let entity_tables = definition
+                        .tables
+                        .iter()
+                        .filter_map(|table_name| {
+                            tables
+                                .iter()
+                                .find(|table| table.table_name == *table_name)
+                                .cloned()
+                        })
+                        .collect::<Vec<_>>();
+                    for table in &entity_tables {
+                        if !default_preserved_tables.contains(&table.table_name) {
+                            default_preserved_tables.push(table.table_name.clone());
+                        }
+                    }
+                    let primary_tables = definition
+                        .primary_tables
+                        .iter()
+                        .filter(|table_name| {
+                            tables.iter().any(|table| table.table_name == **table_name)
+                        })
+                        .map(|table_name| (*table_name).to_owned())
+                        .collect();
+                    MovementSelectionEntity {
+                        id: definition.id.to_owned(),
+                        label: definition.label.to_owned(),
+                        primary_tables,
+                        tables: entity_tables,
+                    }
+                })
+                .collect();
+
+            Ok(MovementSelectionAnalysis {
+                entities,
+                default_preserved_tables,
+                tables,
+            })
+        })
+        .await
+        .map_err(|_| OracleRepositoryError::QueryFailed)?
+    }
+
+    async fn clean_movement_selection(
+        &self,
+        preserved_tables: Vec<String>,
+    ) -> Result<MovementCleanupResult, OracleRepositoryError> {
+        let _cleanup_guard = self
+            .movement_cleanup_gate
+            .try_lock()
+            .map_err(|_| OracleRepositoryError::MovementCleanupBusy)?;
+        let pool = self
+            .pool
+            .read()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or(OracleRepositoryError::NotConnected)?;
+        let audit = self.clone();
+
+        let result = tokio::task::spawn_blocking(move || {
+            let connection = pool.get().map_err(|error| {
+                OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(&error))
+            })?;
+            connection
+                .set_call_timeout(movement_cleanup_call_timeout())
+                .map_err(|error| {
+                    OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                        &error,
+                    ))
+                })?;
+
+            let mut deleted_rows: i64 = 0;
+            let mut cleaned_tables = 0usize;
+            let mut target_count = 0usize;
+            let write_result: Result<(), OracleRepositoryError> = (|| {
+                let rows = connection
+                    .query_as::<(String,)>(MOVEMENT_CLEANUP_ANALYSIS_SQL, &[])
+                    .map_err(|error| {
+                        OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                            &error,
+                        ))
+                    })?;
+                let mut target_tables = Vec::new();
+                for row in rows {
+                    let (table_name,) = row.map_err(|error| {
+                        OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                            &error,
+                        ))
+                    })?;
+                    let Some(table_name) = normalize_movement_table_name(&table_name) else {
+                        continue;
+                    };
+                    if !preserved_tables.contains(&table_name) {
+                        target_tables.push(table_name);
+                    }
+                }
+                target_count = target_tables.len();
+                for table_name in &target_tables {
+                    let statement = connection
+                        .execute(&format!("DELETE FROM \"{table_name}\" "), &[])
+                        .map_err(|error| {
+                            OracleRepositoryError::QueryFailedWithDiagnostic(
+                                oracle_error_diagnostic(&error),
+                            )
+                        })?;
+                    let affected = statement.row_count().unwrap_or(0) as i64;
+                    deleted_rows += affected;
+                    if affected > 0 {
+                        cleaned_tables += 1;
+                    }
+                }
+                connection.commit().map_err(|error| {
+                    OracleRepositoryError::QueryFailedWithDiagnostic(oracle_error_diagnostic(
+                        &error,
+                    ))
+                })
+            })();
+            if write_result.is_err() {
+                let _ = connection.rollback();
+            }
+            let _ = connection.set_call_timeout(Some(ORACLE_OPERATION_TIMEOUT));
+            write_result.map(|()| (deleted_rows, cleaned_tables, target_count))
+        })
+        .await
+        .map_err(|_| OracleRepositoryError::QueryFailed)?;
+
+        audit.append_financial_audit(
+            "clean_movement_selection",
+            "schema",
+            &[],
+            result
+                .as_ref()
+                .map_or(0, |(_, _, target_count)| *target_count),
+            result.as_ref().map_or("failed", |_| "success"),
+        );
+        result.map(|(deleted_rows, cleaned_tables, _)| MovementCleanupResult {
             deleted_rows,
             cleaned_tables,
         })
@@ -3339,10 +3564,10 @@ impl CompanyOperationsRepository for OracleProductRepository {
         })
     }
 
-    async fn preview_company_deletion(
+    async fn validate_company_deletion(
         &self,
         company_id: String,
-    ) -> Result<CompanyDeletionPreview, CompanyOperationsRepositoryError> {
+    ) -> Result<CompanyDeletionValidation, CompanyOperationsRepositoryError> {
         let pool = self
             .pool
             .read()
@@ -3368,20 +3593,21 @@ impl CompanyOperationsRepository for OracleProductRepository {
             {
                 return Err(CompanyOperationsRepositoryError::OriginNotFound);
             }
-            let rows = discover_company_operation_rows(
-                &connection,
-                company_operations_query_failed_owned,
-            )?;
-            let targets = company_deletion_targets(rows);
-            let preserved_registrations = company_operation_count(
+            let registrations_count = company_operation_count(
                 &connection,
                 COMPANY_REGISTRATIONS_COUNT_SQL,
                 &company_id,
                 company_operations_query_failed_owned,
             )?;
-            let preserved_employees = company_operation_count(
+            let employees_count = company_operation_count(
                 &connection,
                 COMPANY_EMPLOYEES_COUNT_SQL,
+                &company_id,
+                company_operations_query_failed_owned,
+            )?;
+            let stock_transfer_references_count = company_operation_count(
+                &connection,
+                COMPANY_STOCK_TRANSFER_REFERENCES_COUNT_SQL,
                 &company_id,
                 company_operations_query_failed_owned,
             )?;
@@ -3406,14 +3632,18 @@ impl CompanyOperationsRepository for OracleProductRepository {
             } else {
                 None
             };
-            let can_delete = !(is_default_company && default_replacement_company_id.is_none());
+            let can_delete = can_delete_company(
+                registrations_count,
+                employees_count,
+                is_default_company,
+                default_replacement_company_id.as_deref(),
+            );
 
-            Ok(CompanyDeletionPreview {
-                target_count: targets.len(),
+            Ok(CompanyDeletionValidation {
                 company_id,
-                targets,
-                preserved_registrations,
-                preserved_employees,
+                registrations_count,
+                employees_count,
+                stock_transfer_references_count,
                 is_default_company,
                 default_replacement_company_id,
                 can_delete,
@@ -3463,6 +3693,22 @@ impl CompanyOperationsRepository for OracleProductRepository {
                     )? == 0
                     {
                         return Err(CompanyOperationsRepositoryError::OriginNotFound);
+                    }
+
+                    let registrations_count = company_operation_count(
+                        &connection,
+                        COMPANY_REGISTRATIONS_COUNT_SQL,
+                        &company_id,
+                        company_operations_write_failed_owned,
+                    )?;
+                    let employees_count = company_operation_count(
+                        &connection,
+                        COMPANY_EMPLOYEES_COUNT_SQL,
+                        &company_id,
+                        company_operations_write_failed_owned,
+                    )?;
+                    if company_has_linked_records(registrations_count, employees_count) {
+                        return Err(CompanyOperationsRepositoryError::CompanyHasDependents);
                     }
 
                     progress.stage = "discovering".to_owned();
@@ -3818,103 +4064,116 @@ impl CompanyOperationsRepository for OracleProductRepository {
                 .get()
                 .map_err(|error| company_operations_write_failed(&error))?;
             connection
-                .set_call_timeout(Some(Duration::from_secs(30)))
+                .set_call_timeout(database_objects_call_timeout())
                 .map_err(|error| company_operations_write_failed(&error))?;
 
-            let objects =
-                load_database_objects(&connection, company_operations_write_failed_owned)?;
-            let desired_status = if enabled { "ENABLED" } else { "DISABLED" };
-            let ordered_constraints =
-                ordered_constraints_for_transition(&objects.constraints, enabled);
-            let total = objects
-                .triggers
-                .iter()
-                .filter(|trigger| trigger.status != desired_status)
-                .count()
-                + ordered_constraints
-                    .iter()
-                    .filter(|constraint| constraint.status != desired_status)
-                    .count();
-            let mut items: Vec<DatabaseObjectOperationOutcome> = Vec::new();
-            let mut processed = 0usize;
-            let mut succeeded_count = 0usize;
-            let mut failed_count = 0usize;
-            let mut last_progress_emit = Instant::now();
-            let report_progress =
-                |processed: usize, succeeded_count: usize, failed_count: usize| {
-                    on_progress(DatabaseObjectsProgress {
+            let result =
+                (|| -> Result<DatabaseObjectsSetResult, CompanyOperationsRepositoryError> {
+                    let objects =
+                        load_database_objects(&connection, company_operations_write_failed_owned)?;
+                    let desired_status = if enabled { "ENABLED" } else { "DISABLED" };
+                    let ordered_constraints =
+                        ordered_constraints_for_transition(&objects.constraints, enabled);
+                    let total = objects
+                        .triggers
+                        .iter()
+                        .filter(|trigger| trigger.status != desired_status)
+                        .count()
+                        + ordered_constraints
+                            .iter()
+                            .filter(|constraint| constraint.status != desired_status)
+                            .count();
+                    let mut items: Vec<DatabaseObjectOperationOutcome> = Vec::new();
+                    let mut processed = 0usize;
+                    let mut succeeded_count = 0usize;
+                    let mut failed_count = 0usize;
+                    let mut last_progress_emit = Instant::now();
+                    let report_progress =
+                        |processed: usize, succeeded_count: usize, failed_count: usize| {
+                            on_progress(DatabaseObjectsProgress {
+                                enabled,
+                                total,
+                                processed,
+                                succeeded_count,
+                                failed_count,
+                            });
+                        };
+                    report_progress(0, 0, 0);
+
+                    for trigger in &objects.triggers {
+                        if trigger.status == desired_status {
+                            continue;
+                        }
+                        let outcome = connection
+                            .execute(&trigger_set_sql(&trigger.name, enabled), &[])
+                            .map(|_| ())
+                            .map_err(|error| oracle_error_diagnostic(&error));
+                        let item = database_object_operation_outcome(
+                            "trigger",
+                            &trigger.name,
+                            None,
+                            outcome,
+                        );
+                        if item.success {
+                            succeeded_count += 1;
+                        } else {
+                            failed_count += 1;
+                        }
+                        items.push(item);
+                        processed += 1;
+                        if processed == total
+                            || last_progress_emit.elapsed() >= DATABASE_OBJECTS_PROGRESS_INTERVAL
+                        {
+                            report_progress(processed, succeeded_count, failed_count);
+                            last_progress_emit = Instant::now();
+                        }
+                    }
+
+                    for constraint in ordered_constraints {
+                        if constraint.status == desired_status {
+                            continue;
+                        }
+                        let outcome = connection
+                            .execute(
+                                &constraint_set_sql(
+                                    &constraint.table_name,
+                                    &constraint.name,
+                                    enabled,
+                                ),
+                                &[],
+                            )
+                            .map(|_| ())
+                            .map_err(|error| oracle_error_diagnostic(&error));
+                        let item = database_object_operation_outcome(
+                            "constraint",
+                            &constraint.name,
+                            Some(&constraint.table_name),
+                            outcome,
+                        );
+                        if item.success {
+                            succeeded_count += 1;
+                        } else {
+                            failed_count += 1;
+                        }
+                        items.push(item);
+                        processed += 1;
+                        if processed == total
+                            || last_progress_emit.elapsed() >= DATABASE_OBJECTS_PROGRESS_INTERVAL
+                        {
+                            report_progress(processed, succeeded_count, failed_count);
+                            last_progress_emit = Instant::now();
+                        }
+                    }
+
+                    Ok(DatabaseObjectsSetResult {
                         enabled,
-                        total,
-                        processed,
+                        items,
                         succeeded_count,
                         failed_count,
-                    });
-                };
-            report_progress(0, 0, 0);
-
-            for trigger in &objects.triggers {
-                if trigger.status == desired_status {
-                    continue;
-                }
-                let outcome = connection
-                    .execute(&trigger_set_sql(&trigger.name, enabled), &[])
-                    .map(|_| ())
-                    .map_err(|error| oracle_error_diagnostic(&error));
-                let item =
-                    database_object_operation_outcome("trigger", &trigger.name, None, outcome);
-                if item.success {
-                    succeeded_count += 1;
-                } else {
-                    failed_count += 1;
-                }
-                items.push(item);
-                processed += 1;
-                if processed == total
-                    || last_progress_emit.elapsed() >= DATABASE_OBJECTS_PROGRESS_INTERVAL
-                {
-                    report_progress(processed, succeeded_count, failed_count);
-                    last_progress_emit = Instant::now();
-                }
-            }
-
-            for constraint in ordered_constraints {
-                if constraint.status == desired_status {
-                    continue;
-                }
-                let outcome = connection
-                    .execute(
-                        &constraint_set_sql(&constraint.table_name, &constraint.name, enabled),
-                        &[],
-                    )
-                    .map(|_| ())
-                    .map_err(|error| oracle_error_diagnostic(&error));
-                let item = database_object_operation_outcome(
-                    "constraint",
-                    &constraint.name,
-                    Some(&constraint.table_name),
-                    outcome,
-                );
-                if item.success {
-                    succeeded_count += 1;
-                } else {
-                    failed_count += 1;
-                }
-                items.push(item);
-                processed += 1;
-                if processed == total
-                    || last_progress_emit.elapsed() >= DATABASE_OBJECTS_PROGRESS_INTERVAL
-                {
-                    report_progress(processed, succeeded_count, failed_count);
-                    last_progress_emit = Instant::now();
-                }
-            }
-
-            Ok(DatabaseObjectsSetResult {
-                enabled,
-                items,
-                succeeded_count,
-                failed_count,
-            })
+                    })
+                })();
+            let _ = connection.set_call_timeout(Some(ORACLE_OPERATION_TIMEOUT));
+            result
         })
         .await
         .map_err(|_| CompanyOperationsRepositoryError::WriteFailed)?;
@@ -3973,7 +4232,7 @@ mod tests {
         FinancialPeriodFilter, FinancialStatusFilter, OracleDiagnostic,
     };
     use crate::application::oracle::{
-        OracleRepositoryError, OracleSessionSnapshot, OracleSessionSnapshotError,
+        OracleRepository, OracleRepositoryError, OracleSessionSnapshot, OracleSessionSnapshotError,
         validate_session_snapshot,
     };
     use oracle::pool::GetMode;
@@ -4150,6 +4409,28 @@ mod tests {
     #[test]
     fn movement_cleanup_waits_for_oracle_without_a_call_timeout() {
         assert_eq!(movement_cleanup_call_timeout(), None);
+    }
+
+    #[tokio::test]
+    async fn movement_cleanup_gate_blocks_concurrent_personalizada_and_selection_cleanups() {
+        let repository = OracleProductRepository::new();
+        let _guard = repository
+            .movement_cleanup_gate
+            .try_lock()
+            .expect("gate starts free");
+
+        assert_eq!(
+            repository
+                .clean_movement_tables(vec!["MOVIMENTO".to_owned()])
+                .await,
+            Err(OracleRepositoryError::MovementCleanupBusy)
+        );
+        assert_eq!(
+            repository
+                .clean_movement_selection(vec!["CADASTROS".to_owned()])
+                .await,
+            Err(OracleRepositoryError::MovementCleanupBusy)
+        );
     }
 
     #[test]
@@ -4687,6 +4968,27 @@ mod tests {
     }
 
     #[test]
+    fn company_deletion_validation_counts_are_scoped_by_empresa_id() {
+        for sql in [
+            super::COMPANY_REGISTRATIONS_COUNT_SQL,
+            super::COMPANY_EMPLOYEES_COUNT_SQL,
+            super::COMPANY_STOCK_TRANSFER_REFERENCES_COUNT_SQL,
+        ] {
+            let normalized = sql.to_ascii_uppercase();
+            assert!(normalized.starts_with("SELECT COUNT(*) FROM "));
+            assert!(normalized.contains(":1"));
+        }
+        assert!(super::COMPANY_REGISTRATIONS_COUNT_SQL.contains("FROM CADASTROS"));
+        assert!(super::COMPANY_EMPLOYEES_COUNT_SQL.contains("FROM FUNCIONARIOS"));
+        let transfers = super::COMPANY_STOCK_TRANSFER_REFERENCES_COUNT_SQL.to_ascii_uppercase();
+        assert!(transfers.contains("FROM TRANSFERENCIA_ESTOQUE"));
+        assert!(transfers.contains(":1 IN (T.EMPRESA_ORIGEM, T.EMPRESA_DESTINO)"));
+        assert!(transfers.contains("NOT EXISTS (SELECT 1 FROM EMPRESAS"));
+        assert!(!transfers.contains("DELETE"));
+        assert!(!transfers.contains("UPDATE"));
+    }
+
+    #[test]
     fn company_operation_discovery_is_scoped_to_the_connected_schema() {
         let normalized = super::COMPANY_OPERATION_DISCOVERY_SQL.to_ascii_uppercase();
 
@@ -4704,6 +5006,11 @@ mod tests {
     #[test]
     fn company_operation_writes_wait_for_oracle_without_a_call_timeout() {
         assert_eq!(super::company_operation_write_call_timeout(), None);
+    }
+
+    #[test]
+    fn database_objects_operations_wait_for_oracle_without_a_call_timeout() {
+        assert_eq!(super::database_objects_call_timeout(), None);
     }
 
     #[test]

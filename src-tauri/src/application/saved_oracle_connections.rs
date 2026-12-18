@@ -293,7 +293,8 @@ fn map_oracle_connection_error(error: OracleApplicationError) -> SavedOracleConn
         | OracleApplicationError::InvalidPeriod
         | OracleApplicationError::FinancialWriteFailed
         | OracleApplicationError::FinancialCreditDeleteFailed
-        | OracleApplicationError::MovementCleanupFailed => {
+        | OracleApplicationError::MovementCleanupFailed
+        | OracleApplicationError::MovementCleanupBusy => {
             SavedOracleConnectionsError::InvalidConnectionDetails
         }
         OracleApplicationError::Unavailable

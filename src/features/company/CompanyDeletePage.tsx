@@ -1,7 +1,6 @@
 import { useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Eye, Trash2 } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { AlertTriangle, Eye, LoaderCircle, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -10,7 +9,6 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { DataGrid } from "@/components/ui/data-grid";
 import { Label } from "@/components/ui/label";
 import { ConfirmDialog } from "@/features/dba/components/ConfirmDialog";
 import { CompanyOperationProgressDialog } from "./CompanyOperationProgressDialog";
@@ -18,10 +16,10 @@ import { CompanyOperationsShell } from "./CompanyOperationsShell";
 import { createInitialCompanyOperationProgress } from "./company-operation-progress";
 import {
   deleteCompany,
-  previewCompanyDeletion,
   previewCompanyTransfer,
   transferCompanyRegistrations,
-  type CompanyDeletionPreview,
+  validateCompanyDeletion,
+  type CompanyDeletionResult,
   type CompanySummary,
   type CompanyTransferPreview,
 } from "@/infrastructure/tauri/commands";
@@ -300,6 +298,20 @@ function TransferCard({
   );
 }
 
+function linkedRecordsSummary(
+  employeesCount: number,
+  registrationsCount: number,
+) {
+  const parts: string[] = [];
+  if (employeesCount > 0) {
+    parts.push(`${employeesCount} funcionário(s)`);
+  }
+  if (registrationsCount > 0) {
+    parts.push(`${registrationsCount} cadastro(s)`);
+  }
+  return parts.join(" e ");
+}
+
 function DeleteCompanyCard({
   company,
   onDeleted,
@@ -309,49 +321,57 @@ function DeleteCompanyCard({
 }) {
   const showToast = useToastStore((state) => state.showToast);
   const navigateTo = useNavigationStore((state) => state.navigateTo);
-  const [preview, setPreview] = useState<CompanyDeletionPreview | null>(null);
-  const [isPreviewing, setIsPreviewing] = useState(false);
+  const companyId = company.companyId ?? null;
   const [isConfirming, setIsConfirming] = useState(false);
   const [isExecuting, setIsExecuting] = useState(false);
   const [progress, setProgress] =
     useState<CompanyOperationProgressEvent | null>(null);
+  const [completion, setCompletion] = useState<CompanyDeletionResult | null>(
+    null,
+  );
 
-  const previewMatches =
-    preview !== null && preview.companyId === company.companyId;
+  const validationQuery = useQuery({
+    queryKey: ["company-deletion-validation", companyId],
+    queryFn: () => validateCompanyDeletion(companyId ?? ""),
+    enabled: companyId !== null && companyId.length > 0,
+    retry: false,
+    staleTime: 0,
+  });
+  const validation = validationQuery.data;
+  const validationMatches =
+    validation !== undefined && validation.companyId === companyId;
+  const isValidationBusy = validationQuery.isFetching;
   const canExecute =
-    previewMatches && preview.canDelete && preview.targetCount > 0 && !isExecuting;
-
-  const handlePreview = async () => {
-    if (!company.companyId || isPreviewing) return;
-    setIsPreviewing(true);
-    try {
-      setPreview(await previewCompanyDeletion(company.companyId));
-    } catch (error) {
-      setPreview(null);
-      showToast({
-        title: "Falha na prévia da exclusão",
-        description: normalizeIpcError(error),
-        variant: "destructive",
-      });
-    } finally {
-      setIsPreviewing(false);
-    }
-  };
+    companyId !== null &&
+    validationMatches &&
+    validation.canDelete &&
+    !isValidationBusy &&
+    !isExecuting;
+  const employeesCount = validationMatches ? validation.employeesCount : 0;
+  const registrationsCount = validationMatches
+    ? validation.registrationsCount
+    : 0;
+  const stockTransferReferencesCount = validationMatches
+    ? validation.stockTransferReferencesCount
+    : 0;
+  const hasStockTransferReferences = stockTransferReferencesCount > 0;
+  const hasLinkedRecords =
+    validationMatches && (employeesCount > 0 || registrationsCount > 0);
+  const defaultCompanyBlocked =
+    validationMatches &&
+    validation.isDefaultCompany &&
+    validation.defaultReplacementCompanyId === null;
+  const stockTransferWarning = hasStockTransferReferences
+    ? `Existem ${stockTransferReferencesCount} registro(s) em TRANSFERENCIA_ESTOQUE referenciando esta empresa ou sem empresa correspondente (origem/destino). Esses registros não serão excluídos e as constraints de transferência de estoque ficarão inválidas.`
+    : null;
 
   const handleExecute = async () => {
-    if (!company.companyId || !canExecute || isExecuting) return;
-    const tableCount = preview
-      ? new Set(preview.targets.map((target) => target.tableName)).size
-      : 0;
+    if (!companyId || !canExecute || isExecuting) return;
     setIsExecuting(true);
-    setProgress(
-      createInitialCompanyOperationProgress(
-        "delete_company",
-        preview?.targetCount ?? 0,
-        tableCount,
-      ),
-    );
+    setCompletion(null);
+    setProgress(createInitialCompanyOperationProgress("delete_company", 0, 0));
     let unlisten: (() => void) | undefined;
+    let succeeded = false;
     try {
       try {
         unlisten = await listenCompanyOperationProgress((event) => {
@@ -363,16 +383,13 @@ function DeleteCompanyCard({
         // Sem listener de progresso a operação continua e o resultado final
         // continua sendo exibido normalmente.
       }
-      const result = await deleteCompany(company.companyId);
-      showToast({
-        title: "Empresa excluída",
-        description: `${company.companyId} removida: ${result.deletedRows} registro(s) em ${result.deletedTables} tabela(s).${result.defaultReassignedTo ? ` Empresa padrão reassumida por ${result.defaultReassignedTo}.` : ""}`,
-      });
-      setIsConfirming(false);
-      setPreview(null);
-      onDeleted();
+      const result = await deleteCompany(companyId);
+      succeeded = true;
+      setCompletion(result);
     } catch (error) {
       setIsConfirming(false);
+      setProgress(null);
+      setCompletion(null);
       showToast({
         title: "Falha na exclusão da empresa",
         description: normalizeIpcError(error),
@@ -380,9 +397,18 @@ function DeleteCompanyCard({
       });
     } finally {
       unlisten?.();
-      setProgress(null);
       setIsExecuting(false);
+      if (!succeeded) {
+        setProgress(null);
+      }
     }
+  };
+
+  const handleCloseCompleted = () => {
+    setIsConfirming(false);
+    setProgress(null);
+    setCompletion(null);
+    onDeleted();
   };
 
   return (
@@ -419,16 +445,6 @@ function DeleteCompanyCard({
 
         <div className="flex flex-wrap gap-2">
           <Button
-            disabled={!company.companyId || isPreviewing}
-            onClick={() => void handlePreview()}
-            size="sm"
-            type="button"
-            variant="outline"
-          >
-            <Eye aria-hidden="true" className="size-4" />
-            {isPreviewing ? "Consultando…" : "Visualizar impacto"}
-          </Button>
-          <Button
             disabled={!canExecute}
             onClick={() => setIsConfirming(true)}
             size="sm"
@@ -439,101 +455,119 @@ function DeleteCompanyCard({
           </Button>
         </div>
 
-        {preview && previewMatches ? (
-          <div className="space-y-3" aria-live="polite">
-            <div className="flex flex-wrap items-center gap-2">
-              <p className="text-sm font-medium">
-                {preview.targetCount} coluna(s) em{" "}
-                {new Set(preview.targets.map((t) => t.tableName)).size}{" "}
-                tabela(s) serão excluídas
-              </p>
-              {!preview.canDelete ? (
-                <Badge variant="destructive">Exclusão bloqueada</Badge>
-              ) : preview.isDefaultCompany ? (
-                <Badge variant="secondary">
-                  Empresa padrão → {preview.defaultReplacementCompanyId}
-                </Badge>
-              ) : (
-                <Badge variant="secondary">Pronta para exclusão</Badge>
-              )}
-            </div>
-            {!preview.canDelete ? (
-              <p className="text-sm text-destructive" role="alert">
-                Esta é a empresa padrão e não existe outra empresa para
-                substituí-la. Cadastre outra empresa antes de excluí-la.
-              </p>
-            ) : preview.isDefaultCompany ? (
-              <p className="text-sm text-muted-foreground">
-                Como esta é a empresa padrão, a EMPRESA_PADRAO passará para{" "}
-                {preview.defaultReplacementCompanyId} na mesma transação.
-              </p>
-            ) : null}
-            <p className="text-sm text-muted-foreground">
-              Cadastros ({preview.preservedRegistrations}) e funcionários (
-              {preview.preservedEmployees}) desta empresa serão{" "}
-              <strong>preservados</strong> — transfira-os antes se necessário.
+        {isValidationBusy ? (
+          <p
+            className="flex items-center gap-2 text-sm text-muted-foreground"
+            role="status"
+          >
+            <LoaderCircle
+              aria-hidden="true"
+              className="size-4 animate-spin motion-reduce:animate-none"
+            />
+            Validando funcionários e cadastros vinculados…
+          </p>
+        ) : validationQuery.isError ? (
+          <div className="space-y-2" role="alert">
+            <p className="text-sm text-destructive">
+              Não foi possível validar a exclusão da empresa:{" "}
+              {normalizeIpcError(validationQuery.error)}
             </p>
-            {preview.targets.length > 0 ? (
-              <div className="max-h-64 overflow-auto">
-                <DataGrid
-                  aria-label="Tabelas e colunas afetadas pela exclusão da empresa"
-                  className="min-w-[420px]"
-                >
-                  <thead>
-                    <tr>
-                      <th
-                        className="technical-label text-[10px] font-semibold tracking-wide text-muted-foreground uppercase"
-                        scope="col"
-                      >
-                        Tabela
-                      </th>
-                      <th
-                        className="technical-label text-[10px] font-semibold tracking-wide text-muted-foreground uppercase"
-                        scope="col"
-                      >
-                        Coluna
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {preview.targets.map((target) => (
-                      <tr key={`${target.tableName}.${target.columnName}`}>
-                        <td className="technical-label text-xs">
-                          {target.tableName}
-                        </td>
-                        <td className="technical-label text-xs">
-                          {target.columnName}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </DataGrid>
+            <Button
+              onClick={() => void validationQuery.refetch()}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              Tentar novamente
+            </Button>
+          </div>
+        ) : validationMatches && validation.canDelete ? (
+          <div className="space-y-3">
+            <p className="text-sm text-muted-foreground" role="status">
+              Sem funcionários ou cadastros vinculados. Exclusão liberada.
+            </p>
+            {stockTransferWarning ? (
+              <div
+                className="flex gap-2 rounded-[var(--radius-control)] border border-warning/50 bg-warning/10 px-4 py-3"
+                data-testid="company-deletion-stock-transfer-warning"
+                role="status"
+              >
+                <AlertTriangle
+                  aria-hidden="true"
+                  className="mt-0.5 size-4 shrink-0 text-warning"
+                />
+                <p className="text-sm text-foreground">
+                  {stockTransferWarning}
+                </p>
               </div>
-            ) : (
-              <p className="text-sm text-muted-foreground" role="status">
-                Nenhuma tabela do schema conectado referencia esta empresa.
-              </p>
-            )}
+            ) : null}
+          </div>
+        ) : validationMatches ? (
+          <div className="space-y-3">
+            {hasLinkedRecords || defaultCompanyBlocked ? (
+              <div
+                className="space-y-2 rounded-[var(--radius-control)] border border-destructive/40 bg-destructive/10 px-4 py-3"
+                role="alert"
+              >
+                {hasLinkedRecords ? (
+                  <p className="text-sm text-destructive">
+                    Não é possível excluir: a empresa ainda possui{" "}
+                    {linkedRecordsSummary(employeesCount, registrationsCount)}.
+                    Transfira esses registros para outra empresa antes de
+                    excluir.
+                  </p>
+                ) : null}
+                {defaultCompanyBlocked ? (
+                  <p className="text-sm text-destructive">
+                    Esta é a empresa padrão e não existe outra empresa para
+                    substituí-la. Cadastre outra empresa antes de excluí-la.
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+            {stockTransferWarning ? (
+              <div
+                className="flex gap-2 rounded-[var(--radius-control)] border border-warning/50 bg-warning/10 px-4 py-3"
+                data-testid="company-deletion-stock-transfer-warning"
+                role="status"
+              >
+                <AlertTriangle
+                  aria-hidden="true"
+                  className="mt-0.5 size-4 shrink-0 text-warning"
+                />
+                <p className="text-sm text-foreground">
+                  {stockTransferWarning}
+                </p>
+              </div>
+            ) : null}
           </div>
         ) : null}
       </CardContent>
 
-      {isConfirming && preview && progress ? (
+      {isConfirming && progress ? (
         <CompanyOperationProgressDialog
           companyLabel={
-            company.legalName ?? company.tradeName ?? company.companyId ?? "Empresa selecionada"
+            company.legalName ??
+            company.tradeName ??
+            company.companyId ??
+            "Empresa selecionada"
           }
-          fallbackTables={
-            new Set(preview.targets.map((target) => target.tableName)).size
+          completed={completion !== null}
+          completionSummary={
+            completion
+              ? `${completion.deletedRows} registro(s) excluídos em ${completion.deletedTables} tabela(s).${completion.defaultReassignedTo ? ` Empresa padrão reassumida por ${completion.defaultReassignedTo}.` : ""}`
+              : null
           }
-          fallbackTotal={preview.targetCount}
+          fallbackTables={0}
+          fallbackTotal={0}
+          onClose={completion ? handleCloseCompleted : undefined}
           operation="delete_company"
           progress={progress}
         />
-      ) : isConfirming && preview ? (
+      ) : isConfirming ? (
         <ConfirmDialog
           title="Excluir empresa"
-          description={`${preview.companyId} — ${company.legalName ?? company.tradeName ?? ""}. DESEJA REALMENTE EXCLUIR ESTA EMPRESA? ESTA AÇÃO NÃO PODERÁ SER REVERTIDA.`}
+          description={`${company.companyId ?? ""} — ${company.legalName ?? company.tradeName ?? ""}. DESEJA REALMENTE EXCLUIR ESTA EMPRESA? ESTA AÇÃO NÃO PODERÁ SER REVERTIDA.${stockTransferWarning ? ` ATENÇÃO: ${stockTransferWarning}` : ""}`}
           confirmLabel={isExecuting ? "Excluindo…" : "Excluir empresa"}
           cancelLabel="Cancelar"
           onCancel={() => !isExecuting && setIsConfirming(false)}
@@ -553,6 +587,12 @@ export function CompanyDeletePage({ onConnectOracle }: CompanyDeletePageProps) {
   const invalidateCompanies = () => {
     void queryClient.invalidateQueries({ queryKey: ["companies"] });
   };
+  const invalidateAfterTransfer = () => {
+    invalidateCompanies();
+    void queryClient.invalidateQueries({
+      queryKey: ["company-deletion-validation"],
+    });
+  };
 
   return (
     <CompanyOperationsShell
@@ -566,13 +606,13 @@ export function CompanyDeletePage({ onConnectOracle }: CompanyDeletePageProps) {
             company={company}
             companies={companies}
             kind="employees"
-            onTransferred={invalidateCompanies}
+            onTransferred={invalidateAfterTransfer}
           />
           <TransferCard
             company={company}
             companies={companies}
             kind="registrations"
-            onTransferred={invalidateCompanies}
+            onTransferred={invalidateAfterTransfer}
           />
           <DeleteCompanyCard
             company={company}

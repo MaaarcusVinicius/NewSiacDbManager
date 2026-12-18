@@ -12,7 +12,7 @@ use application::agenda::{
 };
 use application::company_operations::{
     COMPANY_OPERATION_PROGRESS_EVENT_NAME, CompanyCnpjChangePreview, CompanyCnpjChangeResult,
-    CompanyDeletionPreview, CompanyDeletionResult, CompanyOperationProgress,
+    CompanyDeletionResult, CompanyDeletionValidation, CompanyOperationProgress,
     CompanyOperationsApplicationError, CompanyOperationsService, CompanyTransferPreview,
     CompanyTransferRequest, CompanyTransferResult, DATABASE_OBJECTS_PROGRESS_EVENT_NAME,
     DatabaseObjectsPreview, DatabaseObjectsProgress, DatabaseObjectsSetResult,
@@ -29,8 +29,9 @@ use application::oracle::{
     FinancialAccountTypeFilter, FinancialCreditDeletionResult, FinancialDocumentIdMode,
     FinancialMovementAlteration, FinancialMovementWriteResult, FinancialPeriodDateType,
     FinancialPeriodFilter, FinancialStatusFilter, MovementCleanupAnalysis, MovementCleanupResult,
-    MovementProtectedTablesResult, OracleApplicationError, OracleConnectionInfo, OracleCredentials,
-    OracleDiagnostic, OracleRepositoryError, OracleService, OracleSessionSnapshotError,
+    MovementProtectedTablesResult, MovementSelectionAnalysis, OracleApplicationError,
+    OracleConnectionInfo, OracleCredentials, OracleDiagnostic, OracleRepositoryError,
+    OracleService, OracleSessionSnapshotError,
 };
 use application::oracle_info::{
     OracleDatafile, OracleInfoApplicationError, OracleInfoService, OracleInstanceInfo,
@@ -225,6 +226,9 @@ impl From<OracleApplicationError> for IpcError {
             OracleApplicationError::MovementCleanupFailedWithDiagnostic(diagnostic) => {
                 Self::with_oracle_error("ORACLE_MOVEMENT_CLEANUP_FAILED", diagnostic)
             }
+            OracleApplicationError::MovementCleanupBusy => {
+                Self::new("ORACLE_MOVEMENT_CLEANUP_BUSY")
+            }
             OracleApplicationError::Unavailable => Self::new("ORACLE_UNAVAILABLE"),
             OracleApplicationError::UnavailableWithDiagnostic(diagnostic) => {
                 Self::with_oracle_error("ORACLE_UNAVAILABLE", diagnostic)
@@ -339,6 +343,9 @@ impl From<CompanyOperationsApplicationError> for IpcError {
             CompanyOperationsApplicationError::DefaultCompanyWithoutReplacement => {
                 Self::new("COMPANY_OPS_DEFAULT_REPLACEMENT_UNAVAILABLE")
             }
+            CompanyOperationsApplicationError::CompanyHasDependents => {
+                Self::new("COMPANY_OPS_COMPANY_HAS_DEPENDENTS")
+            }
             CompanyOperationsApplicationError::NoTargets => Self::new("COMPANY_OPS_NO_TARGETS"),
             CompanyOperationsApplicationError::QueryFailed => Self::new("COMPANY_OPS_QUERY_FAILED"),
             CompanyOperationsApplicationError::QueryFailedWithDiagnostic(diagnostic) => {
@@ -439,6 +446,7 @@ impl From<OracleRepositoryError> for IpcError {
             OracleRepositoryError::QueryFailedWithDiagnostic(diagnostic) => {
                 Self::with_oracle_error("ORACLE_QUERY_FAILED", diagnostic)
             }
+            OracleRepositoryError::MovementCleanupBusy => Self::new("ORACLE_MOVEMENT_CLEANUP_BUSY"),
         }
     }
 }
@@ -1100,6 +1108,29 @@ async fn clean_movement_tables(
 }
 
 #[tauri::command]
+async fn analyze_movement_selection(
+    state: State<'_, AppState>,
+) -> Result<MovementSelectionAnalysis, IpcError> {
+    state
+        .oracle
+        .analyze_movement_selection()
+        .await
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
+async fn clean_movement_selection(
+    preserved_tables: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<MovementCleanupResult, IpcError> {
+    state
+        .oracle
+        .clean_movement_selection(preserved_tables)
+        .await
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
 async fn add_movement_protected_tables(
     table_names: Vec<String>,
     state: State<'_, AppState>,
@@ -1158,13 +1189,13 @@ async fn change_company_cnpj(
 }
 
 #[tauri::command]
-async fn preview_company_deletion(
+async fn validate_company_deletion(
     company_id: String,
     state: State<'_, AppState>,
-) -> Result<CompanyDeletionPreview, IpcError> {
+) -> Result<CompanyDeletionValidation, IpcError> {
     state
         .company_operations
-        .preview_company_deletion(company_id)
+        .validate_company_deletion(company_id)
         .await
         .map_err(IpcError::from)
 }
@@ -1602,11 +1633,13 @@ pub fn run() {
             delete_company_financial_credits,
             analyze_movement_cleanup,
             clean_movement_tables,
+            analyze_movement_selection,
+            clean_movement_selection,
             add_movement_protected_tables,
             remove_movement_protected_tables,
             preview_company_cnpj_change,
             change_company_cnpj,
-            preview_company_deletion,
+            validate_company_deletion,
             delete_company,
             preview_company_transfer,
             transfer_company_registrations,
@@ -1689,6 +1722,13 @@ mod tests {
             Some("ORA-00942".to_owned()),
             "ORA-00942: table or view does not exist",
         )
+    }
+
+    #[test]
+    fn movement_cleanup_busy_maps_to_clear_ipc_code() {
+        let error = IpcError::from(OracleApplicationError::MovementCleanupBusy);
+        let value = serde_json::to_value(error).unwrap();
+        assert_eq!(value["code"], "ORACLE_MOVEMENT_CLEANUP_BUSY");
     }
 
     #[test]

@@ -5,10 +5,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   deleteCompany,
   getCompanies,
-  previewCompanyDeletion,
   previewCompanyTransfer,
   transferCompanyRegistrations,
+  validateCompanyDeletion,
   type CompanyDeletionResult,
+  type CompanyDeletionValidation,
   type CompanySummary,
 } from "@/infrastructure/tauri/commands";
 import {
@@ -23,7 +24,7 @@ vi.mock("@/infrastructure/tauri/commands", () => ({
   getCompanies: vi.fn(),
   previewCompanyTransfer: vi.fn(),
   transferCompanyRegistrations: vi.fn(),
-  previewCompanyDeletion: vi.fn(),
+  validateCompanyDeletion: vi.fn(),
   deleteCompany: vi.fn(),
 }));
 
@@ -65,6 +66,16 @@ const destinationCompany: CompanySummary = {
   stockQuantity: "0",
 };
 
+const clearValidation: CompanyDeletionValidation = {
+  companyId: "10.654.550/0001-88",
+  registrationsCount: 0,
+  employeesCount: 0,
+  stockTransferReferencesCount: 0,
+  isDefaultCompany: false,
+  defaultReplacementCompanyId: null,
+  canDelete: true,
+};
+
 const renderPage = () => {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -102,6 +113,7 @@ describe("CompanyDeletePage (Empresas / Deleta Empresa)", () => {
       originCompany,
       destinationCompany,
     ]);
+    vi.mocked(validateCompanyDeletion).mockResolvedValue(clearValidation);
     vi.mocked(listenCompanyOperationProgress).mockResolvedValue(() => {});
   });
 
@@ -154,23 +166,49 @@ describe("CompanyDeletePage (Empresas / Deleta Empresa)", () => {
     );
   });
 
-  it("blocks deletion of the default company without a replacement", async () => {
+  it("removes the impact preview option and blocks deletion while employees or registrations remain", async () => {
     const user = userEvent.setup();
-    vi.mocked(previewCompanyDeletion).mockResolvedValue({
+    vi.mocked(validateCompanyDeletion).mockResolvedValue({
       companyId: "10.654.550/0001-88",
-      targets: [{ tableName: "FINANCEIRO", columnName: "EMPRESA_ID" }],
-      targetCount: 1,
-      preservedRegistrations: 9,
-      preservedEmployees: 4,
-      isDefaultCompany: true,
+      registrationsCount: 3,
+      employeesCount: 2,
+      stockTransferReferencesCount: 0,
+      isDefaultCompany: false,
       defaultReplacementCompanyId: null,
       canDelete: false,
     });
     await renderConnectedWithSelection();
 
-    await user.click(
-      screen.getByRole("button", { name: "Visualizar impacto" }),
+    expect(validateCompanyDeletion).toHaveBeenCalledWith(
+      "10.654.550/0001-88",
     );
+    expect(
+      screen.queryByRole("button", { name: "Visualizar impacto" }),
+    ).not.toBeInTheDocument();
+    expect(
+      await screen.findByText(
+        /ainda possui 2 funcionário\(s\) e 3 cadastro\(s\).*Transfira esses registros/,
+      ),
+    ).toBeInTheDocument();
+    const deleteButton = screen.getByRole("button", {
+      name: "Deletar empresa",
+    });
+    expect(deleteButton).toBeDisabled();
+    await user.click(deleteButton);
+    expect(deleteCompany).not.toHaveBeenCalled();
+  });
+
+  it("blocks deletion of the default company without a replacement", async () => {
+    vi.mocked(validateCompanyDeletion).mockResolvedValue({
+      companyId: "10.654.550/0001-88",
+      registrationsCount: 0,
+      employeesCount: 0,
+      stockTransferReferencesCount: 0,
+      isDefaultCompany: true,
+      defaultReplacementCompanyId: null,
+      canDelete: false,
+    });
+    await renderConnectedWithSelection();
 
     expect(
       await screen.findByText(/empresa padrão e não existe outra empresa/),
@@ -181,21 +219,64 @@ describe("CompanyDeletePage (Empresas / Deleta Empresa)", () => {
     expect(deleteCompany).not.toHaveBeenCalled();
   });
 
-  it("deletes the company after confirmation and clears the selection", async () => {
+  it("warns about stock transfer references without deleting them and keeps deletion available", async () => {
     const user = userEvent.setup();
-    vi.mocked(previewCompanyDeletion).mockResolvedValue({
+    vi.mocked(validateCompanyDeletion).mockResolvedValue({
       companyId: "10.654.550/0001-88",
-      targets: [
-        { tableName: "FINANCEIRO", columnName: "EMPRESA_ID" },
-        { tableName: "EMPRESAS", columnName: "EMPRESA_ID" },
-      ],
-      targetCount: 2,
-      preservedRegistrations: 9,
-      preservedEmployees: 4,
+      registrationsCount: 0,
+      employeesCount: 0,
+      stockTransferReferencesCount: 7,
       isDefaultCompany: false,
       defaultReplacementCompanyId: null,
       canDelete: true,
     });
+    await renderConnectedWithSelection();
+
+    const warning = await screen.findByTestId(
+      "company-deletion-stock-transfer-warning",
+    );
+    expect(warning).toHaveTextContent(
+      /7 registro\(s\) em TRANSFERENCIA_ESTOQUE.*sem empresa correspondente.*não serão excluídos.*constraints de transferência de estoque ficarão inválidas/,
+    );
+    const deleteButton = screen.getByRole("button", {
+      name: "Deletar empresa",
+    });
+    expect(deleteButton).toBeEnabled();
+
+    await user.click(deleteButton);
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByText(/ATENÇÃO: Existem 7 registro\(s\) em TRANSFERENCIA_ESTOQUE/),
+    ).toBeInTheDocument();
+    expect(deleteCompany).not.toHaveBeenCalled();
+  });
+
+  it("shows a validation error and retries when requested", async () => {
+    const user = userEvent.setup();
+    vi.mocked(validateCompanyDeletion)
+      .mockRejectedValueOnce({ code: "COMPANY_OPS_QUERY_FAILED" })
+      .mockResolvedValueOnce(clearValidation);
+    await renderConnectedWithSelection();
+
+    expect(
+      await screen.findByText(/Não foi possível validar a exclusão da empresa/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Deletar empresa" }),
+    ).toBeDisabled();
+
+    await user.click(screen.getByRole("button", { name: "Tentar novamente" }));
+
+    expect(
+      await screen.findByText(/Sem funcionários ou cadastros vinculados/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Deletar empresa" }),
+    ).toBeEnabled();
+  });
+
+  it("deletes the company after confirmation and clears the selection", async () => {
+    const user = userEvent.setup();
     let resolveDelete!: (value: CompanyDeletionResult) => void;
     vi.mocked(deleteCompany).mockReturnValue(
       new Promise((resolve) => {
@@ -213,14 +294,15 @@ describe("CompanyDeletePage (Empresas / Deleta Empresa)", () => {
     );
     await renderConnectedWithSelection();
 
-    await user.click(
-      screen.getByRole("button", { name: "Visualizar impacto" }),
-    );
-    expect(await screen.findByText(/FINANCEIRO/)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/Sem funcionários ou cadastros vinculados/),
+    ).toBeInTheDocument();
+    const deleteButton = screen.getByRole("button", {
+      name: "Deletar empresa",
+    });
+    expect(deleteButton).toBeEnabled();
+    await user.click(deleteButton);
 
-    await user.click(
-      screen.getByRole("button", { name: "Deletar empresa" }),
-    );
     const dialog = await screen.findByRole("dialog");
     expect(
       within(dialog).getByText(/ESTA AÇÃO NÃO PODERÁ SER REVERTIDA/),
@@ -250,6 +332,9 @@ describe("CompanyDeletePage (Empresas / Deleta Empresa)", () => {
       within(progressDialog).getByText("Excluindo empresa"),
     ).toBeInTheDocument();
     expect(
+      within(progressDialog).getByTestId("company-deletion-animation"),
+    ).toBeInTheDocument();
+    expect(
       within(progressDialog).getByRole("progressbar"),
     ).toHaveAttribute("aria-valuenow", "50");
     expect(within(progressDialog).getByText("EMPRESAS")).toBeInTheDocument();
@@ -263,8 +348,37 @@ describe("CompanyDeletePage (Empresas / Deleta Empresa)", () => {
     });
 
     expect(deleteCompany).toHaveBeenCalledWith("10.654.550/0001-88");
-    await waitFor(() =>
-      expect(useCompanySelectionStore.getState().selectedCompany).toBeNull(),
+    const completedDialog = await screen.findByTestId(
+      "company-operation-progress-dialog",
     );
+    expect(
+      within(completedDialog).getByRole("heading", {
+        name: "Operação concluída",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      within(completedDialog).getByTestId("company-operation-completion"),
+    ).toHaveTextContent("11 registro(s) excluídos em 2 tabela(s).");
+    expect(
+      within(completedDialog).getByTestId("company-deletion-animation"),
+    ).toHaveAttribute("data-completed", "true");
+    expect(
+      within(completedDialog).getByRole("progressbar"),
+    ).toHaveAttribute("aria-valuenow", "100");
+    expect(
+      useCompanySelectionStore.getState().selectedCompany?.companyId,
+    ).toBe("10.654.550/0001-88");
+    expect(screen.queryByText("Empresa excluída")).not.toBeInTheDocument();
+
+    await user.click(
+      within(completedDialog).getByRole("button", { name: "Fechar" }),
+    );
+
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("company-operation-progress-dialog"),
+      ).not.toBeInTheDocument(),
+    );
+    expect(useCompanySelectionStore.getState().selectedCompany).toBeNull();
   });
 });

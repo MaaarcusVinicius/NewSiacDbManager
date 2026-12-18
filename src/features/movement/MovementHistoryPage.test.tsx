@@ -5,6 +5,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   addMovementProtectedTables,
   analyzeMovementCleanup,
+  analyzeMovementSelection,
+  cleanMovementSelection,
   cleanMovementTables,
   removeMovementProtectedTables,
 } from "@/infrastructure/tauri/commands";
@@ -14,6 +16,8 @@ import { MovementHistoryPage } from "./MovementHistoryPage";
 vi.mock("@/infrastructure/tauri/commands", () => ({
   addMovementProtectedTables: vi.fn(),
   analyzeMovementCleanup: vi.fn(),
+  analyzeMovementSelection: vi.fn(),
+  cleanMovementSelection: vi.fn(),
   cleanMovementTables: vi.fn(),
   removeMovementProtectedTables: vi.fn(),
 }));
@@ -39,9 +43,29 @@ const renderPage = () => {
   );
 };
 
+const openCustomTab = async (user: ReturnType<typeof userEvent.setup>) => {
+  await user.click(screen.getByRole("tab", { name: "Personalizada" }));
+};
+
 describe("MovementHistoryPage (Movimento / Movimentação)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(analyzeMovementSelection).mockResolvedValue({
+      entities: [
+        {
+          id: "cadastros",
+          label: "Entidade Cadastros",
+          primaryTables: ["CADASTROS", "CADASTROS1"],
+          tables: [{ tableName: "CADASTROS", rowCount: "1" }],
+        },
+      ],
+      defaultPreservedTables: ["CADASTROS"],
+      tables: [{ tableName: "CADASTROS", rowCount: "1" }],
+    });
+    vi.mocked(cleanMovementSelection).mockResolvedValue({
+      deletedRows: 0,
+      cleanedTables: 0,
+    });
     useOracleSessionStore.setState({
       connection: null,
       products: [],
@@ -71,6 +95,7 @@ describe("MovementHistoryPage (Movimento / Movimentação)", () => {
       cleanedTables: 1,
     });
     renderPage();
+    await openCustomTab(user);
 
     expect(
       await screen.findByRole("heading", { name: "Movimentação" }),
@@ -121,6 +146,7 @@ describe("MovementHistoryPage (Movimento / Movimentação)", () => {
       }),
     );
     renderPage();
+    await openCustomTab(user);
 
     await user.click(
       await screen.findByRole("checkbox", {
@@ -202,6 +228,7 @@ describe("MovementHistoryPage (Movimento / Movimentação)", () => {
       removedCount: 0,
     });
     renderPage();
+    await openCustomTab(user);
 
     expect(
       await screen.findByRole("checkbox", {
@@ -225,7 +252,12 @@ describe("MovementHistoryPage (Movimento / Movimentação)", () => {
     await user.click(confirmButton);
 
     expect(addMovementProtectedTables).toHaveBeenCalledWith(["MOVIMENTO_A"]);
-    expect(await screen.findByText("Personalizada")).toBeInTheDocument();
+    const protectedGrid = await screen.findByRole("table", {
+      name: "Tabelas protegidas",
+    });
+    expect(
+      await within(protectedGrid).findByText("Personalizada"),
+    ).toBeInTheDocument();
     expect(
       screen.queryByRole("checkbox", {
         name: "Selecionar tabela MOVIMENTO_A",
@@ -254,6 +286,7 @@ describe("MovementHistoryPage (Movimento / Movimentação)", () => {
       message: "ORACLE_INVALID_FILTER",
     });
     renderPage();
+    await openCustomTab(user);
 
     await user.click(
       await screen.findByRole("button", { name: "Add Lista Protegida" }),
@@ -310,6 +343,7 @@ describe("MovementHistoryPage (Movimento / Movimentação)", () => {
       removedCount: 0,
     });
     renderPage();
+    await openCustomTab(user);
 
     const deletableGrid = await screen.findByRole("table", {
       name: "Tabelas deletáveis",
@@ -375,6 +409,7 @@ describe("MovementHistoryPage (Movimento / Movimentação)", () => {
       removedCount: 1,
     });
     renderPage();
+    await openCustomTab(user);
 
     const protectedGrid = await screen.findByRole("table", {
       name: "Tabelas protegidas",
@@ -432,6 +467,7 @@ describe("MovementHistoryPage (Movimento / Movimentação)", () => {
       removedCount: 1,
     });
     renderPage();
+    await openCustomTab(user);
 
     const protectedGrid = await screen.findByRole("table", {
       name: "Tabelas protegidas",
@@ -450,12 +486,91 @@ describe("MovementHistoryPage (Movimento / Movimentação)", () => {
   });
 
   it("guides to Oracle connection when disconnected", async () => {
+    const user = userEvent.setup();
     renderPage();
+    await openCustomTab(user);
 
     expect(
       screen.getByRole("heading", { name: "Movimentação" }),
     ).toBeInTheDocument();
-    expect(screen.getByText("Oracle desconectado")).toBeInTheDocument();
+    const customPanel = screen.getByRole("tabpanel", {
+      name: "Personalizada",
+    });
+    expect(within(customPanel).getByText("Oracle desconectado")).toBeInTheDocument();
     expect(analyzeMovementCleanup).not.toHaveBeenCalled();
+  });
+
+  it("starts on the Seleção tab and shows the current flow on Personalizada", async () => {
+    const user = userEvent.setup();
+    renderPage();
+
+    const selectionTab = screen.getByRole("tab", { name: "Seleção" });
+    const customTab = screen.getByRole("tab", { name: "Personalizada" });
+    expect(selectionTab).toHaveAttribute("aria-selected", "true");
+    expect(customTab).toHaveAttribute("aria-selected", "false");
+    expect(
+      screen.getByRole("tabpanel", { name: "Seleção" }),
+    ).toHaveTextContent("Entidades preservadas");
+    expect(screen.queryByText("Tabelas com dados")).not.toBeInTheDocument();
+
+    await user.click(customTab);
+
+    expect(selectionTab).toHaveAttribute("aria-selected", "false");
+    expect(customTab).toHaveAttribute("aria-selected", "true");
+    const customPanel = screen.getByRole("tabpanel", {
+      name: "Personalizada",
+    });
+    expect(customPanel).toHaveTextContent("Tabelas com dados");
+    expect(within(customPanel).getByText("Oracle desconectado")).toBeInTheDocument();
+  });
+
+  it("recalculates the Seleção query when returning to its tab", async () => {
+    const user = userEvent.setup();
+    useOracleSessionStore.setState({ connection: connectedOracleResponse });
+    vi.mocked(analyzeMovementCleanup).mockResolvedValue({
+      tables: [],
+      protectedTables: ["EMPRESAS"],
+      customProtectedTables: [],
+      suspendedReservedTables: [],
+      protectedCount: 1,
+      deletableCount: 0,
+      deletableRowCount: "0",
+    });
+    renderPage();
+
+    expect(await screen.findByText("Entidade Cadastros")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(analyzeMovementSelection).toHaveBeenCalledTimes(1);
+    });
+
+    await user.click(screen.getByRole("tab", { name: "Personalizada" }));
+    await waitFor(() => {
+      expect(analyzeMovementCleanup).toHaveBeenCalledTimes(1);
+    });
+
+    await user.click(screen.getByRole("tab", { name: "Seleção" }));
+    await waitFor(() => {
+      expect(analyzeMovementSelection).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("supports keyboard navigation between movement tabs", async () => {
+    const user = userEvent.setup();
+    renderPage();
+
+    const selectionTab = screen.getByRole("tab", { name: "Seleção" });
+    const customTab = screen.getByRole("tab", { name: "Personalizada" });
+    selectionTab.focus();
+
+    await user.keyboard("{ArrowRight}");
+    expect(customTab).toHaveFocus();
+    expect(customTab).toHaveAttribute("aria-selected", "false");
+
+    await user.keyboard("{Enter}");
+    expect(customTab).toHaveAttribute("aria-selected", "true");
+    expect(selectionTab).toHaveAttribute("aria-selected", "false");
+
+    await user.keyboard("{Home}");
+    expect(selectionTab).toHaveFocus();
   });
 });
