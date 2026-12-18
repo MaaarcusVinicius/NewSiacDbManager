@@ -42,6 +42,7 @@ const savedConnection = {
 const connectedOracleResponse = {
   serverVersion: "19.3.0.0.0",
   username: "ADMIN",
+  schema: "SIAC",
   serverIp: "192.168.0.206",
   port: 1521,
   service: "ORCL",
@@ -127,7 +128,19 @@ describe("OracleProductsPage", () => {
     );
     await user.click(screen.getByRole("button", { name: "Conectar Oracle" }));
 
-    expect(await screen.findByText("Conectado · Oracle 19.3.0.0.0")).toBeInTheDocument();
+    const statusText = await screen.findByText(
+      "Conectado · Oracle 19.3.0.0.0 · Schema SIAC",
+    );
+    expect(statusText).toBeInTheDocument();
+    expect(statusText.parentElement).toHaveClass(
+      "h-auto",
+      "max-w-full",
+      "whitespace-normal",
+    );
+    expect(statusText.parentElement?.parentElement).toHaveClass(
+      "flex-col",
+      "sm:flex-row",
+    );
     expect(connectOracle).toHaveBeenCalledWith({
       username: "ADMIN",
       password: "TEMPORARY-SECRET",
@@ -146,7 +159,7 @@ describe("OracleProductsPage", () => {
     await user.type(screen.getByLabelText("IP do servidor"), "192.168.0.206");
     await user.click(screen.getByRole("button", { name: "Conectar Oracle" }));
 
-    expect(await screen.findByText("Conectado · Oracle 19.3.0.0.0")).toBeInTheDocument();
+    expect(await screen.findByText("Conectado · Oracle 19.3.0.0.0 · Schema SIAC")).toBeInTheDocument();
     expect(getOracleInstanceInfo).not.toHaveBeenCalled();
     expect(getOracleParameters).not.toHaveBeenCalled();
     expect(getTablespaceSummary).not.toHaveBeenCalled();
@@ -189,7 +202,7 @@ describe("OracleProductsPage", () => {
     );
 
     expect(
-      await screen.findByText("Conectado · Oracle 19.3.0.0.0"),
+      await screen.findByText("Conectado · Oracle 19.3.0.0.0 · Schema SIAC"),
     ).toBeInTheDocument();
     expect(screen.getByLabelText("Usuário Oracle")).toHaveValue("ADMIN");
     expect(screen.getByLabelText("IP do servidor")).toHaveValue("192.168.0.206");
@@ -313,7 +326,7 @@ describe("OracleProductsPage", () => {
       "192.168.0.206",
     );
     await user.click(screen.getByRole("button", { name: "Conectar Oracle" }));
-    await screen.findByText("Conectado · Oracle 19.3.0.0.0");
+    await screen.findByText("Conectado · Oracle 19.3.0.0.0 · Schema SIAC");
     await user.click(screen.getByRole("button", { name: "Consultar produtos ativos" }));
 
     expect(await screen.findByText("Produto de teste")).toBeInTheDocument();
@@ -357,7 +370,7 @@ describe("OracleProductsPage", () => {
       "192.168.0.206",
     );
     await user.click(screen.getByRole("button", { name: "Conectar Oracle" }));
-    await screen.findByText("Conectado · Oracle 19.3.0.0.0");
+    await screen.findByText("Conectado · Oracle 19.3.0.0.0 · Schema SIAC");
     await user.click(screen.getByRole("button", { name: "Consultar produtos ativos" }));
 
     expect(await screen.findByText("Nenhum produto ativo foi encontrado.")).toBeInTheDocument();
@@ -384,7 +397,7 @@ describe("OracleProductsPage", () => {
       "192.168.0.206",
     );
     await user.click(screen.getByRole("button", { name: "Conectar Oracle" }));
-    await screen.findByText("Conectado · Oracle 19.3.0.0.0");
+    await screen.findByText("Conectado · Oracle 19.3.0.0.0 · Schema SIAC");
     await user.click(screen.getByRole("button", { name: "Consultar produtos ativos" }));
     expect(await screen.findByText("Produto de teste")).toBeInTheDocument();
 
@@ -397,6 +410,7 @@ describe("OracleProductsPage", () => {
     await user.click(screen.getByRole("button", { name: "Desconectar" }));
 
     expect(await screen.findByText("Desconectado")).toBeInTheDocument();
+    expect(screen.queryByText(/Schema SIAC/)).not.toBeInTheDocument();
     expect(screen.queryByText("Produto de teste")).not.toBeInTheDocument();
     expect(disconnectOracle).toHaveBeenCalledOnce();
   });

@@ -86,7 +86,10 @@ Para criar o instalador NSIS, execute `npm run tauri:build`.
 - SQLite inicializado exclusivamente pela Infrastructure Rust, com migrations
   para diagnóstico e conexões Oracle salvas protegidas por DPAPI.
 - Conexão Oracle via Rust informando somente o IPv4 do servidor; porta `1521` e
-  serviço `ORCL` ficam fixos no backend. Prévia read-only limitada a 50 produtos.
+  serviço `ORCL` ficam fixos no backend. O schema atual da sessão
+  (`CURRENT_SCHEMA`) é consultado uma vez ao conectar e exibido na Home, em
+  Conexão Oracle e no Backup e Restauração; ao desconectar, é limpo. Prévia
+  read-only limitada a 50 produtos.
 - A Home executa `SELECT`s fixos somente leitura para o resumo das empresas.
   A prévia financeira limitada fica em **Movimento / Financeiro**.
   Preservação cadastral e demais fluxos legados seguem planejados.

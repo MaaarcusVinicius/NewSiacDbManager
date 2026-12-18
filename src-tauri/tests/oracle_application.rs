@@ -20,6 +20,7 @@ use new_siac_db_manager_lib::application::oracle::{
 fn session_snapshot_fixture() -> OracleSessionSnapshot {
     OracleSessionSnapshot {
         username: "ADMIN".to_owned(),
+        schema: "ADMIN".to_owned(),
         server_ip: "192.0.2.10".to_owned(),
         port: 1521,
         service: "ORCL".to_owned(),
@@ -278,6 +279,7 @@ fn service() -> (
     let repository = FakeOracleRepository {
         connect_result: Ok(OracleConnectionInfo {
             username: "ADMIN".to_owned(),
+            schema: "ADMIN".to_owned(),
             server_ip: "192.0.2.10".to_owned(),
             port: 1521,
             service: "ORCL".to_owned(),
@@ -373,6 +375,7 @@ async fn connects_and_returns_only_non_secret_server_metadata() {
         result.expect("valid credentials are delegated to the repository"),
         OracleConnectionInfo {
             username: "ADMIN".to_owned(),
+            schema: "ADMIN".to_owned(),
             server_ip: "192.0.2.10".to_owned(),
             port: 1521,
             service: "ORCL".to_owned(),

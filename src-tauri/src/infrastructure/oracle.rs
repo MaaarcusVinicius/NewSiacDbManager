@@ -58,6 +58,9 @@ static ORACLE_SESSION_GENERATION: AtomicU64 = AtomicU64::new(0);
 const CREATE_USER_TEMPLATE: &str = include_str!("../../../src/Utils/auxUserOracle.txt");
 const CREATE_USER_PLACEHOLDER: &str = ":vUsuario";
 const CREATE_USER_EXISTS_SQL: &str = "SELECT COUNT(*) FROM ALL_USERS WHERE USERNAME = :1";
+/// Current schema of the active session, read once at connection time and
+/// kept in the active session snapshot (cleared on disconnect).
+const CURRENT_SCHEMA_SQL: &str = "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM DUAL";
 /// Movement-cleanup analysis: every table owned by the logged-in user
 /// (`USER_TABLES` is scoped to the session user, so other schemas and
 /// SYS/SYSTEM tables never appear). Only the table names are read here;
@@ -314,12 +317,14 @@ fn next_oracle_generation() -> Result<u64, OracleRepositoryError> {
 
 fn make_connection_snapshot(
     username: String,
+    schema: String,
     server_ip: String,
     server_version: String,
     generation: u64,
 ) -> OracleSessionSnapshot {
     OracleSessionSnapshot {
         username,
+        schema,
         server_ip,
         port: ORACLE_PORT,
         service: ORACLE_SERVICE.to_owned(),
@@ -1506,20 +1511,28 @@ impl OracleRepository for OracleProductRepository {
             let (version, _) = connection.server_version().map_err(|error| {
                 OracleRepositoryError::UnavailableWithDiagnostic(oracle_error_diagnostic(&error))
             })?;
+            let schema = connection
+                .query_row_as::<String>(CURRENT_SCHEMA_SQL, &[])
+                .map_err(|error| {
+                    OracleRepositoryError::UnavailableWithDiagnostic(oracle_error_diagnostic(
+                        &error,
+                    ))
+                })?;
 
             drop(connection);
-            Ok::<_, OracleRepositoryError>((pool, version.to_string()))
+            Ok::<_, OracleRepositoryError>((pool, version.to_string(), schema))
         })
         .await
         .map_err(|_| OracleRepositoryError::Unavailable)?;
         let mut pool_state = self.pool.write().await;
         let mut active_session = self.active_session.write().await;
         let candidate = match connect_result {
-            Ok((pool, server_version)) => next_oracle_generation().map(|generation| {
+            Ok((pool, server_version, schema)) => next_oracle_generation().map(|generation| {
                 (
                     pool,
                     make_connection_snapshot(
                         username_for_snapshot,
+                        schema,
                         server_ip_for_snapshot,
                         server_version,
                         generation,
@@ -3773,6 +3786,7 @@ mod tests {
                 (),
                 make_connection_snapshot(
                     "ADMIN".to_owned(),
+                    "ADMIN".to_owned(),
                     "192.168.0.206".to_owned(),
                     "19.3.0.0.0".to_owned(),
                     next_oracle_generation().unwrap(),
@@ -3786,6 +3800,7 @@ mod tests {
                 (),
                 make_connection_snapshot(
                     "REPORT".to_owned(),
+                    "REPORT".to_owned(),
                     "192.168.0.207".to_owned(),
                     "19.3.0.0.0".to_owned(),
                     next_oracle_generation().unwrap(),
@@ -3797,12 +3812,14 @@ mod tests {
         assert!(second.generation > first.generation);
         assert_eq!(first.port, 1521);
         assert_eq!(first.service, "ORCL");
+        assert_eq!(first.schema, "ADMIN");
         assert_eq!(active_session, Some(second));
     }
 
     #[test]
     fn failed_connection_attempt_keeps_the_previous_session_snapshot() {
         let previous = make_connection_snapshot(
+            "ADMIN".to_owned(),
             "ADMIN".to_owned(),
             "192.168.0.206".to_owned(),
             "19.3.0.0.0".to_owned(),
@@ -3822,6 +3839,7 @@ mod tests {
     #[test]
     fn disconnect_clears_the_session_snapshot_and_invalidates_reads() {
         let previous = make_connection_snapshot(
+            "ADMIN".to_owned(),
             "ADMIN".to_owned(),
             "192.168.0.206".to_owned(),
             "19.3.0.0.0".to_owned(),

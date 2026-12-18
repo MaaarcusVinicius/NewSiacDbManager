@@ -64,6 +64,7 @@ const financialPage = (
 const connectedOracleResponse = {
   serverVersion: "19.3.0.0.0",
   username: "ADMIN",
+  schema: "ADMIN",
   serverIp: "192.168.0.206",
   port: 1521,
   service: "ORCL",

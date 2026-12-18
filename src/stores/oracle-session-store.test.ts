@@ -32,6 +32,7 @@ vi.mock("@/stores/oracle-info-store", () => ({
 const manualConnection: OracleConnectionResponse = {
   serverVersion: "19.3.0.0.0",
   username: "ADMIN",
+  schema: "ADMIN",
   serverIp: "192.168.0.206",
   port: 1521,
   service: "ORCL",
@@ -41,6 +42,7 @@ const manualConnection: OracleConnectionResponse = {
 const savedConnection: OracleConnectionResponse = {
   serverVersion: "19.3.0.0.0",
   username: "REPORT",
+  schema: "REPORT",
   serverIp: "192.168.0.207",
   port: 1521,
   service: "ORCL",

@@ -169,7 +169,12 @@ além de exclusões de usuários e encerramentos de sessões, no diretório de l
    visíveis (sem clique/expansão), sem polling contínuo.
 2. A tela Oracle envia usuário, senha transitória e IPv4 do servidor por IPC para
    `connect_oracle`; o backend valida o endereço e monta `//IP:1521/ORCL`
-   internamente antes de criar o pool.
+   internamente antes de criar o pool. Na mesma conexão (manual ou salva), o
+   backend executa uma única consulta fixa de `SYS_CONTEXT('USERENV',
+   'CURRENT_SCHEMA')` e guarda o schema no snapshot da sessão ativa; a Home, a
+   tela Conexão Oracle e o Backup e Restauração exibem esse valor. Ao
+   desconectar, o snapshot/schema é limpo. Erros da consulta preservam código e
+   mensagem originais do Oracle.
 3. `get_active_products` executa uma consulta fixa, somente leitura, limitada a
    50 linhas; nenhum SQL vem do frontend.
 4. A Home e **Movimento / Financeiro** chamam `get_companies` somente com sessão
