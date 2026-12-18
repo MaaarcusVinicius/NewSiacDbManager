@@ -270,6 +270,141 @@ pub struct MovementCleanupResult {
     pub cleaned_tables: usize,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MovementSelectionTable {
+    pub table_name: String,
+    pub row_count: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MovementSelectionEntity {
+    pub id: String,
+    pub label: String,
+    pub primary_tables: Vec<String>,
+    pub tables: Vec<MovementSelectionTable>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MovementSelectionAnalysis {
+    pub entities: Vec<MovementSelectionEntity>,
+    pub default_preserved_tables: Vec<String>,
+    pub tables: Vec<MovementSelectionTable>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MovementSelectionEntityDefinition {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub primary_tables: &'static [&'static str],
+    pub tables: &'static [&'static str],
+}
+
+/// Pre-defined groups shown in the “Seleção” tab. Checked tables are preserved;
+/// unchecked tables are excluded from preservation and become delete targets
+/// together with the other tables of the connected schema.
+///
+/// Inside each entity, tables follow the PK/FK reference order: primary tables
+/// first, then history/audit, direct satellites, dependent modules (SIAI),
+/// price/commercial links and the stock/lot/serial chain. A table that depends
+/// on an intermediate table appears after it.
+pub const MOVEMENT_SELECTION_ENTITIES: &[MovementSelectionEntityDefinition] = &[
+    MovementSelectionEntityDefinition {
+        id: "cadastros",
+        label: "Entidade Cadastros",
+        primary_tables: &["CADASTROS", "CADASTROS1"],
+        tables: &[
+            // Matrizes (PK própria; referência central)
+            "CADASTROS",
+            "CADASTROS1",
+            // Extensões e auditoria das matrizes
+            "CADASTROS_COMPL",
+            "CADASTROS_EMPRESAS",
+            "CADASTROS_HIST",
+            "CADASTROS_AUD_JN",
+            // Satélites e relacionamentos por CADASTRO_ID
+            "CONVENIADOS",
+            "DEPENDENTES",
+            "BLOQUEIOS",
+            "CLIENTES_AUTORIZACAO_NFE",
+            "CLIENTES_VENDEDORES",
+            "CLIENTE_OBSERVACAO",
+            "CONTATOS_CLIENTES",
+            "IMAGENS_CLIENTES",
+            "ITENS_GRUPO_CLIENTES",
+            "LISTA_NEGRA",
+            "MOB_FREQ_VISITAS",
+            "RELACIONA_CLIENTE_AVALISTA",
+            "RELACIONAMENTOS",
+            "REPRESENTACOES",
+            "SIAC_CLIENTE_OCORRENCIAS",
+            "SIAC_FORNECEDORES_EMPRESA",
+            "UTILIZACOES_CADASTROS",
+        ],
+    },
+    MovementSelectionEntityDefinition {
+        id: "produtos",
+        label: "Entidade Produtos/Serviços",
+        primary_tables: &["PRODUTOS", "PRODUTOS_EMPRESAS"],
+        tables: &[
+            // Matriz do produto/serviço (PK PRODUTO_ID)
+            "PRODUTOS",
+            // Extensão por empresa (PK PRODUTO_ID + EMPRESA_ID; FK PRODUTOS)
+            "PRODUTOS_EMPRESAS",
+            // Histórico e auditoria (FK/journal de PRODUTOS e PRODUTOS_EMPRESAS)
+            "PRODUTOS_HIST",
+            "PRODUTOS_AUD_JN",
+            "PRODUTOS_EMPRESAS_AUD_JN",
+            "ALT_PRECO_PRODUTOS",
+            // Satélites cadastrais diretos (FK/PRODUTO_ID)
+            "CODIGO_BARRAS",
+            "CODIGO_ORIGINAIS",
+            "PRODUTOS_NVE",
+            "SIAC_CLASSEPRODUTO",
+            "CARACTERISTICAS_PRODUTO",
+            "IMAGENS",
+            "IMAGENS_PRODUTOS",
+            "FATORES_CONVERSAO",
+            "PRODUTOS_SEGURADORAS",
+            "TRIBUTACAO_PROD_ESTADOS",
+            "RELACIONAMENTOS_APLICACAO",
+            "RELACIONAMENTOS_UTILIZACAO",
+            "SIMILARES",
+            "PRODUTOS_CULTURAS",
+            "SIAC_PRODUTOS_FORNECEDORES",
+            "SIAC_PRODUTOS_UND_FORN",
+            // Kits: ITENS_KITS depende de CAPA_KITS (FK PRODUTO_PAI)
+            "CAPA_KITS",
+            "ITENS_KITS",
+            // Modelo de decomposição (FK PRODUTO_MODELO_ID -> PRODUTOS)
+            "DECOMPOSICAO_PRODUTO_MODELO",
+            // Extensões SIAI/PCP
+            "SIAI_PRODUTOS",
+            "SIAI_ITENS_FICHA_TECNICA",
+            "SIAI_ITENS_FICHA_DECOMPOSICAO",
+            "SIAI_ORDENS_MATERIAIS",
+            // Preço e vínculos comerciais (FK/PRODUTO_ID)
+            "TABELA_PRODUTOS_PRECOS",
+            "ITENS_TABELA_PRECO",
+            "PRODUTOS_CLIENTES",
+            "ITENS_GRUPO_PRODUTOS",
+            "SIAC_COTA_PRODUTO_VENDEDOR",
+            // Estoque, endereço, lote e série (FK/PRODUTO_ID; LOTE_PRODUTO antes de ESTOQUES_LOTE)
+            "ESTOQUES",
+            "DEPOSITOS_PRODUTOS",
+            "ENDERECOS_ESTOQUE",
+            "ESTOQUES_ENDERECOS",
+            "LOTE_PRODUTO",
+            "ESTOQUES_LOTE",
+            "SERIAIS",
+            "ESTOQUES_SERIAL",
+            "IDENTIFICADORES_LOTES",
+        ],
+    },
+];
+
 /// Outcome of adding/removing protection (legacy protected/deletable
 /// double-click and “Add Lista Protegida”): the effective custom and
 /// suspended-reserved lists after the change plus how many tables changed
@@ -643,6 +778,8 @@ pub enum OracleRepositoryError {
     QueryFailed,
     #[error("Oracle query failed")]
     QueryFailedWithDiagnostic(OracleDiagnostic),
+    #[error("movement cleanup is already in progress")]
+    MovementCleanupBusy,
 }
 
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
@@ -667,6 +804,8 @@ pub enum OracleApplicationError {
     MovementCleanupFailed,
     #[error("movement cleanup failed")]
     MovementCleanupFailedWithDiagnostic(OracleDiagnostic),
+    #[error("movement cleanup is already in progress")]
+    MovementCleanupBusy,
     #[error("Oracle is unavailable")]
     Unavailable,
     #[error("Oracle is unavailable")]
@@ -732,6 +871,13 @@ pub trait OracleRepository: Send + Sync {
     fn clean_movement_tables(
         &self,
         table_names: Vec<String>,
+    ) -> impl Future<Output = Result<MovementCleanupResult, OracleRepositoryError>> + Send + '_;
+    fn analyze_movement_selection(
+        &self,
+    ) -> impl Future<Output = Result<MovementSelectionAnalysis, OracleRepositoryError>> + Send + '_;
+    fn clean_movement_selection(
+        &self,
+        preserved_tables: Vec<String>,
     ) -> impl Future<Output = Result<MovementCleanupResult, OracleRepositoryError>> + Send + '_;
     /// Session-custom protected tables (legacy “Add Lista Protegida” list);
     /// in memory only, cleared on disconnect/connect. Names are already
@@ -947,6 +1093,45 @@ where
             .map_err(map_cleanup_repository_error)
     }
 
+    /// Read-only analysis for the “Seleção” tab: pre-defined entities and
+    /// every table of the connected schema with its real row count. The
+    /// Selection tab has its own preservation rules and does not reuse the
+    /// reserved/custom protected list from Personalizada.
+    pub async fn analyze_movement_selection(
+        &self,
+    ) -> Result<MovementSelectionAnalysis, OracleApplicationError> {
+        self.repository
+            .analyze_movement_selection()
+            .await
+            .map_err(map_cleanup_repository_error)
+    }
+
+    /// Cleanup of the “Seleção” tab: every table not present in
+    /// `preserved_tables` (marked in the UI) is deleted in one transaction.
+    /// The repository re-reads USER_TABLES so the delete target list is always
+    /// recalculated from the connected schema. An empty preserved list is
+    /// valid and targets all user tables.
+    pub async fn clean_movement_selection(
+        &self,
+        preserved_tables: Vec<String>,
+    ) -> Result<MovementCleanupResult, OracleApplicationError> {
+        if preserved_tables.len() > 500 {
+            return Err(OracleApplicationError::InvalidFilter);
+        }
+        let mut normalized = Vec::with_capacity(preserved_tables.len());
+        for table_name in &preserved_tables {
+            let normalized_name = normalize_movement_table_name(table_name)
+                .ok_or(OracleApplicationError::InvalidFilter)?;
+            if !normalized.contains(&normalized_name) {
+                normalized.push(normalized_name);
+            }
+        }
+        self.repository
+            .clean_movement_selection(normalized)
+            .await
+            .map_err(map_cleanup_repository_error)
+    }
+
     /// Adds protection (legacy “Add Lista Protegida” / deletable-grid
     /// double-click): customizes new tables and unsuspends reserved ones
     /// suspended this session. Identifiers are validated at this boundary;
@@ -988,6 +1173,7 @@ fn map_cleanup_repository_error(error: OracleRepositoryError) -> OracleApplicati
         OracleRepositoryError::QueryFailedWithDiagnostic(diagnostic) => {
             OracleApplicationError::MovementCleanupFailedWithDiagnostic(diagnostic)
         }
+        OracleRepositoryError::MovementCleanupBusy => OracleApplicationError::MovementCleanupBusy,
     }
 }
 
@@ -1002,6 +1188,7 @@ fn map_write_repository_error(error: OracleRepositoryError) -> OracleApplication
         OracleRepositoryError::QueryFailedWithDiagnostic(diagnostic) => {
             OracleApplicationError::FinancialWriteFailedWithDiagnostic(diagnostic)
         }
+        OracleRepositoryError::MovementCleanupBusy => OracleApplicationError::MovementCleanupBusy,
     }
 }
 
@@ -1016,15 +1203,18 @@ fn map_repository_error(error: OracleRepositoryError) -> OracleApplicationError 
         OracleRepositoryError::QueryFailedWithDiagnostic(diagnostic) => {
             OracleApplicationError::QueryFailedWithDiagnostic(diagnostic)
         }
+        OracleRepositoryError::MovementCleanupBusy => OracleApplicationError::MovementCleanupBusy,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        OracleApplicationError, OracleDiagnostic, OracleRepositoryError, OracleSessionSnapshot,
-        OracleSessionSnapshotError, is_effectively_protected_movement_table, map_repository_error,
-        merged_movement_protected_tables, normalize_company_id, validate_session_snapshot,
+        MOVEMENT_SELECTION_ENTITIES, OracleApplicationError, OracleDiagnostic,
+        OracleRepositoryError, OracleSessionSnapshot, OracleSessionSnapshotError,
+        is_effectively_protected_movement_table, map_cleanup_repository_error,
+        map_repository_error, merged_movement_protected_tables, normalize_company_id,
+        normalize_movement_table_name, validate_session_snapshot,
     };
 
     #[test]
@@ -1149,5 +1339,129 @@ mod tests {
             )),
             OracleApplicationError::QueryFailedWithDiagnostic(diagnostic)
         );
+    }
+
+    #[test]
+    fn movement_cleanup_busy_maps_to_typed_error() {
+        assert_eq!(
+            map_cleanup_repository_error(OracleRepositoryError::MovementCleanupBusy),
+            OracleApplicationError::MovementCleanupBusy
+        );
+    }
+
+    #[test]
+    fn movement_selection_catalog_contains_valid_deduplicated_table_names() {
+        let cadastros = MOVEMENT_SELECTION_ENTITIES
+            .iter()
+            .find(|entity| entity.id == "cadastros")
+            .expect("cadastros entity must exist");
+        assert_eq!(cadastros.label, "Entidade Cadastros");
+        assert_eq!(cadastros.primary_tables, ["CADASTROS", "CADASTROS1"]);
+        assert_eq!(
+            cadastros.tables,
+            [
+                "CADASTROS",
+                "CADASTROS1",
+                "CADASTROS_COMPL",
+                "CADASTROS_EMPRESAS",
+                "CADASTROS_HIST",
+                "CADASTROS_AUD_JN",
+                "CONVENIADOS",
+                "DEPENDENTES",
+                "BLOQUEIOS",
+                "CLIENTES_AUTORIZACAO_NFE",
+                "CLIENTES_VENDEDORES",
+                "CLIENTE_OBSERVACAO",
+                "CONTATOS_CLIENTES",
+                "IMAGENS_CLIENTES",
+                "ITENS_GRUPO_CLIENTES",
+                "LISTA_NEGRA",
+                "MOB_FREQ_VISITAS",
+                "RELACIONA_CLIENTE_AVALISTA",
+                "RELACIONAMENTOS",
+                "REPRESENTACOES",
+                "SIAC_CLIENTE_OCORRENCIAS",
+                "SIAC_FORNECEDORES_EMPRESA",
+                "UTILIZACOES_CADASTROS",
+            ]
+        );
+        assert!(!cadastros.tables.contains(&"SITUACAO"));
+
+        let produtos = MOVEMENT_SELECTION_ENTITIES
+            .iter()
+            .find(|entity| entity.id == "produtos")
+            .expect("produtos entity must exist");
+        assert_eq!(produtos.label, "Entidade Produtos/Serviços");
+        assert_eq!(produtos.primary_tables, ["PRODUTOS", "PRODUTOS_EMPRESAS"]);
+        assert_eq!(
+            produtos.tables,
+            [
+                "PRODUTOS",
+                "PRODUTOS_EMPRESAS",
+                "PRODUTOS_HIST",
+                "PRODUTOS_AUD_JN",
+                "PRODUTOS_EMPRESAS_AUD_JN",
+                "ALT_PRECO_PRODUTOS",
+                "CODIGO_BARRAS",
+                "CODIGO_ORIGINAIS",
+                "PRODUTOS_NVE",
+                "SIAC_CLASSEPRODUTO",
+                "CARACTERISTICAS_PRODUTO",
+                "IMAGENS",
+                "IMAGENS_PRODUTOS",
+                "FATORES_CONVERSAO",
+                "PRODUTOS_SEGURADORAS",
+                "TRIBUTACAO_PROD_ESTADOS",
+                "RELACIONAMENTOS_APLICACAO",
+                "RELACIONAMENTOS_UTILIZACAO",
+                "SIMILARES",
+                "PRODUTOS_CULTURAS",
+                "SIAC_PRODUTOS_FORNECEDORES",
+                "SIAC_PRODUTOS_UND_FORN",
+                "CAPA_KITS",
+                "ITENS_KITS",
+                "DECOMPOSICAO_PRODUTO_MODELO",
+                "SIAI_PRODUTOS",
+                "SIAI_ITENS_FICHA_TECNICA",
+                "SIAI_ITENS_FICHA_DECOMPOSICAO",
+                "SIAI_ORDENS_MATERIAIS",
+                "TABELA_PRODUTOS_PRECOS",
+                "ITENS_TABELA_PRECO",
+                "PRODUTOS_CLIENTES",
+                "ITENS_GRUPO_PRODUTOS",
+                "SIAC_COTA_PRODUTO_VENDEDOR",
+                "ESTOQUES",
+                "DEPOSITOS_PRODUTOS",
+                "ENDERECOS_ESTOQUE",
+                "ESTOQUES_ENDERECOS",
+                "LOTE_PRODUTO",
+                "ESTOQUES_LOTE",
+                "SERIAIS",
+                "ESTOQUES_SERIAL",
+                "IDENTIFICADORES_LOTES",
+            ]
+        );
+
+        let mut seen = Vec::new();
+        for entity in MOVEMENT_SELECTION_ENTITIES {
+            for table_name in entity.primary_tables {
+                assert!(
+                    entity.tables.contains(table_name),
+                    "primary table {table_name} must belong to the entity"
+                );
+            }
+            for table_name in entity.tables {
+                assert_eq!(
+                    normalize_movement_table_name(table_name).as_deref(),
+                    Some(*table_name),
+                    "{table_name} must be a valid normalized Oracle identifier"
+                );
+                assert!(
+                    !seen.contains(table_name),
+                    "duplicate catalog table {table_name}"
+                );
+                seen.push(*table_name);
+            }
+        }
     }
 }

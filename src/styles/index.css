@@ -329,11 +329,13 @@ html[data-theme="siac"].dark {
   font-variant-numeric: tabular-nums;
 }
 
-.oracle-info-tab-selected {
+.oracle-info-tab-selected,
+.movement-tab-selected {
   position: relative;
 }
 
-.oracle-info-tab-selected::after {
+.oracle-info-tab-selected::after,
+.movement-tab-selected::after {
   position: absolute;
   right: 0.625rem;
   bottom: -0.5rem;
@@ -1450,6 +1452,61 @@ html[data-theme="siac"].dark {
   }
 }
 
+.company-deletion-animation-card {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: company-deletion-drop 3.6s ease-in-out infinite;
+}
+
+.company-deletion-animation-particles {
+  animation: company-deletion-particles 3.6s ease-in-out infinite;
+}
+
+.company-deletion-animation-completed .company-deletion-animation-card {
+  opacity: 0;
+  transform: translate(156px, 28px) rotate(12deg) scale(0.78);
+  animation: none;
+}
+
+.company-deletion-animation-completed .company-deletion-animation-particles {
+  opacity: 0.35;
+  animation: none;
+}
+
+@keyframes company-deletion-drop {
+  0%,
+  12% {
+    opacity: 1;
+    transform: translate(0, 0) rotate(0deg) scale(1);
+  }
+
+  52% {
+    opacity: 1;
+    transform: translate(116px, 8px) rotate(6deg) scale(0.92);
+  }
+
+  72%,
+  100% {
+    opacity: 0;
+    transform: translate(156px, 28px) rotate(12deg) scale(0.78);
+  }
+}
+
+@keyframes company-deletion-particles {
+  0%,
+  55% {
+    opacity: 0;
+  }
+
+  68% {
+    opacity: 0.7;
+  }
+
+  100% {
+    opacity: 0;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .toast-enter,
   .oracle-connection-pulse-glow,
@@ -1486,7 +1543,9 @@ html[data-theme="siac"].dark {
   .company-cnpj-animation-old,
   .company-cnpj-animation-highlight,
   .company-cnpj-confirmation-check,
-  .company-cnpj-confirmation-check-line {
+  .company-cnpj-confirmation-check-line,
+  .company-deletion-animation-card,
+  .company-deletion-animation-particles {
     animation: none;
     transition: none;
   }

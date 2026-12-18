@@ -420,6 +420,24 @@ export interface MovementProtectedTablesResult {
   removedCount: number;
 }
 
+export interface MovementSelectionTable {
+  tableName: string;
+  rowCount: string;
+}
+
+export interface MovementSelectionEntity {
+  id: string;
+  label: string;
+  primaryTables: string[];
+  tables: MovementSelectionTable[];
+}
+
+export interface MovementSelectionAnalysis {
+  entities: MovementSelectionEntity[];
+  defaultPreservedTables: string[];
+  tables: MovementSelectionTable[];
+}
+
 export function analyzeMovementCleanup(): Promise<MovementCleanupAnalysis> {
   return invokeBackend<MovementCleanupAnalysis>("analyze_movement_cleanup", {});
 }
@@ -430,6 +448,23 @@ export function cleanMovementTables(
   return invokeBackend<MovementCleanupResult>(
     "clean_movement_tables",
     { tableNames },
+    { hideLoadingOverlay: true },
+  );
+}
+
+export function analyzeMovementSelection(): Promise<MovementSelectionAnalysis> {
+  return invokeBackend<MovementSelectionAnalysis>(
+    "analyze_movement_selection",
+    {},
+  );
+}
+
+export function cleanMovementSelection(
+  preservedTables: string[],
+): Promise<MovementCleanupResult> {
+  return invokeBackend<MovementCleanupResult>(
+    "clean_movement_selection",
+    { preservedTables },
     { hideLoadingOverlay: true },
   );
 }
@@ -473,12 +508,11 @@ export interface CompanyCnpjChangeResult {
   affectedRows: number;
 }
 
-export interface CompanyDeletionPreview {
+export interface CompanyDeletionValidation {
   companyId: string;
-  targets: CompanyOperationTarget[];
-  targetCount: number;
-  preservedRegistrations: number;
-  preservedEmployees: number;
+  registrationsCount: number;
+  employeesCount: number;
+  stockTransferReferencesCount: number;
   isDefaultCompany: boolean;
   defaultReplacementCompanyId: string | null;
   canDelete: boolean;
@@ -573,12 +607,14 @@ export function changeCompanyCnpj(
   );
 }
 
-export function previewCompanyDeletion(
+export function validateCompanyDeletion(
   companyId: string,
-): Promise<CompanyDeletionPreview> {
-  return invokeBackend<CompanyDeletionPreview>("preview_company_deletion", {
-    companyId,
-  });
+): Promise<CompanyDeletionValidation> {
+  return invokeBackend<CompanyDeletionValidation>(
+    "validate_company_deletion",
+    { companyId },
+    { hideLoadingOverlay: true },
+  );
 }
 
 export function deleteCompany(companyId: string): Promise<CompanyDeletionResult> {

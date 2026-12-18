@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-clean-movement-selection"
+description = "Enables the clean_movement_selection command without any pre-configured scope."
+commands.allow = ["clean_movement_selection"]
+
+[[permission]]
+identifier = "deny-clean-movement-selection"
+description = "Denies the clean_movement_selection command without any pre-configured scope."
+commands.deny = ["clean_movement_selection"]

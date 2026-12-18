@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import {
+  analyzeMovementSelection,
   changeCompanyCnpj,
+  cleanMovementSelection,
   cleanMovementTables,
   createOracleUser,
   connectSavedOracleConnection,
@@ -18,6 +20,7 @@ import {
   saveOracleConnection,
   setDatabaseObjectsEnabled,
   startBackupRestoreJob,
+  validateCompanyDeletion,
   verifyAgendaPassword,
 } from "./commands";
 import { useToastStore } from "@/stores/toast-store";
@@ -315,6 +318,38 @@ describe("backend command error notifications", () => {
     expect(useBackendActivityStore.getState().overlaySuppressedCount).toBe(0);
   });
 
+  it("validates company deletion without showing the generic overlay", async () => {
+    vi.mocked(invoke).mockResolvedValue({
+      companyId: "10.654.550/0001-88",
+      registrationsCount: 0,
+      employeesCount: 0,
+      stockTransferReferencesCount: 0,
+      isDefaultCompany: false,
+      defaultReplacementCompanyId: null,
+      canDelete: true,
+    });
+
+    const request = validateCompanyDeletion("10.654.550/0001-88");
+
+    expect(useBackendActivityStore.getState().pendingCount).toBe(1);
+    expect(useBackendActivityStore.getState().overlaySuppressedCount).toBe(1);
+
+    await expect(request).resolves.toEqual({
+      companyId: "10.654.550/0001-88",
+      registrationsCount: 0,
+      employeesCount: 0,
+      stockTransferReferencesCount: 0,
+      isDefaultCompany: false,
+      defaultReplacementCompanyId: null,
+      canDelete: true,
+    });
+    expect(invoke).toHaveBeenCalledWith("validate_company_deletion", {
+      companyId: "10.654.550/0001-88",
+    });
+    expect(useBackendActivityStore.getState().pendingCount).toBe(0);
+    expect(useBackendActivityStore.getState().overlaySuppressedCount).toBe(0);
+  });
+
   it("suppresses the generic overlay while company deletion waits for Oracle", async () => {
     vi.mocked(invoke).mockResolvedValue({
       deletedTables: 2,
@@ -334,6 +369,37 @@ describe("backend command error notifications", () => {
     });
     expect(invoke).toHaveBeenCalledWith("delete_company", {
       companyId: "10.654.550/0001-88",
+    });
+    expect(useBackendActivityStore.getState().pendingCount).toBe(0);
+    expect(useBackendActivityStore.getState().overlaySuppressedCount).toBe(0);
+  });
+
+  it("requests the Selection analysis and suppresses the generic overlay during its cleanup", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce({
+      entities: [],
+      defaultPreservedTables: [],
+      tables: [],
+    });
+    await expect(analyzeMovementSelection()).resolves.toEqual({
+      entities: [],
+      defaultPreservedTables: [],
+      tables: [],
+    });
+    expect(invoke).toHaveBeenCalledWith("analyze_movement_selection", {});
+
+    vi.mocked(invoke).mockResolvedValueOnce({
+      deletedRows: 1,
+      cleanedTables: 1,
+    });
+    const request = cleanMovementSelection(["CADASTROS"]);
+    expect(useBackendActivityStore.getState().pendingCount).toBe(1);
+    expect(useBackendActivityStore.getState().overlaySuppressedCount).toBe(1);
+    await expect(request).resolves.toEqual({
+      deletedRows: 1,
+      cleanedTables: 1,
+    });
+    expect(invoke).toHaveBeenLastCalledWith("clean_movement_selection", {
+      preservedTables: ["CADASTROS"],
     });
     expect(useBackendActivityStore.getState().pendingCount).toBe(0);
     expect(useBackendActivityStore.getState().overlaySuppressedCount).toBe(0);

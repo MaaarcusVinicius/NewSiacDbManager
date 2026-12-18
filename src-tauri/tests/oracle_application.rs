@@ -12,9 +12,10 @@ use new_siac_db_manager_lib::application::oracle::{
     FinancialCreditDeletionResult, FinancialDocumentIdMode, FinancialMovementAlteration,
     FinancialMovementWriteResult, FinancialPeriodDateType, FinancialPeriodFilter,
     FinancialStatusFilter, MovementCleanupAnalysis, MovementCleanupResult,
-    MovementProtectedTablesResult, OracleApplicationError, OracleConnectionInfo, OracleCredentials,
-    OracleRepository, OracleRepositoryError, OracleService, OracleSessionSnapshot,
-    OracleSessionSnapshotError, is_protected_movement_table, validate_session_snapshot,
+    MovementProtectedTablesResult, MovementSelectionAnalysis, OracleApplicationError,
+    OracleConnectionInfo, OracleCredentials, OracleRepository, OracleRepositoryError,
+    OracleService, OracleSessionSnapshot, OracleSessionSnapshotError, is_protected_movement_table,
+    validate_session_snapshot,
 };
 
 fn session_snapshot_fixture() -> OracleSessionSnapshot {
@@ -160,6 +161,26 @@ impl OracleRepository for FakeOracleRepository {
         Ok(MovementCleanupResult {
             deleted_rows: 0,
             cleaned_tables: table_names.len(),
+        })
+    }
+
+    async fn analyze_movement_selection(
+        &self,
+    ) -> Result<MovementSelectionAnalysis, OracleRepositoryError> {
+        Ok(MovementSelectionAnalysis {
+            entities: vec![],
+            default_preserved_tables: vec!["CADASTROS".to_owned()],
+            tables: vec![],
+        })
+    }
+
+    async fn clean_movement_selection(
+        &self,
+        _preserved_tables: Vec<String>,
+    ) -> Result<MovementCleanupResult, OracleRepositoryError> {
+        Ok(MovementCleanupResult {
+            deleted_rows: 0,
+            cleaned_tables: 0,
         })
     }
 
@@ -838,6 +859,35 @@ async fn clean_movement_tables_rejects_session_custom_protected_tables() {
         .await
         .expect("non-protected tables still delegate to the repository");
     assert_eq!(accepted.cleaned_tables, 1);
+}
+
+#[tokio::test]
+async fn clean_movement_selection_uses_its_own_rules_and_validates_names() {
+    let (service, _, _, _) = service();
+
+    let empty = service
+        .clean_movement_selection(vec![])
+        .await
+        .expect("empty preserved list is valid and targets all user tables");
+    assert_eq!(empty.cleaned_tables, 0);
+
+    let accepted = service
+        .clean_movement_selection(vec![
+            " cadastros ".to_owned(),
+            "CADASTROS".to_owned(),
+            "EMPRESAS".to_owned(),
+        ])
+        .await
+        .expect("Selection has its own rules and accepts names protected in Personalizada");
+    assert_eq!(accepted.cleaned_tables, 0);
+
+    let rejected = service
+        .clean_movement_selection(vec!["BAD;TABLE".to_owned()])
+        .await;
+    assert!(matches!(
+        rejected,
+        Err(OracleApplicationError::InvalidFilter)
+    ));
 }
 
 #[tokio::test]

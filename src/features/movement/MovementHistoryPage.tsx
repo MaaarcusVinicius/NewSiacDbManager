@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { KeyboardEvent } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -24,6 +25,7 @@ import { Label } from "@/components/ui/label";
 import { ConfirmDialog } from "@/features/dba/components/ConfirmDialog";
 import { AddProtectedTablesDialog } from "@/features/movement/AddProtectedTablesDialog";
 import { MovementCleanupProgressDialog } from "@/features/movement/MovementCleanupProgressDialog";
+import { MovementSelectionPanel } from "@/features/movement/MovementSelectionPanel";
 import {
   addMovementProtectedTables,
   analyzeMovementCleanup,
@@ -44,6 +46,13 @@ function formatCount(value: string): string {
   return Number.isFinite(parsed) ? parsed.toLocaleString("pt-BR") : value || "—";
 }
 
+const MOVEMENT_TABS = [
+  { id: "selection", label: "Seleção" },
+  { id: "custom", label: "Personalizada" },
+] as const;
+
+type MovementTabId = (typeof MOVEMENT_TABS)[number]["id"];
+
 export function MovementHistoryPage({
   onOpenFinancial,
   onConnectOracle,
@@ -53,8 +62,12 @@ export function MovementHistoryPage({
     (state) => state.connectionRevision,
   );
   const showToast = useToastStore((state) => state.showToast);
+  const queryClient = useQueryClient();
   const connected = connection !== null;
 
+  const [activeTab, setActiveTab] = useState<MovementTabId>("selection");
+  const [focusedTab, setFocusedTab] = useState<MovementTabId>("selection");
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [search, setSearch] = useState("");
   const [selectedTables, setSelectedTables] = useState<string[]>([]);
   const [isConfirming, setIsConfirming] = useState(false);
@@ -70,6 +83,66 @@ export function MovementHistoryPage({
   const [movedToDeletable, setMovedToDeletable] = useState<string[]>([]);
   const [movingTable, setMovingTable] = useState<string | null>(null);
 
+  const invalidateSelectionAnalysis = useCallback(() => {
+    void queryClient.invalidateQueries({
+      queryKey: ["movement-selection-analysis", connectionRevision],
+      exact: true,
+    });
+  }, [connectionRevision, queryClient]);
+
+  const selectTab = useCallback(
+    (tabId: MovementTabId) => {
+      setActiveTab(tabId);
+      setFocusedTab(tabId);
+      if (tabId !== activeTab && connected) {
+        void queryClient.invalidateQueries({
+          queryKey: [
+            tabId === "selection"
+              ? "movement-selection-analysis"
+              : "movement-cleanup-analysis",
+            connectionRevision,
+          ],
+          exact: true,
+        });
+      }
+    },
+    [activeTab, connected, connectionRevision, queryClient],
+  );
+
+  const handleTabKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
+      let nextIndex: number;
+
+      switch (event.key) {
+        case "ArrowRight":
+          nextIndex = (currentIndex + 1) % MOVEMENT_TABS.length;
+          break;
+        case "ArrowLeft":
+          nextIndex =
+            (currentIndex - 1 + MOVEMENT_TABS.length) % MOVEMENT_TABS.length;
+          break;
+        case "Home":
+          nextIndex = 0;
+          break;
+        case "End":
+          nextIndex = MOVEMENT_TABS.length - 1;
+          break;
+        default:
+          return;
+      }
+
+      const nextTab = MOVEMENT_TABS[nextIndex];
+      if (!nextTab) {
+        return;
+      }
+
+      event.preventDefault();
+      setFocusedTab(nextTab.id);
+      tabRefs.current[nextIndex]?.focus();
+    },
+    [],
+  );
+
   useEffect(() => {
     setMovedToDeletable([]);
   }, [connectionRevision]);
@@ -77,9 +150,9 @@ export function MovementHistoryPage({
   const analysisQuery = useQuery({
     queryKey: ["movement-cleanup-analysis", connectionRevision],
     queryFn: analyzeMovementCleanup,
-    enabled: connected,
+    enabled: connected && activeTab === "custom",
     retry: false,
-    staleTime: 30_000,
+    staleTime: 0,
   });
 
   const analysis = analysisQuery.data;
@@ -209,6 +282,7 @@ export function MovementHistoryPage({
         description: `${result.deletedRows} linha(s) removida(s) de ${result.cleanedTables} tabela(s).`,
       });
       await analysisQuery.refetch();
+      invalidateSelectionAnalysis();
     } catch (error) {
       setIsConfirming(false);
       showToast({
@@ -225,6 +299,7 @@ export function MovementHistoryPage({
   const handleAddProtectedTables = async (tableNames: string[]) => {
     const result = await addMovementProtectedTables(tableNames);
     await analysisQuery.refetch();
+    invalidateSelectionAnalysis();
     showToast({
       title: "Tabelas protegidas atualizadas",
       description:
@@ -247,6 +322,7 @@ export function MovementHistoryPage({
         current.filter((name) => name !== tableName),
       );
       await analysisQuery.refetch();
+      invalidateSelectionAnalysis();
       showToast({
         title: "Tabela movida para protegidas",
         description:
@@ -278,6 +354,7 @@ export function MovementHistoryPage({
         ...current.filter((name) => name !== tableName),
       ]);
       await analysisQuery.refetch();
+      invalidateSelectionAnalysis();
       showToast({
         title: "Tabela movida para deletáveis",
         description:
@@ -317,7 +394,67 @@ export function MovementHistoryPage({
         </p>
       </header>
 
-      <Card className="overflow-hidden">
+      <div
+        aria-label="Modos de exclusão de movimento"
+        aria-orientation="horizontal"
+        className="flex flex-wrap gap-1 border-b border-border pb-2"
+        role="tablist"
+      >
+        {MOVEMENT_TABS.map((tab, index) => {
+          const selected = activeTab === tab.id;
+
+          return (
+            <Button
+              aria-controls={`movement-tab-panel-${tab.id}`}
+              aria-selected={selected}
+              className={`min-w-0 ${selected ? "movement-tab-selected" : ""}`}
+              id={`movement-tab-${tab.id}`}
+              key={tab.id}
+              onClick={() => selectTab(tab.id)}
+              onFocus={() => setFocusedTab(tab.id)}
+              onKeyDown={(event) => handleTabKeyDown(event, index)}
+              ref={(element) => {
+                tabRefs.current[index] = element;
+              }}
+              role="tab"
+              size="sm"
+              tabIndex={focusedTab === tab.id ? 0 : -1}
+              type="button"
+              variant={selected ? "secondary" : "ghost"}
+            >
+              {tab.label}
+            </Button>
+          );
+        })}
+      </div>
+
+      <div
+        aria-labelledby="movement-tab-selection"
+        className="min-h-[18rem] space-y-6"
+        hidden={activeTab !== "selection"}
+        id="movement-tab-panel-selection"
+        role="tabpanel"
+        tabIndex={0}
+      >
+        <MovementSelectionPanel
+          active={activeTab === "selection"}
+          connected={connected}
+          connectionRevision={connectionRevision}
+          onConnectOracle={onConnectOracle}
+        />
+      </div>
+
+      <div
+        aria-labelledby="movement-tab-custom"
+        className="space-y-6"
+        hidden={activeTab !== "custom"}
+        id="movement-tab-panel-custom"
+        role="tabpanel"
+        tabIndex={0}
+      >
+        {activeTab === "custom" ? (
+          <>
+            <Card className="overflow-hidden">
         <CardHeader className="flex flex-row flex-wrap items-end justify-between gap-4 border-b border-border/70">
           <div className="space-y-1">
             <p className="technical-label text-[9px] tracking-[0.2em] text-muted-foreground uppercase">
@@ -331,7 +468,10 @@ export function MovementHistoryPage({
           <div className="flex flex-wrap items-center gap-2">
             <Button
               disabled={!connected || analysisQuery.isFetching}
-              onClick={() => void analysisQuery.refetch()}
+              onClick={() => {
+                void analysisQuery.refetch();
+                invalidateSelectionAnalysis();
+              }}
               size="sm"
               variant="outline"
             >
@@ -702,6 +842,9 @@ export function MovementHistoryPage({
           </p>
         </CardContent>
       </Card>
+          </>
+        ) : null}
+      </div>
 
       {isCleaning && cleaningSummary ? (
         <MovementCleanupProgressDialog

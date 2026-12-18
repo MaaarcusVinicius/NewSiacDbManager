@@ -14,6 +14,7 @@ import type {
 } from "@/infrastructure/tauri/events";
 import { Button } from "@/components/ui/button";
 import { CompanyCnpjChangeAnimation } from "./CompanyCnpjChangeAnimation";
+import { CompanyDeletionAnimation } from "./CompanyDeletionAnimation";
 
 interface CompanyOperationProgressDialogProps {
   operation: CompanyOperationKind;
@@ -217,6 +218,13 @@ export function CompanyOperationProgressDialog({
                 completed={isCompleted}
                 fromCnpj={fromCnpj}
                 toCnpj={toCnpj}
+              />
+            </div>
+          ) : !isChange ? (
+            <div className="mt-4">
+              <CompanyDeletionAnimation
+                companyLabel={companyLabel}
+                completed={isCompleted}
               />
             </div>
           ) : null}

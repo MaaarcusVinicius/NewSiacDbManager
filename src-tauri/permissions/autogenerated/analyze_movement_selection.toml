@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-analyze-movement-selection"
+description = "Enables the analyze_movement_selection command without any pre-configured scope."
+commands.allow = ["analyze_movement_selection"]
+
+[[permission]]
+identifier = "deny-analyze-movement-selection"
+description = "Denies the analyze_movement_selection command without any pre-configured scope."
+commands.deny = ["analyze_movement_selection"]
