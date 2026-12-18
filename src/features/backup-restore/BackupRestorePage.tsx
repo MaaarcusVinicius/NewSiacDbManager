@@ -554,11 +554,18 @@ export function BackupRestorePage() {
             A senha é solicitada a cada operação e nunca é salva ou registrada.
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <Badge variant={connection ? "default" : "secondary"}>
-            {connection ? `Conectado: ${connection.username}@${connection.serverIp}/${connection.service}` : "Sem conexão Oracle"}
+        <div className="flex max-w-full flex-wrap items-center gap-2">
+          <Badge
+            className="h-auto max-w-full shrink items-start justify-start py-1 text-left leading-4 whitespace-normal"
+            variant={connection ? "default" : "secondary"}
+          >
+            <span className="min-w-0 break-words">
+              {connection
+                ? `Conectado: ${connection.username}@${connection.serverIp}/${connection.service} · Schema ${connection.schema}`
+                : "Sem conexão Oracle"}
+            </span>
           </Badge>
-          <Badge variant="outline">Jobs ativos: {activeCount}/2</Badge>
+          <Badge className="shrink-0" variant="outline">Jobs ativos: {activeCount}/2</Badge>
         </div>
       </header>
 

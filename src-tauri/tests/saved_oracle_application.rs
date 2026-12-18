@@ -164,6 +164,7 @@ impl SavedOracleConnector for CaptureConnector {
         self.connect_calls.fetch_add(1, Ordering::SeqCst);
         Ok(OracleConnectionInfo {
             username: session_username,
+            schema: "ADMIN".to_owned(),
             server_ip: session_server_ip,
             port: 1521,
             service: "ORCL".to_owned(),
@@ -293,6 +294,7 @@ async fn connecting_a_saved_entry_decrypts_only_inside_the_backend() {
         .clone()
         .expect("backend connector received credentials");
 
+    assert_eq!(response.schema, "ADMIN");
     assert_eq!(response.server_version, "19.3.0.0.0");
     assert_eq!(response.username, "ADMIN");
     assert_eq!(response.server_ip, "192.0.2.10");

@@ -223,21 +223,23 @@ export function OracleProductsPage() {
 
       <Card size="sm">
         <CardHeader>
-          <div className="flex items-start justify-between gap-4">
-            <div className="space-y-1">
+          <div className="flex flex-col items-start gap-2 sm:flex-row sm:justify-between sm:gap-4">
+            <div className="min-w-0 space-y-1">
               <CardTitle>Dados de acesso</CardTitle>
               <CardDescription>
                 Conexões salvas são protegidas pela sua conta do Windows.
               </CardDescription>
             </div>
             <Badge
-              className="gap-1.5"
+              className="h-auto max-w-full shrink items-start justify-start gap-1.5 py-1 text-left leading-4 whitespace-normal"
               variant={connected ? "default" : "outline"}
             >
-              <Database aria-hidden="true" />
-              {connected
-                ? `Conectado · Oracle ${connection.serverVersion}`
-                : "Desconectado"}
+              <Database aria-hidden="true" className="mt-1 shrink-0" />
+              <span className="min-w-0 break-words">
+                {connected
+                  ? `Conectado · Oracle ${connection.serverVersion} · Schema ${connection.schema}`
+                  : "Desconectado"}
+              </span>
             </Badge>
           </div>
         </CardHeader>

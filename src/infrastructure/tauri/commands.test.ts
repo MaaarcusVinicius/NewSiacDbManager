@@ -64,6 +64,7 @@ describe("saved Oracle connection commands", () => {
     vi.mocked(invoke).mockResolvedValue({
       serverVersion: "19.3.0.0.0",
       username: "ADMIN",
+      schema: "ADMIN",
       serverIp: "192.168.0.206",
       port: 1521,
       service: "ORCL",
@@ -73,6 +74,7 @@ describe("saved Oracle connection commands", () => {
     await expect(connectSavedOracleConnection(8)).resolves.toEqual({
       serverVersion: "19.3.0.0.0",
       username: "ADMIN",
+      schema: "ADMIN",
       serverIp: "192.168.0.206",
       port: 1521,
       service: "ORCL",

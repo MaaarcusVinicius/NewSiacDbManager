@@ -33,13 +33,14 @@ async fn connects_and_reads_a_bounded_product_preview() {
         .expect("fixed active-products SELECT succeeds");
 
     println!(
-        "Connected Oracle server version: {}",
-        connection.server_version
+        "Connected Oracle server version: {} (schema {})",
+        connection.server_version, connection.schema
     );
     println!(
         "Active products read (preview limit 50): {}",
         products.len()
     );
     assert!(!connection.server_version.is_empty());
+    assert!(!connection.schema.trim().is_empty());
     assert!(products.len() <= 50);
 }

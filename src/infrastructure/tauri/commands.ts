@@ -111,6 +111,7 @@ export interface OracleConnectionRequest {
 export interface OracleConnectionResponse {
   serverVersion: string;
   username: string;
+  schema: string;
   serverIp: string;
   port: number;
   service: string;

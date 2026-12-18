@@ -27,6 +27,7 @@ const company: CompanySummary = {
 const connectedOracleResponse = {
   serverVersion: "19.3.0.0.0",
   username: "ADMIN",
+  schema: "ADMIN",
   serverIp: "192.168.0.206",
   port: 1521,
   service: "ORCL",
@@ -98,6 +99,19 @@ describe("OverviewPage", () => {
     renderOverview();
 
     expect(await screen.findByText("SIAC SISTEMAS LTDA")).toBeInTheDocument();
+    const statusText = screen.getByText(
+      "Conectado · Oracle 19.3.0.0.0 · Schema ADMIN",
+    );
+    expect(statusText).toBeInTheDocument();
+    expect(statusText.parentElement).toHaveClass(
+      "h-auto",
+      "max-w-full",
+      "whitespace-normal",
+    );
+    expect(statusText.parentElement?.parentElement).toHaveClass(
+      "flex-col",
+      "sm:flex-row",
+    );
     const table = screen.getByRole("table", { name: "Empresas Oracle" });
     const tableRegion = screen.getByRole("region", {
       name: "Tabela rolável: Empresas Oracle",

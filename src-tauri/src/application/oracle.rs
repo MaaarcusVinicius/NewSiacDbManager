@@ -51,6 +51,7 @@ impl OracleCredentials {
 #[serde(rename_all = "camelCase")]
 pub struct OracleSessionSnapshot {
     pub username: String,
+    pub schema: String,
     pub server_ip: String,
     pub port: u16,
     pub service: String,
@@ -1058,6 +1059,7 @@ mod tests {
     fn snapshot(generation: u64) -> OracleSessionSnapshot {
         OracleSessionSnapshot {
             username: "ADMIN".to_owned(),
+            schema: "ADMIN".to_owned(),
             server_ip: "192.168.0.206".to_owned(),
             port: 1521,
             service: "ORCL".to_owned(),
@@ -1072,11 +1074,11 @@ mod tests {
 
         assert_eq!(
             serde_json::to_string(&snapshot).unwrap(),
-            r#"{"username":"ADMIN","serverIp":"192.168.0.206","port":1521,"service":"ORCL","generation":7,"serverVersion":"19.3.0.0.0"}"#
+            r#"{"username":"ADMIN","schema":"ADMIN","serverIp":"192.168.0.206","port":1521,"service":"ORCL","generation":7,"serverVersion":"19.3.0.0.0"}"#
         );
         assert_eq!(
             format!("{snapshot:?}"),
-            r#"OracleSessionSnapshot { username: "ADMIN", server_ip: "192.168.0.206", port: 1521, service: "ORCL", generation: 7, server_version: "19.3.0.0.0" }"#
+            r#"OracleSessionSnapshot { username: "ADMIN", schema: "ADMIN", server_ip: "192.168.0.206", port: 1521, service: "ORCL", generation: 7, server_version: "19.3.0.0.0" }"#
         );
     }
 

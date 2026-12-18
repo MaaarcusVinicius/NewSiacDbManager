@@ -165,29 +165,31 @@ export function OverviewPage({ onNavigate }: OverviewPageProps) {
             </div>
           </div>
 
-          <Card className="relative z-10 border-border/80 bg-card/90 shadow-sm" size="sm">
-            <CardHeader className="flex flex-row items-start justify-between gap-3">
-              <div>
+          <Card className="relative z-10 min-w-0 border-border/80 bg-card/90 shadow-sm" size="sm">
+            <CardHeader className="flex flex-col items-start gap-2 sm:flex-row sm:justify-between sm:gap-3">
+              <div className="min-w-0">
                 <CardDescription>Estado da sessão</CardDescription>
                 <CardTitle className="mt-1 text-base">Conexão Oracle</CardTitle>
               </div>
               <Badge
-                className={
+                className={`h-auto max-w-full shrink items-start justify-start gap-1.5 py-1 text-left leading-4 whitespace-normal ${
                   connected
-                    ? "gap-1.5 border-primary/25 bg-primary/10 text-primary"
-                    : "gap-1.5 border-border bg-muted/70 text-muted-foreground"
-                }
+                    ? "border-primary/25 bg-primary/10 text-primary"
+                    : "border-border bg-muted/70 text-muted-foreground"
+                }`}
                 variant="outline"
               >
                 <span
                   aria-hidden="true"
-                  className={`size-1.5 rounded-full ${
+                  className={`mt-1 size-1.5 shrink-0 rounded-full ${
                     connected ? "bg-primary" : "bg-muted-foreground/60"
                   }`}
                 />
-                {connected
-                  ? `Conectado · Oracle ${connection.serverVersion}`
-                  : "Oracle desconectado"}
+                <span className="min-w-0 break-words">
+                  {connected
+                    ? `Conectado · Oracle ${connection.serverVersion} · Schema ${connection.schema}`
+                    : "Oracle desconectado"}
+                </span>
               </Badge>
             </CardHeader>
             <CardContent className="flex flex-wrap gap-2">

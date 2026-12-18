@@ -69,6 +69,7 @@ vi.mock("@/infrastructure/tauri/commands", () => ({
 const connection = {
   serverVersion: "19.3.0.0.0",
   username: "SIAC",
+  schema: "SIAC",
   serverIp: "192.168.0.10",
   port: 1521,
   service: "ORCL",
@@ -181,6 +182,21 @@ describe("BackupRestorePage", () => {
   it("shows the connection-required guidance when disconnected", () => {
     render(<BackupRestorePage />);
     expect(screen.getByText(/Conexão necessária/)).toBeInTheDocument();
+    expect(screen.getByText("Sem conexão Oracle")).toBeInTheDocument();
+  });
+
+  it("shows the active session schema in the connection badge", () => {
+    connectOracle();
+    render(<BackupRestorePage />);
+    const statusText = screen.getByText(
+      "Conectado: SIAC@192.168.0.10/ORCL · Schema SIAC",
+    );
+    expect(statusText).toBeInTheDocument();
+    expect(statusText.parentElement).toHaveClass(
+      "h-auto",
+      "max-w-full",
+      "whitespace-normal",
+    );
   });
 
   it("keeps detected utilities collapsed by default until expanded", async () => {
