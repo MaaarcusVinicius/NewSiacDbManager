@@ -13,7 +13,9 @@ import {
 import { DataGrid } from "@/components/ui/data-grid";
 import { Label } from "@/components/ui/label";
 import { ConfirmDialog } from "@/features/dba/components/ConfirmDialog";
+import { CompanyOperationProgressDialog } from "./CompanyOperationProgressDialog";
 import { CompanyOperationsShell } from "./CompanyOperationsShell";
+import { createInitialCompanyOperationProgress } from "./company-operation-progress";
 import {
   deleteCompany,
   previewCompanyDeletion,
@@ -24,6 +26,10 @@ import {
   type CompanyTransferPreview,
 } from "@/infrastructure/tauri/commands";
 import { normalizeIpcError } from "@/infrastructure/tauri/errors";
+import {
+  listenCompanyOperationProgress,
+  type CompanyOperationProgressEvent,
+} from "@/infrastructure/tauri/events";
 import { useCompanySelectionStore } from "@/stores/company-selection-store";
 import { useNavigationStore } from "@/stores/navigation-store";
 import { useToastStore } from "@/stores/toast-store";
@@ -307,6 +313,8 @@ function DeleteCompanyCard({
   const [isPreviewing, setIsPreviewing] = useState(false);
   const [isConfirming, setIsConfirming] = useState(false);
   const [isExecuting, setIsExecuting] = useState(false);
+  const [progress, setProgress] =
+    useState<CompanyOperationProgressEvent | null>(null);
 
   const previewMatches =
     preview !== null && preview.companyId === company.companyId;
@@ -332,8 +340,29 @@ function DeleteCompanyCard({
 
   const handleExecute = async () => {
     if (!company.companyId || !canExecute || isExecuting) return;
+    const tableCount = preview
+      ? new Set(preview.targets.map((target) => target.tableName)).size
+      : 0;
     setIsExecuting(true);
+    setProgress(
+      createInitialCompanyOperationProgress(
+        "delete_company",
+        preview?.targetCount ?? 0,
+        tableCount,
+      ),
+    );
+    let unlisten: (() => void) | undefined;
     try {
+      try {
+        unlisten = await listenCompanyOperationProgress((event) => {
+          if (event.operation === "delete_company") {
+            setProgress(event);
+          }
+        });
+      } catch {
+        // Sem listener de progresso a operação continua e o resultado final
+        // continua sendo exibido normalmente.
+      }
       const result = await deleteCompany(company.companyId);
       showToast({
         title: "Empresa excluída",
@@ -350,6 +379,8 @@ function DeleteCompanyCard({
         variant: "destructive",
       });
     } finally {
+      unlisten?.();
+      setProgress(null);
       setIsExecuting(false);
     }
   };
@@ -487,7 +518,19 @@ function DeleteCompanyCard({
         ) : null}
       </CardContent>
 
-      {isConfirming && preview ? (
+      {isConfirming && preview && progress ? (
+        <CompanyOperationProgressDialog
+          companyLabel={
+            company.legalName ?? company.tradeName ?? company.companyId ?? "Empresa selecionada"
+          }
+          fallbackTables={
+            new Set(preview.targets.map((target) => target.tableName)).size
+          }
+          fallbackTotal={preview.targetCount}
+          operation="delete_company"
+          progress={progress}
+        />
+      ) : isConfirming && preview ? (
         <ConfirmDialog
           title="Excluir empresa"
           description={`${preview.companyId} — ${company.legalName ?? company.tradeName ?? ""}. DESEJA REALMENTE EXCLUIR ESTA EMPRESA? ESTA AÇÃO NÃO PODERÁ SER REVERTIDA.`}

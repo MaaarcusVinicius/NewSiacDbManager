@@ -70,7 +70,8 @@ Para criar o instalador NSIS, execute `npm run tauri:build`.
   Protegida** adiciona tabelas protegidas personalizadas válidas só na
   sessão; reservadas só podem ser limpas quando suspensas nesta sessão.
 - **Empresas / Troca Empresa**: altera o CNPJ da empresa selecionada em todas
-  as referências (`EMPRESA_ID`, `SIAC_EMPRESA_ID`, `EMPRESA_ALTERACAO`),
+  as referências (`EMPRESA_ID`, `SIAC_EMPRESA_ID`, `EMPRESA_ALTERACAO`,
+  `EMPRESA_USO`),
   com prévia das tabelas/colunas, bloqueio se o CNPJ de destino já existir
   e execução transacional com binds.
 - **Empresas / Deleta Empresa**: transfere cadastros/funcionários da empresa

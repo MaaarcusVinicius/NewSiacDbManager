@@ -563,10 +563,14 @@ export function changeCompanyCnpj(
   companyId: string,
   newCompanyId: string,
 ): Promise<CompanyCnpjChangeResult> {
-  return invokeBackend<CompanyCnpjChangeResult>("change_company_cnpj", {
-    companyId,
-    newCompanyId,
-  });
+  return invokeBackend<CompanyCnpjChangeResult>(
+    "change_company_cnpj",
+    {
+      companyId,
+      newCompanyId,
+    },
+    { hideLoadingOverlay: true },
+  );
 }
 
 export function previewCompanyDeletion(
@@ -578,7 +582,11 @@ export function previewCompanyDeletion(
 }
 
 export function deleteCompany(companyId: string): Promise<CompanyDeletionResult> {
-  return invokeBackend<CompanyDeletionResult>("delete_company", { companyId });
+  return invokeBackend<CompanyDeletionResult>(
+    "delete_company",
+    { companyId },
+    { hideLoadingOverlay: true },
+  );
 }
 
 export function previewCompanyTransfer(

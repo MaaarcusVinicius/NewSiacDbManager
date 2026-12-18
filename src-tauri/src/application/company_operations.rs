@@ -6,9 +6,48 @@ use thiserror::Error;
 
 use crate::application::oracle::{OracleDiagnostic, normalize_company_id};
 
+/// Event emitted while the transactional company operations run, so the UI
+/// can show real progress (stages, current table/column, processed targets).
+pub const COMPANY_OPERATION_PROGRESS_EVENT_NAME: &str = "company-operations://progress";
+pub const COMPANY_OPERATION_CHANGE_CNPJ: &str = "change_company_cnpj";
+pub const COMPANY_OPERATION_DELETE_COMPANY: &str = "delete_company";
+
+/// Progress snapshot of the CNPJ-change / company-deletion transactions.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanyOperationProgress {
+    pub operation: String,
+    pub stage: String,
+    pub total: usize,
+    pub processed: usize,
+    pub tables_total: usize,
+    pub tables_completed: usize,
+    pub current_table: Option<String>,
+    pub current_column: Option<String>,
+    pub affected_rows: i64,
+}
+
+impl CompanyOperationProgress {
+    pub fn new(operation: &str, stage: &str, total: usize) -> Self {
+        Self {
+            operation: operation.to_owned(),
+            stage: stage.to_owned(),
+            total,
+            processed: 0,
+            tables_total: 0,
+            tables_completed: 0,
+            current_table: None,
+            current_column: None,
+            affected_rows: 0,
+        }
+    }
+}
+
+pub type CompanyOperationProgressCallback = Arc<dyn Fn(CompanyOperationProgress) + Send + Sync>;
+
 /// One `(table, column)` pair reached by the legacy company operations
 /// (FUNC 000004 trocar CNPJ / FUNC 000005 excluir empresa): the Oracle
-/// adapter discovers these from `USER_COLS`/`USER_TABLES` of the connected
+/// adapter discovers these from `USER_TAB_COLUMNS`/`USER_TABLES` of the connected
 /// schema and the application orders them with the legacy segment rules.
 /// Identifiers never come from the frontend.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -220,11 +259,16 @@ fn is_same_company(origin_company_id: &str, other_company_id: &str) -> bool {
 
 /// Orders/filters the dictionary rows for the CNPJ change with the legacy
 /// segment rules (`classe.ManagerTrocaEmpresas.pas:45-67`): columns
-/// `EMPRESA_ID`/`SIAC_EMPRESA_ID`/`EMPRESA_ALTERACAO`, `PROMOCOES` always
-/// excluded, non-`%PARAMETRO%` tables first, `%PARAMETRO%` tables next and
-/// `EMPRESAS` itself last.
+/// `EMPRESA_ID`/`SIAC_EMPRESA_ID`/`EMPRESA_ALTERACAO` plus `EMPRESA_USO`,
+/// `PROMOCOES` always excluded, non-`%PARAMETRO%` tables first, `%PARAMETRO%`
+/// tables next and `EMPRESAS` itself last.
 pub fn cnpj_change_targets(rows: Vec<(String, String)>) -> Vec<CompanyOperationTarget> {
-    const COLUMNS: [&str; 3] = ["EMPRESA_ID", "SIAC_EMPRESA_ID", "EMPRESA_ALTERACAO"];
+    const COLUMNS: [&str; 4] = [
+        "EMPRESA_ID",
+        "SIAC_EMPRESA_ID",
+        "EMPRESA_ALTERACAO",
+        "EMPRESA_USO",
+    ];
     let mut targets: Vec<(usize, CompanyOperationTarget)> = rows
         .into_iter()
         .filter_map(|(table_name, column_name)| {
@@ -371,6 +415,7 @@ pub trait CompanyOperationsRepository: Send + Sync {
         &self,
         company_id: String,
         new_company_id: String,
+        on_progress: CompanyOperationProgressCallback,
     ) -> impl Future<Output = Result<CompanyCnpjChangeResult, CompanyOperationsRepositoryError>>
     + Send
     + '_;
@@ -383,6 +428,7 @@ pub trait CompanyOperationsRepository: Send + Sync {
     fn delete_company(
         &self,
         company_id: String,
+        on_progress: CompanyOperationProgressCallback,
     ) -> impl Future<Output = Result<CompanyDeletionResult, CompanyOperationsRepositoryError>> + Send + '_;
 
     fn preview_company_transfer(
@@ -493,15 +539,17 @@ where
 
     /// Transactional CNPJ change: every discovered `(table, column)` is
     /// updated from the origin company to the new CNPJ with binds in one
-    /// transaction. The adapter re-validates existence before writing.
+    /// transaction. The adapter re-validates existence before writing and
+    /// reports real progress through `on_progress`.
     pub async fn change_company_cnpj(
         &self,
         company_id: String,
         new_company_id: String,
+        on_progress: CompanyOperationProgressCallback,
     ) -> Result<CompanyCnpjChangeResult, CompanyOperationsApplicationError> {
         let (company_id, new_company_id) = normalize_cnpj_change_ids(&company_id, &new_company_id)?;
         self.repository
-            .change_company_cnpj(company_id, new_company_id)
+            .change_company_cnpj(company_id, new_company_id, on_progress)
             .await
             .map_err(map_repository_error)
     }
@@ -518,14 +566,16 @@ where
     }
 
     /// Transactional company deletion with the default-company handover in
-    /// the same transaction (legacy `ValidarEmpresaPadrao` + script batch).
+    /// the same transaction (legacy `ValidarEmpresaPadrao` + script batch),
+    /// reporting real progress through `on_progress`.
     pub async fn delete_company(
         &self,
         company_id: String,
+        on_progress: CompanyOperationProgressCallback,
     ) -> Result<CompanyDeletionResult, CompanyOperationsApplicationError> {
         let company_id = normalize_company_id_or_err(&company_id)?;
         self.repository
-            .delete_company(company_id)
+            .delete_company(company_id, on_progress)
             .await
             .map_err(map_repository_error)
     }
@@ -681,24 +731,52 @@ mod tests {
     fn cnpj_change_targets_follow_the_legacy_segments_and_exclusions() {
         let targets = cnpj_change_targets(rows(&[
             ("EMPRESAS", "EMPRESA_ID"),
+            ("EMPRESAS", "EMPRESA_USO"),
             ("PROMOCOES", "EMPRESA_ID"),
+            ("PROMOCOES", "EMPRESA_USO"),
             ("PARAMETROS_GERAIS", "SIAC_EMPRESA_ID"),
+            ("PARAMETROS_GERAIS", "EMPRESA_USO"),
             ("FINANCEIRO", "EMPRESA_ID"),
             ("FINANCEIRO", "EMPRESA_ALTERACAO"),
             ("FINANCEIRO", "OUTRA_COLUNA"),
             ("CADASTROS", "EMPRESA_ID"),
+            ("BAN_INTEGRA_CONTABIL", "EMPRESA_USO"),
         ]));
 
         assert_eq!(
             pairs(&targets),
             rows(&[
+                ("BAN_INTEGRA_CONTABIL", "EMPRESA_USO"),
                 ("CADASTROS", "EMPRESA_ID"),
                 ("FINANCEIRO", "EMPRESA_ALTERACAO"),
                 ("FINANCEIRO", "EMPRESA_ID"),
+                ("PARAMETROS_GERAIS", "EMPRESA_USO"),
                 ("PARAMETROS_GERAIS", "SIAC_EMPRESA_ID"),
                 ("EMPRESAS", "EMPRESA_ID"),
+                ("EMPRESAS", "EMPRESA_USO"),
             ])
         );
+    }
+
+    #[test]
+    fn company_operation_progress_serializes_camel_case_fields() {
+        let progress = super::CompanyOperationProgress::new(
+            super::COMPANY_OPERATION_CHANGE_CNPJ,
+            "updating",
+            10,
+        );
+
+        let value = serde_json::to_value(&progress).unwrap();
+
+        assert_eq!(value["operation"], "change_company_cnpj");
+        assert_eq!(value["stage"], "updating");
+        assert_eq!(value["total"], 10);
+        assert_eq!(value["processed"], 0);
+        assert_eq!(value["tablesTotal"], 0);
+        assert_eq!(value["tablesCompleted"], 0);
+        assert!(value["currentTable"].is_null());
+        assert!(value["currentColumn"].is_null());
+        assert_eq!(value["affectedRows"], 0);
     }
 
     #[test]
@@ -712,6 +790,8 @@ mod tests {
             ("FINANCEIRO", "EMPRESA_ALTERACAO"),
             ("FINANCEIRO", "EMPRESA_ID"),
             ("EMPRESA_PADRAO", "EMPRESA_ID"),
+            ("EMPRESAS", "EMPRESA_USO"),
+            ("LIV_INTEGRA_CONTABIL", "EMPRESA_USO"),
         ]));
 
         assert_eq!(

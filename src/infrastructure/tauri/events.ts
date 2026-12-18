@@ -57,3 +57,35 @@ export function listenDatabaseObjectsProgress(
     },
   );
 }
+
+export type CompanyOperationKind = "change_company_cnpj" | "delete_company";
+
+export type CompanyOperationStage =
+  | "validating"
+  | "discovering"
+  | "updating"
+  | "committing"
+  | "rolling_back";
+
+export interface CompanyOperationProgressEvent {
+  operation: CompanyOperationKind;
+  stage: CompanyOperationStage;
+  total: number;
+  processed: number;
+  tablesTotal: number;
+  tablesCompleted: number;
+  currentTable: string | null;
+  currentColumn: string | null;
+  affectedRows: number;
+}
+
+export function listenCompanyOperationProgress(
+  handler: (payload: CompanyOperationProgressEvent) => void,
+): Promise<() => void> {
+  return listen<CompanyOperationProgressEvent>(
+    "company-operations://progress",
+    ({ payload }) => {
+      handler(payload);
+    },
+  );
+}

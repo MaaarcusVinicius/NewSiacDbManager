@@ -11,11 +11,11 @@ use application::agenda::{
     ProfessionalRecord, SmtpConfigInput, SmtpConfigView,
 };
 use application::company_operations::{
-    CompanyCnpjChangePreview, CompanyCnpjChangeResult, CompanyDeletionPreview,
-    CompanyDeletionResult, CompanyOperationsApplicationError, CompanyOperationsService,
-    CompanyTransferPreview, CompanyTransferRequest, CompanyTransferResult,
-    DATABASE_OBJECTS_PROGRESS_EVENT_NAME, DatabaseObjectsPreview, DatabaseObjectsProgress,
-    DatabaseObjectsSetResult,
+    COMPANY_OPERATION_PROGRESS_EVENT_NAME, CompanyCnpjChangePreview, CompanyCnpjChangeResult,
+    CompanyDeletionPreview, CompanyDeletionResult, CompanyOperationProgress,
+    CompanyOperationsApplicationError, CompanyOperationsService, CompanyTransferPreview,
+    CompanyTransferRequest, CompanyTransferResult, DATABASE_OBJECTS_PROGRESS_EVENT_NAME,
+    DatabaseObjectsPreview, DatabaseObjectsProgress, DatabaseObjectsSetResult,
 };
 use application::dba::{
     CreateOracleUserRequest, CreateOracleUserResult, DbaApplicationError, DbaService, DbaUser,
@@ -1142,13 +1142,17 @@ async fn preview_company_cnpj_change(
 
 #[tauri::command]
 async fn change_company_cnpj(
+    app: tauri::AppHandle,
     company_id: String,
     new_company_id: String,
     state: State<'_, AppState>,
 ) -> Result<CompanyCnpjChangeResult, IpcError> {
+    let on_progress = std::sync::Arc::new(move |progress: CompanyOperationProgress| {
+        let _ = app.emit(COMPANY_OPERATION_PROGRESS_EVENT_NAME, &progress);
+    });
     state
         .company_operations
-        .change_company_cnpj(company_id, new_company_id)
+        .change_company_cnpj(company_id, new_company_id, on_progress)
         .await
         .map_err(IpcError::from)
 }
@@ -1167,12 +1171,16 @@ async fn preview_company_deletion(
 
 #[tauri::command]
 async fn delete_company(
+    app: tauri::AppHandle,
     company_id: String,
     state: State<'_, AppState>,
 ) -> Result<CompanyDeletionResult, IpcError> {
+    let on_progress = std::sync::Arc::new(move |progress: CompanyOperationProgress| {
+        let _ = app.emit(COMPANY_OPERATION_PROGRESS_EVENT_NAME, &progress);
+    });
     state
         .company_operations
-        .delete_company(company_id)
+        .delete_company(company_id, on_progress)
         .await
         .map_err(IpcError::from)
 }
