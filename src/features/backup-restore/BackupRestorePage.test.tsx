@@ -230,6 +230,9 @@ describe("BackupRestorePage", () => {
     await screen.findByText("exp.exe");
 
     await user.click(screen.getByRole("button", { name: /Restaurar/ }));
+    const sourceSchemaInput = screen.getByLabelText("Schema origem (dump)");
+    await waitFor(() => expect(sourceSchemaInput).toBeEnabled());
+    fireEvent.change(sourceSchemaInput, { target: { value: "OLD_SIAC" } });
     fireEvent.change(
       screen.getByPlaceholderText(String.raw`C:\backups\schema.dmp`),
       { target: { value: String.raw`C:\backups\schema.dmp` } },
@@ -271,6 +274,114 @@ describe("BackupRestorePage", () => {
       ).not.toBeInTheDocument();
     });
     expect(commandsMock.startJob.mock.calls[1]?.[0]?.forceOverlap).toBe(true);
+  });
+
+  it("keeps the restore source schema empty by default and opens/filters the current list while typing", async () => {
+    const user = userEvent.setup();
+    connectOracle();
+    commandsMock.listSchemas.mockResolvedValue(["SIAC", "OLD_SIAC", "CLIENTES"]);
+    render(<BackupRestorePage />);
+    await screen.findByText("4 de 4 disponíveis");
+    await user.click(screen.getByRole("button", { name: /Restaurar/ }));
+
+    const sourceInput = screen.getByLabelText(
+      "Schema origem (dump)",
+    ) as HTMLInputElement;
+    await waitFor(() => expect(sourceInput).toBeEnabled());
+    expect(sourceInput).toHaveValue("");
+    expect(
+      screen.queryByRole("listbox", { name: "Schemas disponíveis" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(sourceInput);
+    const listbox = screen.getByRole("listbox", {
+      name: "Schemas disponíveis",
+    });
+    expect(
+      within(listbox)
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual(["SIAC", "OLD_SIAC", "CLIENTES"]);
+
+    await user.type(sourceInput, "old");
+    expect(sourceInput).toHaveValue("OLD");
+    expect(
+      within(listbox)
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual(["OLD_SIAC"]);
+
+    await user.click(within(listbox).getByRole("option", { name: "OLD_SIAC" }));
+    expect(sourceInput).toHaveValue("OLD_SIAC");
+    expect(
+      screen.queryByRole("listbox", { name: "Schemas disponíveis" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("accepts a typed source schema absent from the list in uppercase and sends it to the import request", async () => {
+    const user = userEvent.setup();
+    connectOracle();
+    render(<BackupRestorePage />);
+    await screen.findByText("4 de 4 disponíveis");
+    await user.click(screen.getByRole("button", { name: /Restaurar/ }));
+
+    const sourceInput = screen.getByLabelText(
+      "Schema origem (dump)",
+    ) as HTMLInputElement;
+    await waitFor(() => expect(sourceInput).toBeEnabled());
+
+    await user.type(sourceInput, "dump_cliente");
+    expect(sourceInput).toHaveValue("DUMP_CLIENTE");
+    expect(
+      screen.getByText("Nenhum schema na lista. O valor digitado será usado."),
+    ).toBeInTheDocument();
+
+    fireEvent.change(
+      screen.getByPlaceholderText(String.raw`C:\backups\schema.dmp`),
+      { target: { value: String.raw`C:\backups\dump_cliente.dmp` } },
+    );
+    fireEvent.change(
+      screen.getByPlaceholderText(String.raw`C:\backups\schema_import.log`),
+      { target: { value: String.raw`C:\backups\dump_cliente.log` } },
+    );
+    const passwordInput = document.querySelector<HTMLInputElement>(
+      'input[type="password"]',
+    );
+    expect(passwordInput).not.toBeNull();
+    fireEvent.change(passwordInput!, { target: { value: "secret" } });
+
+    await user.click(
+      screen.getByRole("button", { name: /Iniciar restauração/ }),
+    );
+
+    await waitFor(() => expect(commandsMock.preview).toHaveBeenCalled());
+    const previewRequest = (
+      commandsMock.preview.mock.calls as unknown as Array<
+        [{ request: { sourceSchema: string } }]
+      >
+    )[0]![0];
+    expect(previewRequest.request.sourceSchema).toBe("DUMP_CLIENTE");
+  });
+
+  it("requires a source schema before restoring", async () => {
+    const user = userEvent.setup();
+    connectOracle();
+    render(<BackupRestorePage />);
+    await screen.findByText("4 de 4 disponíveis");
+    await user.click(screen.getByRole("button", { name: /Restaurar/ }));
+
+    const sourceInput = screen.getByLabelText("Schema origem (dump)");
+    await waitFor(() => expect(sourceInput).toBeEnabled());
+    expect(sourceInput).toHaveValue("");
+
+    await user.click(
+      screen.getByRole("button", { name: /Iniciar restauração/ }),
+    );
+
+    expect(
+      await screen.findByText("Informe schema de origem e destino."),
+    ).toBeInTheDocument();
+    expect(commandsMock.preview).not.toHaveBeenCalled();
   });
 
   it("advanced export: flag selection with shift range, options and single compression format reach the preview request", async () => {

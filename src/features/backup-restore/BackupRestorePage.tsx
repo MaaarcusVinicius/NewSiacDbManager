@@ -33,6 +33,7 @@ import { BackupRestoreConfirmation } from "./BackupRestoreConfirmation";
 import { BackupRestoreJobCard } from "./BackupRestoreJobCard";
 import { jobOccupiesSlot } from "./job-state";
 import { deriveLogPathFromDumpPath } from "./log-path-model";
+import { SchemaCombobox } from "./SchemaCombobox";
 import { buildTableFilter } from "./table-filter-model";
 
 type Tab = "export" | "import";
@@ -165,7 +166,6 @@ export function BackupRestorePage() {
         setSchemas(nextSchemas);
         setDirectories(nextDirs);
         setExportSchema((current) => current || nextSchemas[0] || connection.username);
-        setImportSourceSchema((current) => current || nextSchemas[0] || connection.username);
         setImportDestSchema((current) => current || connection.username);
         setExportDirectory((current) => current || nextDirs[0]?.directoryName || "");
         setImportDirectory((current) => current || nextDirs[0]?.directoryName || "");
@@ -881,12 +881,20 @@ export function BackupRestorePage() {
                   <option value="data_pump">Data Pump (impdp)</option>
                 </select>
               </label>
-              <label className="space-y-1 text-sm">Schema origem (dump)
-                <select className="w-full rounded-[var(--radius-control)] border border-input bg-background px-3 py-2" value={importSourceSchema} onChange={(e) => setImportSourceSchema(e.target.value)} disabled={!connection || loadingMeta}>
-                  <option value="">Selecione...</option>
-                  {schemas.map((s) => <option key={s} value={s}>{s}</option>)}
-                </select>
-              </label>
+              <div className="space-y-1 text-sm">
+                <label htmlFor="import-source-schema">Schema origem (dump)</label>
+                <SchemaCombobox
+                  describedBy="import-source-schema-hint"
+                  disabled={!connection || loadingMeta}
+                  id="import-source-schema"
+                  onChange={setImportSourceSchema}
+                  options={schemas}
+                  value={importSourceSchema}
+                />
+                <span className="block text-xs text-muted-foreground" id="import-source-schema-hint">
+                  Digite o schema do dump (convertido para caixa alta) ou escolha na lista.
+                </span>
+              </div>
               <label className="space-y-1 text-sm">Schema destino
                 <select className="w-full rounded-[var(--radius-control)] border border-input bg-background px-3 py-2" value={importDestSchema} onChange={(e) => setImportDestSchema(e.target.value)} disabled={!connection || loadingMeta}>
                   <option value="">Selecione...</option>
