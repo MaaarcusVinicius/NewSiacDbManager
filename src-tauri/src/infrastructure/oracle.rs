@@ -579,6 +579,32 @@ const COMPANY_FINANCIAL_MOVEMENTS_SQL_TAIL: &str = r#"
  WHERE RN > PLACEHOLDER_OFFSET AND RN <= PLACEHOLDER_END
 "#;
 
+// Financial write statements compare EMPRESA_ID as text: the column is
+// VARCHAR2(18) in the SIAC schema (company identifier with CNPJ mask), so
+// wrapping the bind in TO_NUMBER makes Oracle raise ORA-01722.
+const FINANCEIRO_ROW_LINKED_COUNT_SQL: &str =
+    "SELECT COUNT(*) FROM FINANCEIRO F WHERE ROWIDTOCHAR(F.ROWID) = :1 AND F.EMPRESA_ID = :2";
+const FINANCEIRO_FLUXO_DELETE_BY_FINANCEIRO_ROW_SQL: &str = "DELETE FROM FINANCEIRO_FLUXO WHERE EMPRESA_ID = :1 AND DOCUMENTO_ID IN (SELECT DOCUMENTO_ID FROM FINANCEIRO WHERE ROWIDTOCHAR(ROWID) = :2)";
+const FINANCEIRO_DELETE_BY_ROW_SQL: &str =
+    "DELETE FROM FINANCEIRO WHERE ROWIDTOCHAR(ROWID) = :1 AND EMPRESA_ID = :2";
+const FINANCEIRO_CLEAR_ORDER_ID_SQL: &str =
+    "UPDATE FINANCEIRO SET PEDIDO_ID = NULL WHERE ROWIDTOCHAR(ROWID) = :1 AND EMPRESA_ID = :2";
+const FINANCEIRO_CLEAR_OUR_NUMBER_SQL: &str =
+    "UPDATE FINANCEIRO SET NOSSO_NUMERO = NULL WHERE ROWIDTOCHAR(ROWID) = :1 AND EMPRESA_ID = :2";
+const FINANCEIRO_DOCUMENT_ID_BY_ROW_SQL: &str = "SELECT TO_CHAR(DOCUMENTO_ID) FROM FINANCEIRO WHERE ROWIDTOCHAR(ROWID) = :1 AND EMPRESA_ID = :2";
+const FINANCEIRO_SET_DOCUMENT_ID_BY_ROW_SQL: &str =
+    "UPDATE FINANCEIRO SET DOCUMENTO_ID = :1 WHERE ROWIDTOCHAR(ROWID) = :2 AND EMPRESA_ID = :3";
+
+const CREDITOS_COUNT_BY_COMPANY_SQL: &str =
+    "SELECT COUNT(*) FROM CREDITOS C WHERE C.EMPRESA_ID = :1";
+const CREDITOS_COUNT_BY_COMPANY_AND_PERIOD_SQL: &str = "SELECT COUNT(*) FROM CREDITOS C WHERE C.EMPRESA_ID = :1 AND TRUNC(C.DATA_CADASTRO) BETWEEN TO_DATE(:2, 'YYYY-MM-DD') AND TO_DATE(:3, 'YYYY-MM-DD')";
+const CREDITOS_MOVIMENTOS_CEMITERIO_DELETE_BY_COMPANY_SQL: &str = "DELETE FROM CREDITOS_MOVIMENTOS_CEMITERIO M WHERE M.CREDITO_ID IN (SELECT C.CREDITO_ID FROM CREDITOS C WHERE C.EMPRESA_ID = :1)";
+const CREDITOS_MOVIMENTOS_CEMITERIO_DELETE_BY_COMPANY_AND_PERIOD_SQL: &str = "DELETE FROM CREDITOS_MOVIMENTOS_CEMITERIO M WHERE M.CREDITO_ID IN (SELECT C.CREDITO_ID FROM CREDITOS C WHERE C.EMPRESA_ID = :1 AND TRUNC(C.DATA_CADASTRO) BETWEEN TO_DATE(:2, 'YYYY-MM-DD') AND TO_DATE(:3, 'YYYY-MM-DD'))";
+const CREDITOS_MOVIMENTOS_DELETE_BY_COMPANY_SQL: &str = "DELETE FROM CREDITOS_MOVIMENTOS M WHERE M.CREDITO_ID IN (SELECT C.CREDITO_ID FROM CREDITOS C WHERE C.EMPRESA_ID = :1)";
+const CREDITOS_MOVIMENTOS_DELETE_BY_COMPANY_AND_PERIOD_SQL: &str = "DELETE FROM CREDITOS_MOVIMENTOS M WHERE M.CREDITO_ID IN (SELECT C.CREDITO_ID FROM CREDITOS C WHERE C.EMPRESA_ID = :1 AND TRUNC(C.DATA_CADASTRO) BETWEEN TO_DATE(:2, 'YYYY-MM-DD') AND TO_DATE(:3, 'YYYY-MM-DD'))";
+const CREDITOS_DELETE_BY_COMPANY_SQL: &str = "DELETE FROM CREDITOS C WHERE C.EMPRESA_ID = :1";
+const CREDITOS_DELETE_BY_COMPANY_AND_PERIOD_SQL: &str = "DELETE FROM CREDITOS C WHERE C.EMPRESA_ID = :1 AND TRUNC(C.DATA_CADASTRO) BETWEEN TO_DATE(:2, 'YYYY-MM-DD') AND TO_DATE(:3, 'YYYY-MM-DD')";
+
 /// Builds the fixed predicates + bind values shared by the paged preview
 /// and its total count, so both always describe the same filtered set.
 /// Predicates derive only from the typed enums (never from free text);
@@ -1849,7 +1875,7 @@ impl OracleRepository for OracleProductRepository {
                 for row_id in &row_ids {
                     let linked = connection
                         .query_row_as::<i64>(
-                            "SELECT COUNT(*) FROM FINANCEIRO F WHERE ROWIDTOCHAR(F.ROWID) = :1 AND F.EMPRESA_ID = TO_NUMBER(:2)",
+                            FINANCEIRO_ROW_LINKED_COUNT_SQL,
                             &[row_id, &company_id],
                         )
                         .map_err(|error| {
@@ -1862,7 +1888,7 @@ impl OracleRepository for OracleProductRepository {
                     }
                     connection
                         .execute(
-                            "DELETE FROM FINANCEIRO_FLUXO WHERE EMPRESA_ID = TO_NUMBER(:1) AND DOCUMENTO_ID IN (SELECT DOCUMENTO_ID FROM FINANCEIRO WHERE ROWIDTOCHAR(ROWID) = :2)",
+                            FINANCEIRO_FLUXO_DELETE_BY_FINANCEIRO_ROW_SQL,
                             &[&company_id, row_id],
                         )
                         .map_err(|error| {
@@ -1871,10 +1897,7 @@ impl OracleRepository for OracleProductRepository {
                             )
                         })?;
                     let statement = connection
-                        .execute(
-                            "DELETE FROM FINANCEIRO WHERE ROWIDTOCHAR(ROWID) = :1 AND EMPRESA_ID = TO_NUMBER(:2)",
-                            &[row_id, &company_id],
-                        )
+                        .execute(FINANCEIRO_DELETE_BY_ROW_SQL, &[row_id, &company_id])
                         .map_err(|error| {
                             OracleRepositoryError::QueryFailedWithDiagnostic(
                                 oracle_error_diagnostic(&error),
@@ -1946,10 +1969,7 @@ impl OracleRepository for OracleProductRepository {
                 for row_id in &row_ids {
                     if alteration.clear_order_id {
                         let statement = connection
-                            .execute(
-                                "UPDATE FINANCEIRO SET PEDIDO_ID = NULL WHERE ROWIDTOCHAR(ROWID) = :1 AND EMPRESA_ID = TO_NUMBER(:2)",
-                                &[row_id, &company_id],
-                            )
+                            .execute(FINANCEIRO_CLEAR_ORDER_ID_SQL, &[row_id, &company_id])
                             .map_err(|error| {
                                 OracleRepositoryError::QueryFailedWithDiagnostic(
                                     oracle_error_diagnostic(&error),
@@ -1959,10 +1979,7 @@ impl OracleRepository for OracleProductRepository {
                     }
                     if alteration.clear_our_number {
                         let statement = connection
-                            .execute(
-                                "UPDATE FINANCEIRO SET NOSSO_NUMERO = NULL WHERE ROWIDTOCHAR(ROWID) = :1 AND EMPRESA_ID = TO_NUMBER(:2)",
-                                &[row_id, &company_id],
-                            )
+                            .execute(FINANCEIRO_CLEAR_OUR_NUMBER_SQL, &[row_id, &company_id])
                             .map_err(|error| {
                                 OracleRepositoryError::QueryFailedWithDiagnostic(
                                     oracle_error_diagnostic(&error),
@@ -1973,7 +1990,7 @@ impl OracleRepository for OracleProductRepository {
                     if let Some(text) = &alteration.document_id_text {
                         let current = connection
                             .query_row_as::<Option<String>>(
-                                "SELECT TO_CHAR(DOCUMENTO_ID) FROM FINANCEIRO WHERE ROWIDTOCHAR(ROWID) = :1 AND EMPRESA_ID = TO_NUMBER(:2)",
+                                FINANCEIRO_DOCUMENT_ID_BY_ROW_SQL,
                                 &[row_id, &company_id],
                             )
                             .map_err(|error| {
@@ -1994,7 +2011,7 @@ impl OracleRepository for OracleProductRepository {
                         };
                         let statement = connection
                             .execute(
-                                "UPDATE FINANCEIRO SET DOCUMENTO_ID = :1 WHERE ROWIDTOCHAR(ROWID) = :2 AND EMPRESA_ID = TO_NUMBER(:3)",
+                                FINANCEIRO_SET_DOCUMENT_ID_BY_ROW_SQL,
                                 &[&next_document, row_id, &company_id],
                             )
                             .map_err(|error| {
@@ -2063,12 +2080,15 @@ impl OracleRepository for OracleProductRepository {
 
             let deleted_credits: i64 = (|| {
                 let count_sql = match &period {
-                    Some(_) => "SELECT COUNT(*) FROM CREDITOS C WHERE C.EMPRESA_ID = TO_NUMBER(:1) AND TRUNC(C.DATA_CADASTRO) BETWEEN TO_DATE(:2, 'YYYY-MM-DD') AND TO_DATE(:3, 'YYYY-MM-DD')",
-                    None => "SELECT COUNT(*) FROM CREDITOS C WHERE C.EMPRESA_ID = TO_NUMBER(:1)",
+                    Some(_) => CREDITOS_COUNT_BY_COMPANY_AND_PERIOD_SQL,
+                    None => CREDITOS_COUNT_BY_COMPANY_SQL,
                 };
                 let total = match &period {
                     Some(period) => connection
-                        .query_row_as::<i64>(count_sql, &[&company_id, &period.start_date, &period.end_date])
+                        .query_row_as::<i64>(
+                            count_sql,
+                            &[&company_id, &period.start_date, &period.end_date],
+                        )
                         .map_err(|error| {
                             OracleRepositoryError::QueryFailedWithDiagnostic(
                                 oracle_error_diagnostic(&error),
@@ -2086,32 +2106,46 @@ impl OracleRepository for OracleProductRepository {
                     return Ok(0);
                 }
 
+                let delete_cemetery_sql = match &period {
+                    Some(_) => CREDITOS_MOVIMENTOS_CEMITERIO_DELETE_BY_COMPANY_AND_PERIOD_SQL,
+                    None => CREDITOS_MOVIMENTOS_CEMITERIO_DELETE_BY_COMPANY_SQL,
+                };
                 let delete_movements_sql = match &period {
-                    Some(_) => {
-                        "DELETE FROM CREDITOS_MOVIMENTOS M WHERE M.CREDITO_ID IN (SELECT C.CREDITO_ID FROM CREDITOS C WHERE C.EMPRESA_ID = TO_NUMBER(:1) AND TRUNC(C.DATA_CADASTRO) BETWEEN TO_DATE(:2, 'YYYY-MM-DD') AND TO_DATE(:3, 'YYYY-MM-DD'))"
-                    }
-                    None => {
-                        "DELETE FROM CREDITOS_MOVIMENTOS M WHERE M.CREDITO_ID IN (SELECT C.CREDITO_ID FROM CREDITOS C WHERE C.EMPRESA_ID = TO_NUMBER(:1))"
-                    }
+                    Some(_) => CREDITOS_MOVIMENTOS_DELETE_BY_COMPANY_AND_PERIOD_SQL,
+                    None => CREDITOS_MOVIMENTOS_DELETE_BY_COMPANY_SQL,
                 };
                 let delete_credits_sql = match &period {
-                    Some(_) => {
-                        "DELETE FROM CREDITOS C WHERE C.EMPRESA_ID = TO_NUMBER(:1) AND TRUNC(C.DATA_CADASTRO) BETWEEN TO_DATE(:2, 'YYYY-MM-DD') AND TO_DATE(:3, 'YYYY-MM-DD')"
-                    }
-                    None => "DELETE FROM CREDITOS C WHERE C.EMPRESA_ID = TO_NUMBER(:1)",
+                    Some(_) => CREDITOS_DELETE_BY_COMPANY_AND_PERIOD_SQL,
+                    None => CREDITOS_DELETE_BY_COMPANY_SQL,
                 };
 
                 match &period {
                     Some(period) => {
                         connection
-                            .execute(delete_movements_sql, &[&company_id, &period.start_date, &period.end_date])
+                            .execute(
+                                delete_cemetery_sql,
+                                &[&company_id, &period.start_date, &period.end_date],
+                            )
                             .map_err(|error| {
                                 OracleRepositoryError::QueryFailedWithDiagnostic(
                                     oracle_error_diagnostic(&error),
                                 )
                             })?;
                         connection
-                            .execute(delete_credits_sql, &[&company_id, &period.start_date, &period.end_date])
+                            .execute(
+                                delete_movements_sql,
+                                &[&company_id, &period.start_date, &period.end_date],
+                            )
+                            .map_err(|error| {
+                                OracleRepositoryError::QueryFailedWithDiagnostic(
+                                    oracle_error_diagnostic(&error),
+                                )
+                            })?;
+                        connection
+                            .execute(
+                                delete_credits_sql,
+                                &[&company_id, &period.start_date, &period.end_date],
+                            )
                             .map_err(|error| {
                                 OracleRepositoryError::QueryFailedWithDiagnostic(
                                     oracle_error_diagnostic(&error),
@@ -2119,6 +2153,13 @@ impl OracleRepository for OracleProductRepository {
                             })?;
                     }
                     None => {
+                        connection
+                            .execute(delete_cemetery_sql, &[&company_id])
+                            .map_err(|error| {
+                                OracleRepositoryError::QueryFailedWithDiagnostic(
+                                    oracle_error_diagnostic(&error),
+                                )
+                            })?;
                         connection
                             .execute(delete_movements_sql, &[&company_id])
                             .map_err(|error| {
@@ -3754,7 +3795,16 @@ impl CompanyOperationsRepository for OracleProductRepository {
 #[cfg(test)]
 mod tests {
     use super::{
-        COMPANIES_SQL, CompanyFinancialMovementBind, DBA_SESSION_TO_KILL_SQL, DBA_USERS_SQL,
+        COMPANIES_SQL, CREDITOS_COUNT_BY_COMPANY_AND_PERIOD_SQL, CREDITOS_COUNT_BY_COMPANY_SQL,
+        CREDITOS_DELETE_BY_COMPANY_AND_PERIOD_SQL, CREDITOS_DELETE_BY_COMPANY_SQL,
+        CREDITOS_MOVIMENTOS_CEMITERIO_DELETE_BY_COMPANY_AND_PERIOD_SQL,
+        CREDITOS_MOVIMENTOS_CEMITERIO_DELETE_BY_COMPANY_SQL,
+        CREDITOS_MOVIMENTOS_DELETE_BY_COMPANY_AND_PERIOD_SQL,
+        CREDITOS_MOVIMENTOS_DELETE_BY_COMPANY_SQL, CompanyFinancialMovementBind,
+        DBA_SESSION_TO_KILL_SQL, DBA_USERS_SQL, FINANCEIRO_CLEAR_ORDER_ID_SQL,
+        FINANCEIRO_CLEAR_OUR_NUMBER_SQL, FINANCEIRO_DELETE_BY_ROW_SQL,
+        FINANCEIRO_DOCUMENT_ID_BY_ROW_SQL, FINANCEIRO_FLUXO_DELETE_BY_FINANCEIRO_ROW_SQL,
+        FINANCEIRO_ROW_LINKED_COUNT_SQL, FINANCEIRO_SET_DOCUMENT_ID_BY_ROW_SQL,
         MOVEMENT_CLEANUP_ANALYSIS_SQL, MOVEMENT_TABLE_OWNERSHIP_SQL, ORACLE_DATAFILES_SQL,
         ORACLE_INSTANCE_INFO_SQL, ORACLE_PARAMETERS_SQL, ORACLE_POOL_GET_MODE,
         ORACLE_POOL_MAX_CONNECTIONS, ORACLE_TABLESPACE_SUMMARY_SQL, OracleProductRepository,
@@ -4022,6 +4072,46 @@ mod tests {
         assert!(!normalized.contains("DELETE "));
         assert!(!normalized.contains("DROP "));
         assert!(!normalized.contains("TRUNCATE "));
+    }
+
+    #[test]
+    fn financial_write_queries_bind_empresa_id_as_text() {
+        // Regression for ORA-01722: EMPRESA_ID is VARCHAR2(18) (company id
+        // with CNPJ mask). Comparing it with TO_NUMBER(:n) makes Oracle try
+        // to convert the identifier/value to a number and fail.
+        for sql in [
+            FINANCEIRO_ROW_LINKED_COUNT_SQL,
+            FINANCEIRO_FLUXO_DELETE_BY_FINANCEIRO_ROW_SQL,
+            FINANCEIRO_DELETE_BY_ROW_SQL,
+            FINANCEIRO_CLEAR_ORDER_ID_SQL,
+            FINANCEIRO_CLEAR_OUR_NUMBER_SQL,
+            FINANCEIRO_DOCUMENT_ID_BY_ROW_SQL,
+            FINANCEIRO_SET_DOCUMENT_ID_BY_ROW_SQL,
+            CREDITOS_COUNT_BY_COMPANY_SQL,
+            CREDITOS_COUNT_BY_COMPANY_AND_PERIOD_SQL,
+            CREDITOS_MOVIMENTOS_CEMITERIO_DELETE_BY_COMPANY_SQL,
+            CREDITOS_MOVIMENTOS_CEMITERIO_DELETE_BY_COMPANY_AND_PERIOD_SQL,
+            CREDITOS_MOVIMENTOS_DELETE_BY_COMPANY_SQL,
+            CREDITOS_MOVIMENTOS_DELETE_BY_COMPANY_AND_PERIOD_SQL,
+            CREDITOS_DELETE_BY_COMPANY_SQL,
+            CREDITOS_DELETE_BY_COMPANY_AND_PERIOD_SQL,
+        ] {
+            assert!(sql.contains("EMPRESA_ID = :"), "missing text bind: {sql}");
+            assert!(!sql.to_ascii_uppercase().contains("TO_NUMBER"), "{sql}");
+            assert!(!sql.to_ascii_uppercase().contains("TRUNCATE"), "{sql}");
+        }
+
+        for sql in [
+            CREDITOS_COUNT_BY_COMPANY_AND_PERIOD_SQL,
+            CREDITOS_MOVIMENTOS_CEMITERIO_DELETE_BY_COMPANY_AND_PERIOD_SQL,
+            CREDITOS_MOVIMENTOS_DELETE_BY_COMPANY_AND_PERIOD_SQL,
+            CREDITOS_DELETE_BY_COMPANY_AND_PERIOD_SQL,
+        ] {
+            assert!(
+                sql.contains("TRUNC(C.DATA_CADASTRO) BETWEEN TO_DATE(:2, 'YYYY-MM-DD') AND TO_DATE(:3, 'YYYY-MM-DD')"),
+                "period cutoff is missing: {sql}"
+            );
+        }
     }
 
     #[test]
